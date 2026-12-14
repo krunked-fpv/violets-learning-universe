@@ -54,7 +54,26 @@ export function encodeSyncCode(state: UniverseState): string {
     ],
     sk: state.skyMode === 'day' ? 'd' : 'a',
     qt: state.qualityTier,
+    sm: state.sfxMuted ? 1 : 0,
     mx: state.mosaicPixels,
+    db: {
+      a1t: state.dailyBoards.arena1.soundboardTapped,
+      b: [
+        state.dailyBoards.arena1.sorterDone ? 1 : 0,
+        state.dailyBoards.arena1.forgeDone ? 1 : 0,
+        state.dailyBoards.arena2.clockDone ? 1 : 0,
+        state.dailyBoards.arena2.coinsDone ? 1 : 0,
+        state.dailyBoards.arena3.flashcardsDone ? 1 : 0,
+        state.dailyBoards.arena3.expandedDone ? 1 : 0,
+        state.dailyBoards.arena3.numberLineDone ? 1 : 0,
+        state.dailyBoards.arena4.grammarDone ? 1 : 0,
+        state.dailyBoards.arena4.insectDone ? 1 : 0,
+        state.dailyBoards.arena4.movementDone ? 1 : 0,
+        state.dailyBoards.arena5.readingDone ? 1 : 0,
+        state.dailyBoards.arena5.writingDone ? 1 : 0,
+        state.dailyBoards.arena5.easelDone ? 1 : 0,
+      ],
+    },
     cr: state.coachRadar,
     ts: state.updatedAt,
   };
@@ -95,8 +114,48 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
   try {
     const bytes = base64UrlToBytes(payload);
     const json = new TextDecoder().decode(bytes);
-    const parsed = JSON.parse(json) as Record<string, unknown>;
+    const parsedRaw = JSON.parse(json) as unknown;
+    if (!parsedRaw || typeof parsedRaw !== 'object' || Array.isArray(parsedRaw)) {
+      return { ok: false, error: 'Sync code payload is not a valid save object.' };
+    }
+    const parsed = parsedRaw as Record<string, unknown>;
     const so = Array.isArray(parsed.so) ? parsed.so : [0, 0, 0, 0];
+    const rawDb =
+      parsed.db && typeof parsed.db === 'object' && !Array.isArray(parsed.db)
+        ? (parsed.db as Record<string, unknown>)
+        : null;
+    const dbBits = Array.isArray(rawDb?.b) ? rawDb.b : [];
+    const dailyBoards: UniverseState['dailyBoards'] | undefined = rawDb
+      ? {
+          arena1: {
+            soundboardTapped: Array.isArray(rawDb.a1t)
+              ? (rawDb.a1t as unknown[]).filter((w): w is string => typeof w === 'string')
+              : [],
+            sorterDone: Boolean(dbBits[0]),
+            forgeDone: Boolean(dbBits[1]),
+          },
+          arena2: {
+            clockDone: Boolean(dbBits[2]),
+            coinsDone: Boolean(dbBits[3]),
+          },
+          arena3: {
+            flashcardsDone: Boolean(dbBits[4]),
+            expandedDone: Boolean(dbBits[5]),
+            numberLineDone: Boolean(dbBits[6]),
+          },
+          arena4: {
+            grammarDone: Boolean(dbBits[7]),
+            insectDone: Boolean(dbBits[8]),
+            movementDone: Boolean(dbBits[9]),
+          },
+          arena5: {
+            readingDone: Boolean(dbBits[10]),
+            writingDone: Boolean(dbBits[11]),
+            easelDone: Boolean(dbBits[12]),
+          },
+        }
+      : undefined;
+
     const reconstructed: Partial<UniverseState> = {
       version: 1,
       weekId: typeof parsed.w === 'string' ? parsed.w : undefined,
@@ -116,7 +175,9 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
       },
       skyMode: parsed.sk === 'd' ? 'day' : 'aurora',
       qualityTier: parsed.qt as UniverseState['qualityTier'],
+      sfxMuted: Boolean(parsed.sm),
       mosaicPixels: typeof parsed.mx === 'string' ? parsed.mx : undefined,
+      dailyBoards,
       coachRadar: parsed.cr as UniverseState['coachRadar'],
       updatedAt: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
     };
@@ -132,8 +193,13 @@ export function exportStateJson(state: UniverseState): string {
 
 export function importStateJson(rawJson: string): DecodeSyncResult | DecodeSyncError {
   try {
-    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.gems !== 'number') {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      typeof (parsed as Record<string, unknown>).gems !== 'number'
+    ) {
       return { ok: false, error: 'JSON file is missing expected Universe save data.' };
     }
     return { ok: true, state: sanitizeState(parsed) };

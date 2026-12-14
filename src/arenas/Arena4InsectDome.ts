@@ -272,11 +272,15 @@ export function mountArena4InsectDome(
       })
       .join('');
 
+    const db = ctx.getState().dailyBoards.arena4;
+    const readyForStar = db.grammarDone && db.insectDone;
+    const canClaimBreak = selectedBreakIdx >= 0;
+
     return `
       <div class="stage-card">
         <div class="stage-intro">
           <h3>Stage C: Spirit Week 5-Min Movement Break Wheel</h3>
-          <p>Spin the wheel for a fun body reset! Shake out the wiggles and claim instant Gems + your Arena 4 Star!</p>
+          <p>Spin the wheel for a fun body reset! Shake out the wiggles and claim instant Gems${readyForStar ? ' + your Arena 4 Star' : ''}!</p>
         </div>
 
         <div class="wheel-layout">
@@ -309,8 +313,14 @@ export function mountArena4InsectDome(
               </div>
             </div>
 
-            <button type="button" class="big-btn gold" data-action="claim-movement">
-              ⭐ Movement Break Complete! Claim +25 Gems &amp; Star
+            <button type="button" class="big-btn gold" data-action="claim-movement" ${canClaimBreak ? '' : 'disabled'}>
+              ${
+                !canClaimBreak
+                  ? '🎡 Spin the Wheel First to Pick Your Break!'
+                  : readyForStar
+                    ? '⭐ Movement Break Complete! Claim Gems & Arena 4 Star'
+                    : '🪩 Movement Break Complete! Claim +25 Gems'
+              }
             </button>
           </div>
         </div>
@@ -401,6 +411,10 @@ export function mountArena4InsectDome(
                 arena4: { ...s.dailyBoards.arena4, grammarDone: true },
               },
             }));
+            const starRes = ctx.completeArena(4);
+            if (starRes.newlyAwarded) {
+              ctx.toast('⭐ Arena 4 Star Earned! Snow-Dome Explorer!', 'gold');
+            }
           }
         } else {
           sfx.playRewindWobble();
@@ -489,6 +503,10 @@ export function mountArena4InsectDome(
                 arena4: { ...s.dailyBoards.arena4, insectDone: true },
               },
             }));
+            const starRes = ctx.completeArena(4);
+            if (starRes.newlyAwarded) {
+              ctx.toast('⭐ Arena 4 Star Earned! Snow-Dome Explorer!', 'gold');
+            }
           }
         } else {
           sfx.playRewindWobble();
@@ -539,9 +557,16 @@ export function mountArena4InsectDome(
     });
 
     container.querySelector('[data-action="claim-movement"]')?.addEventListener('click', () => {
+      if (selectedBreakIdx < 0) {
+        sfx.playRewindWobble();
+        ctx.toast('🎡 Spin the Movement Wheel first to pick your Spirit Week break!', 'warn');
+        return;
+      }
       stopTimer();
       sfx.playGoldenCrit();
-      ctx.awardGems(25, 'Spirit Week Movement Break');
+      if (!ctx.getState().dailyBoards.arena4.movementDone) {
+        ctx.awardGems(25, 'Spirit Week Movement Break');
+      }
       ctx.updateState((s) => ({
         ...s,
         dailyBoards: {
@@ -549,9 +574,20 @@ export function mountArena4InsectDome(
           arena4: { ...s.dailyBoards.arena4, movementDone: true },
         },
       }));
-      ctx.completeArena(4);
-      ctx.toast('⭐ Arena 4 Star Earned! Snow-Dome Explorer!', 'gold');
-      ctx.closeArena();
+      const starRes = ctx.completeArena(4);
+      if (starRes.newlyAwarded) {
+        ctx.toast('⭐ Arena 4 Star Earned! Snow-Dome Explorer!', 'gold');
+        ctx.closeArena();
+      } else if (starRes.eligible) {
+        ctx.toast('🪩 Movement Break Complete! Weekly ⭐ already glowing!', 'gold');
+        ctx.closeArena();
+      } else {
+        ctx.toast(
+          `🪩 Movement Break Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 4 Star!`,
+          'gold',
+        );
+        render();
+      }
     });
   };
 

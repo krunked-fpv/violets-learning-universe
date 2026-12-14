@@ -96,6 +96,7 @@ export function mountArena1AnvilForge(
   const speakWordAndAnimateArm = (wordObj: SpellingWord) => {
     clearArmTimers();
     activeSoundWord = wordObj;
+    const wasAllTapped = words.every((w) => tappedWords.has(w.word));
     tappedWords.add(wordObj.word);
     ctx.updateState((s) => ({
       ...s,
@@ -104,6 +105,17 @@ export function mountArena1AnvilForge(
         arena1: { ...s.dailyBoards.arena1, soundboardTapped: Array.from(tappedWords) },
       },
     }));
+    const isNowAllTapped = words.every((w) => tappedWords.has(w.word));
+    if (!wasAllTapped && isNowAllTapped) {
+      const starRes = ctx.completeArena(1);
+      if (starRes.newlyAwarded) {
+        ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
+      } else if (starRes.eligible) {
+        ctx.toast('✨ All 3 Crystal Anvil stages mastered again!', 'gold');
+      } else {
+        ctx.toast('✨ All 10 Arm-Tap words explored! Ready for Stage B & C!', 'gold');
+      }
+    }
     sfx.playTap();
     voiceEngine.speak(wordObj.word, { wordHint: wordObj.word, rate: 0.85 });
 
@@ -165,7 +177,19 @@ export function mountArena1AnvilForge(
             arena1: { ...s.dailyBoards.arena1, sorterDone: true },
           },
         }));
-        ctx.toast('Stage B Complete! Ready for Blind Audio Spell-Forge!', 'gold');
+        const starRes = ctx.completeArena(1);
+        if (starRes.newlyAwarded) {
+          ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
+        } else if (starRes.eligible) {
+          ctx.toast('✨ Stage B Complete! All Arena 1 stages mastered!', 'gold');
+        } else if (ctx.getState().dailyBoards.arena1.forgeDone) {
+          ctx.toast(
+            `Stage B Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 1 Star!`,
+            'gold',
+          );
+        } else {
+          ctx.toast('Stage B Complete! Ready for Blind Audio Spell-Forge!', 'gold');
+        }
       }
       render();
       return;
@@ -220,11 +244,24 @@ export function mountArena1AnvilForge(
             arena1: { ...s.dailyBoards.arena1, forgeDone: true },
           },
         }));
-        ctx.completeArena(1);
-        ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
+        const starRes = ctx.completeArena(1);
+        if (starRes.newlyAwarded) {
+          ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
+        } else if (starRes.eligible) {
+          ctx.toast('⚒️ Crystal Anvil Mastered again! Weekly ⭐ already glowing!', 'gold');
+        } else {
+          ctx.toast(
+            `⚒️ Spell-Forge Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 1 Star!`,
+            'gold',
+          );
+        }
       } else {
         const nextWord = forgeQueue[0].word.word;
-        window.setTimeout(() => voiceEngine.speak(nextWord, { wordHint: nextWord, rate: 0.85 }), 350);
+        const tid = window.setTimeout(
+          () => voiceEngine.speak(nextWord, { wordHint: nextWord, rate: 0.85 }),
+          350,
+        );
+        armTimers.push(tid);
       }
       render();
       return;
@@ -367,11 +404,27 @@ export function mountArena1AnvilForge(
   const renderStageC = (): string => {
     const card = forgeQueue[0];
     if (!card) {
+      const db = ctx.getState().dailyBoards.arena1;
+      const stageADone = words.every((w) => db.soundboardTapped.includes(w.word));
+      const allDone = stageADone && db.sorterDone && db.forgeDone;
+      if (allDone) {
+        return `
+          <div class="stage-card center-stack">
+            <h3>⭐ Crystal Anvil Mastered!</h3>
+            <p>Violet explored every word, sorted every ore, and blind-forged every /aw/ word cleanly!</p>
+            <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          </div>
+        `;
+      }
+      const nextStage: StageKey = !stageADone ? 'A' : 'B';
+      const nextLabel = !stageADone
+        ? '🔊 Finish Stage A: Arm-Tap Soundboard →'
+        : '💎 Finish Stage B: 3-Crystal Ore Sorter →';
       return `
         <div class="stage-card center-stack">
-          <h3>⭐ Crystal Anvil Mastered!</h3>
-          <p>Violet blind-forged every single /aw/ spelling word cleanly without hints!</p>
-          <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          <h3>⚒️ Blind Audio Spell-Forge Complete!</h3>
+          <p>Awesome blind spelling! Finish the remaining stage(s) to unlock your ⭐ Arena 1 Star!</p>
+          <button type="button" class="big-btn gold" data-goto-stage="${nextStage}">${nextLabel}</button>
         </div>
       `;
     }
@@ -476,7 +529,11 @@ export function mountArena1AnvilForge(
           sorterCardShownAt = performance.now();
         } else if (next === 'C' && forgeQueue[0]) {
           const w = forgeQueue[0].word.word;
-          window.setTimeout(() => voiceEngine.speak(w, { wordHint: w, rate: 0.85 }), 220);
+          const tid = window.setTimeout(
+            () => voiceEngine.speak(w, { wordHint: w, rate: 0.85 }),
+            220,
+          );
+          armTimers.push(tid);
         }
         render();
       });

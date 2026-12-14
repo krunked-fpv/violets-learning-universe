@@ -56,6 +56,15 @@ const STAMPS: Record<string, { label: string; emoji: string; colorIdx: number; c
   },
 };
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function highlightQuotes(text: string): string {
   return text.replace(/"([^"]+)"/g, `<span class="quote-highlight">“$1”</span>`);
 }
@@ -80,6 +89,9 @@ export function mountArena5CozyCabin(
   let readingFeedback = '';
   let readingTone: 'neutral' | 'good' | 'warn' = 'neutral';
   let micActive = false;
+  let micPending = false;
+  let micRequestToken = 0;
+  let destroyed = false;
   let micStatus = 'Optional: Turn on Mic Sparkle Bar so your pet dances while you read aloud!';
   let micStream: MediaStream | null = null;
   let micAudioCtx: AudioContext | null = null;
@@ -100,7 +112,15 @@ export function mountArena5CozyCabin(
   let activeStamp: string | null = null;
   let painting = false;
 
+  const onWindowPointerUp = () => {
+    painting = false;
+  };
+  window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', onWindowPointerUp);
+
   const stopMic = () => {
+    micRequestToken++;
+    micPending = false;
     if (micRaf !== null) {
       cancelAnimationFrame(micRaf);
       micRaf = null;
@@ -113,28 +133,55 @@ export function mountArena5CozyCabin(
   };
 
   const startMic = async () => {
-    if (micActive) {
+    if (micActive || micPending) {
       stopMic();
       micStatus = 'Mic Sparkle Bar paused — you can keep reading aloud anytime!';
-      render();
+      if (!destroyed && activeStage === 'A') render();
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
       micStatus = 'No microphone detected on this browser — reading aloud without mic works great!';
-      render();
+      if (!destroyed && activeStage === 'A') render();
       return;
     }
+
+    const myToken = ++micRequestToken;
+    micPending = true;
+    micStatus = 'Waiting for microphone permission…';
+    if (!destroyed && activeStage === 'A') render();
+
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) {
+        stream.getTracks().forEach((t) => t.stop());
+        micPending = false;
+        micStatus = 'Audio meter unavailable on this browser — reading aloud without mic works great!';
+        if (!destroyed && activeStage === 'A') render();
+        return;
+      }
+
       const audioCtx = new AudioCtx();
+      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+        stream.getTracks().forEach((t) => t.stop());
+        audioCtx.close().catch(() => {});
+        return;
+      }
+
       const source = audioCtx.createMediaStreamSource(stream);
       const analyser = audioCtx.createAnalyser();
       analyser.fftSize = 256;
       source.connect(analyser);
 
+      micPending = false;
       micStream = stream;
       micAudioCtx = audioCtx;
       micActive = true;
@@ -143,7 +190,10 @@ export function mountArena5CozyCabin(
 
       const samples = new Uint8Array(analyser.frequencyBinCount);
       const loop = () => {
-        if (!micActive) return;
+        if (!micActive || destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+          micRaf = null;
+          return;
+        }
         micRaf = requestAnimationFrame(loop);
         analyser.getByteTimeDomainData(samples);
         let peak = 0;
@@ -162,6 +212,10 @@ export function mountArena5CozyCabin(
       };
       micRaf = requestAnimationFrame(loop);
     } catch {
+      stream?.getTracks().forEach((t) => t.stop());
+      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+        return;
+      }
       stopMic();
       micStatus = 'Microphone permission declined — no problem! Read aloud with your pet cheering you on!';
       render();
@@ -202,8 +256,8 @@ export function mountArena5CozyCabin(
           <div class="mic-bar-info">
             <div class="mic-status-row">
               <strong>${petSpec.name} the ${petSpec.species} is listening!</strong>
-              <button type="button" class="pill-btn ${micActive ? 'gold' : 'secondary'}" data-action="toggle-mic">
-                ${micActive ? '🎤 Stop Mic Sparkle Bar' : '🎤 Optional Mic Sparkle Bar'}
+              <button type="button" class="pill-btn ${micActive || micPending ? 'gold' : 'secondary'}" data-action="toggle-mic">
+                ${micPending ? '⏳ Cancel Mic Request' : micActive ? '🎤 Stop Mic Sparkle Bar' : '🎤 Optional Mic Sparkle Bar'}
               </button>
             </div>
             <div class="mic-meter"><div class="mic-meter-fill" data-role="mic-bar-fill" style="width:${micActive ? 12 : 0}%"></div></div>
@@ -316,7 +370,7 @@ export function mountArena5CozyCabin(
               .join('')}
           </div>
           <p class="muted-note"><strong>Spark:</strong> ${data.narrativePrompts[narrativePromptIdx]}</p>
-          <textarea class="narrative-input" rows="3" data-role="narrative-text">${narrativeText}</textarea>
+          <textarea class="narrative-input" rows="3" data-role="narrative-text">${escapeHtml(narrativeText)}</textarea>
 
           <div class="self-editor-row">
             <strong>3-Point Self-Editor:</strong>
@@ -395,7 +449,12 @@ export function mountArena5CozyCabin(
             </div>
 
             <button type="button" class="big-btn gold hang-art-btn" data-action="hang-art">
-              🖼️ Hang On My 3D Island! (+30 Gems &amp; ⭐)
+              ${
+                ctx.getState().dailyBoards.arena5.readingDone &&
+                ctx.getState().dailyBoards.arena5.writingDone
+                  ? '🖼️ Hang On My 3D Island! (+30 Gems & ⭐)'
+                  : '🖼️ Hang On My 3D Island! (+30 Gems)'
+              }
             </button>
           </div>
         </div>
@@ -443,8 +502,9 @@ export function mountArena5CozyCabin(
 
     container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (activeStage === 'A') stopMic();
-        activeStage = btn.dataset.gotoStage as StageKey;
+        const nextStage = btn.dataset.gotoStage as StageKey;
+        if (activeStage === 'A' && nextStage !== 'A') stopMic();
+        activeStage = nextStage;
         sfx.playTap();
         render();
       });
@@ -478,7 +538,8 @@ export function mountArena5CozyCabin(
           }
           readingTone = 'good';
           readingFeedback = '✨ Spot-on reading detective work!';
-          if (answeredQuestions.size >= 4) {
+          const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
+          if (answeredQuestions.size >= totalQuestions) {
             ctx.updateState((s) => ({
               ...s,
               dailyBoards: {
@@ -486,6 +547,10 @@ export function mountArena5CozyCabin(
                 arena5: { ...s.dailyBoards.arena5, readingDone: true },
               },
             }));
+            const starRes = ctx.completeArena(5);
+            if (starRes.newlyAwarded) {
+              ctx.toast('⭐ Arena 5 Star Earned! Cozy Cabin Master!', 'gold');
+            }
           }
         } else {
           sfx.playRewindWobble();
@@ -534,8 +599,15 @@ export function mountArena5CozyCabin(
     });
 
     container.querySelector('[data-action="save-writing"]')?.addEventListener('click', () => {
+      if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
+        sfx.playRewindWobble();
+        ctx.toast('Check all 3 Self-Editor boxes and write a sentence to lock in your story!', 'warn');
+        return;
+      }
       sfx.playGoldenCrit();
-      ctx.awardGems(15, 'Opinion & Narrative Writer');
+      if (!ctx.getState().dailyBoards.arena5.writingDone) {
+        ctx.awardGems(15, 'Opinion & Narrative Writer');
+      }
       ctx.updateState((s) => ({
         ...s,
         dailyBoards: {
@@ -543,6 +615,10 @@ export function mountArena5CozyCabin(
           arena5: { ...s.dailyBoards.arena5, writingDone: true },
         },
       }));
+      const starRes = ctx.completeArena(5);
+      if (starRes.newlyAwarded) {
+        ctx.toast('⭐ Arena 5 Star Earned! Cozy Cabin Master!', 'gold');
+      }
       activeStage = 'C';
       render();
     });
@@ -595,13 +671,6 @@ export function mountArena5CozyCabin(
         const btn = el?.closest<HTMLButtonElement>('[data-px]');
         if (btn) paintCell(btn);
       });
-      window.addEventListener(
-        'pointerup',
-        () => {
-          painting = false;
-        },
-        { once: false },
-      );
     }
 
     container.querySelector('[data-action="clear-mosaic"]')?.addEventListener('click', () => {
@@ -614,7 +683,9 @@ export function mountArena5CozyCabin(
       const encoded = pixels.map((n) => String(Math.max(0, Math.min(7, n)))).join('');
       sfx.playStarFanfare();
       ctx.updateMosaic(encoded);
-      ctx.awardGems(30, 'Hung 3D Voxel Mosaic Art');
+      if (!ctx.getState().dailyBoards.arena5.easelDone) {
+        ctx.awardGems(30, 'Hung 3D Voxel Mosaic Art');
+      }
       ctx.updateState((s) => ({
         ...s,
         mosaicPixels: encoded,
@@ -623,9 +694,20 @@ export function mountArena5CozyCabin(
           arena5: { ...s.dailyBoards.arena5, easelDone: true },
         },
       }));
-      ctx.completeArena(5);
-      ctx.toast('🖼️ Masterpiece Hung On Your 3D Island! ⭐ Arena 5 Star Earned!', 'gold');
-      ctx.closeArena();
+      const starRes = ctx.completeArena(5);
+      if (starRes.newlyAwarded) {
+        ctx.toast('🖼️ Masterpiece Hung On Your 3D Island! ⭐ Arena 5 Star Earned!', 'gold');
+        ctx.closeArena();
+      } else if (starRes.eligible) {
+        ctx.toast('🖼️ Masterpiece Hung On Your 3D Island! Weekly ⭐ already glowing!', 'gold');
+        ctx.closeArena();
+      } else {
+        ctx.toast(
+          `🖼️ Masterpiece Hung On Your 3D Island! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 5 Star!`,
+          'gold',
+        );
+        render();
+      }
     });
   };
 
@@ -633,7 +715,10 @@ export function mountArena5CozyCabin(
 
   return {
     destroy: () => {
+      destroyed = true;
       stopMic();
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
     },
   };
 }

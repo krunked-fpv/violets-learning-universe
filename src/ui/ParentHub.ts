@@ -29,6 +29,15 @@ export interface ParentHubCallbacks {
   onClose: () => void;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: string; tip: string }[] {
   const rows: { badge: string; detail: string; tip: string }[] = [];
 
@@ -111,10 +120,10 @@ export function mountParentHub(
             (row) => `
           <div class="radar-row">
             <div class="radar-row-head">
-              <span class="radar-badge">${row.badge}</span>
-              <span class="radar-detail">${row.detail}</span>
+              <span class="radar-badge">${escapeHtml(row.badge)}</span>
+              <span class="radar-detail">${escapeHtml(row.detail)}</span>
             </div>
-            <p class="radar-tip">💡 <em>Tomorrow Tip:</em> ${row.tip}</p>
+            <p class="radar-tip">💡 <em>Tomorrow Tip:</em> ${escapeHtml(row.tip)}</p>
           </div>
         `,
           )
@@ -181,7 +190,7 @@ export function mountParentHub(
           </section>
 
           <section class="glass-card">
-            <div class="card-tag">🖥️ 3D GRAPHICS QUALITY TIER (Active: ${resolvedTier.toUpperCase()})</div>
+            <div class="card-tag">🖥️ 3D GRAPHICS QUALITY TIER (Active: ${escapeHtml(resolvedTier.toUpperCase())})</div>
             <p class="muted-note">Auto picks Ultra 4K on desktop and Tablet Cozy on Amazon Fire Kids tablets, with automatic 2D Safe fallback.</p>
             <div class="tier-btn-row">
               ${(
@@ -213,11 +222,11 @@ export function mountParentHub(
             : `
           <section class="glass-card">
             <div class="sync-stamp-row">
-              <span class="sync-live-pill">🟢 Local Vault &amp; Shadow-Cookie Synced: ${updatedLabel}</span>
+              <span class="sync-live-pill">🟢 Local Vault &amp; Shadow-Cookie Synced: ${escapeHtml(updatedLabel)}</span>
             </div>
 
             <div class="card-tag">📋 COMPACT SYNC CODE (MOVE BETWEEN FIRE TABLET, LAPTOP &amp; PHONE)</div>
-            <textarea class="sync-code-box" rows="3" readonly data-role="export-code">${syncCode}</textarea>
+            <textarea class="sync-code-box" rows="3" readonly data-role="export-code">${escapeHtml(syncCode)}</textarea>
             <div class="row-actions">
               <button type="button" class="pill-btn primary" data-action="copy-code">📋 Copy Compact Sync Code</button>
               <button type="button" class="pill-btn secondary" data-action="export-json">⬇️ Export JSON File</button>
@@ -231,7 +240,7 @@ export function mountParentHub(
           <section class="glass-card">
             <div class="card-tag">📥 PASTE SYNC CODE FROM ANOTHER DEVICE</div>
             <textarea class="sync-code-box" rows="3" placeholder="Paste VLU1.xxxxxxxx.payload here…" data-role="import-code"></textarea>
-            <div class="feedback-banner tone-${syncTone}">${syncNotice || 'Checksum verification protects against accidental typos.'}</div>
+            <div class="feedback-banner tone-${syncTone}">${escapeHtml(syncNotice || 'Checksum verification protects against accidental typos.')}</div>
             <button type="button" class="big-btn gold" data-action="apply-code">✨ Apply Compact Sync Code</button>
           </section>
         `

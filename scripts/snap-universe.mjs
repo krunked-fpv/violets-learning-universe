@@ -2,6 +2,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const DIST_DIR = path.resolve(process.cwd(), 'dist');
@@ -47,20 +48,112 @@ function findChromiumExecutable() {
   return undefined;
 }
 
-function startStaticServer(rootDir) {
+export function isPathInsideRoot(rootRealPath, candidatePath) {
+  const rel = path.relative(rootRealPath, candidatePath);
+  if (rel === '') return true;
+  if (path.isAbsolute(rel)) return false;
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || rel.startsWith('../')) return false;
+  return true;
+}
+
+export function resolveSafeStaticPath(rootDir, rawUrlPath) {
+  const rootRealPath = fs.realpathSync(path.resolve(rootDir));
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(rawUrlPath);
+  } catch {
+    return { status: 400, filePath: null };
+  }
+  if (decodedPath.includes('\0')) {
+    return { status: 400, filePath: null };
+  }
+
+  const normalizedPosix = decodedPath.replace(/\\/g, '/');
+  if (normalizedPosix.split('/').some((seg) => seg === '..')) {
+    return { status: 403, filePath: null };
+  }
+
+  const relativePath = normalizedPosix.replace(/^\/+/, '');
+  const candidate = path.resolve(rootRealPath, relativePath);
+  if (!isPathInsideRoot(rootRealPath, candidate)) {
+    return { status: 403, filePath: null };
+  }
+
+  let resolvedPath = candidate;
+  if (fs.existsSync(resolvedPath)) {
+    const realCandidate = fs.realpathSync(resolvedPath);
+    if (!isPathInsideRoot(rootRealPath, realCandidate)) {
+      return { status: 403, filePath: null };
+    }
+    if (fs.statSync(realCandidate).isDirectory()) {
+      resolvedPath = path.join(realCandidate, 'index.html');
+    } else {
+      resolvedPath = realCandidate;
+    }
+  }
+
+  if (!fs.existsSync(resolvedPath)) {
+    resolvedPath = path.join(rootRealPath, 'index.html');
+  }
+
+  if (!fs.existsSync(resolvedPath)) {
+    return { status: 404, filePath: null };
+  }
+
+  const finalRealPath = fs.realpathSync(resolvedPath);
+  if (!isPathInsideRoot(rootRealPath, finalRealPath) || !fs.statSync(finalRealPath).isFile()) {
+    return { status: 403, filePath: null };
+  }
+
+  return { status: 200, filePath: finalRealPath };
+}
+
+export function startStaticServer(rootDir) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
-      let filePath = path.join(rootDir, decodeURIComponent(reqUrl.pathname));
-      if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
-        filePath = path.join(filePath, 'index.html');
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Method Not Allowed');
+        return;
       }
-      if (!fs.existsSync(filePath)) {
-        filePath = path.join(rootDir, 'index.html');
+
+      let rawPathname;
+      try {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        rawPathname = reqUrl.pathname;
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Bad Request');
+        return;
       }
-      const ext = path.extname(filePath).toLowerCase();
+
+      const resolved = resolveSafeStaticPath(rootDir, rawPathname);
+      if (resolved.status !== 200 || !resolved.filePath) {
+        const msg =
+          resolved.status === 400
+            ? 'Bad Request'
+            : resolved.status === 403
+              ? 'Forbidden'
+              : 'Not Found';
+        res.writeHead(resolved.status, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end(msg);
+        return;
+      }
+
+      const ext = path.extname(resolved.filePath).toLowerCase();
       res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-      fs.createReadStream(filePath).pipe(res);
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
+      const stream = fs.createReadStream(resolved.filePath);
+      stream.on('error', () => {
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        }
+        res.end();
+      });
+      stream.pipe(res);
     });
     server.on('error', reject);
     // Port 0 = OS ephemeral port (never touches :4242, :4319, or :5050)
@@ -248,7 +341,16 @@ async function run() {
   }
 }
 
-run().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isDirectRun = (() => {
+  if (!process.argv[1]) return false;
+  const a = path.resolve(process.argv[1]);
+  const b = path.resolve(fileURLToPath(import.meta.url));
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+})();
+
+if (isDirectRun) {
+  run().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

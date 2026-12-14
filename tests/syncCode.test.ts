@@ -21,7 +21,19 @@ describe('Compact Checksummed Sync Code & JSON Import/Export', () => {
       signOffs: { Mon: true, Tue: false, Wed: true, Thu: false },
       skyMode: 'day',
       qualityTier: 'tablet-cozy',
+      sfxMuted: true,
       mosaicPixels: '2'.repeat(256),
+      dailyBoards: {
+        arena1: {
+          soundboardTapped: ['pause', 'cause', 'caught'],
+          sorterDone: true,
+          forgeDone: false,
+        },
+        arena2: { clockDone: true, coinsDone: false },
+        arena3: { flashcardsDone: true, expandedDone: true, numberLineDone: false },
+        arena4: { grammarDone: false, insectDone: true, movementDone: true },
+        arena5: { readingDone: true, writingDone: false, easelDone: true },
+      },
     };
     state = logSpellingSlip(state, 'caught', 'augh', true);
 
@@ -41,7 +53,9 @@ describe('Compact Checksummed Sync Code & JSON Import/Export', () => {
     expect(decoded.state.signOffs).toEqual({ Mon: true, Tue: false, Wed: true, Thu: false });
     expect(decoded.state.skyMode).toBe('day');
     expect(decoded.state.qualityTier).toBe('tablet-cozy');
+    expect(decoded.state.sfxMuted).toBe(true);
     expect(decoded.state.mosaicPixels).toBe('2'.repeat(256));
+    expect(decoded.state.dailyBoards).toEqual(state.dailyBoards);
     expect(decoded.state.coachRadar.spellingSlips[0]?.cVsKSlip).toBe(true);
   });
 
@@ -74,5 +88,49 @@ describe('Compact Checksummed Sync Code & JSON Import/Export', () => {
       expect(parsed.state.completedArenas).toEqual([2, 4]);
     }
     expect(importStateJson('{broken').ok).toBe(false);
+    expect(importStateJson('[]').ok).toBe(false);
+  });
+
+  it('strips malicious or malformed Coach Radar entries on JSON and Sync Code import', () => {
+    const crafted = {
+      ...createDefaultState(),
+      gems: 120,
+      coachRadar: {
+        spellingSlips: [
+          { word: '<img src=x onerror=alert(1)>', pattern: 'au', cVsKSlip: false, count: 1 },
+          { word: 'cause', pattern: 'au', cVsKSlip: true, count: 2 },
+        ],
+        mathFactSlips: [
+          { prompt: '<script>evil()</script>', answer: 9, count: 1 },
+          { prompt: '7 + 6', answer: 13, count: 1 },
+        ],
+        clockErrors: [
+          { target: '<svg onload=alert(1)>', type: 'read', count: 1 },
+          { target: '4:15', type: 'read', count: 1 },
+        ],
+        coinOrderSlips: 1,
+        coinTotalSlips: 0,
+        expandedFormSlips: 2,
+      },
+    };
+
+    const jsonRes = importStateJson(JSON.stringify(crafted));
+    expect(jsonRes.ok).toBe(true);
+    if (jsonRes.ok) {
+      expect(jsonRes.state.coachRadar.spellingSlips).toHaveLength(1);
+      expect(jsonRes.state.coachRadar.spellingSlips[0].word).toBe('cause');
+      expect(jsonRes.state.coachRadar.mathFactSlips).toHaveLength(1);
+      expect(jsonRes.state.coachRadar.clockErrors).toHaveLength(1);
+    }
+
+    const syncCode = encodeSyncCode(crafted as UniverseState);
+    const syncRes = decodeSyncCode(syncCode);
+    expect(syncRes.ok).toBe(true);
+    if (syncRes.ok) {
+      expect(syncRes.state.coachRadar.spellingSlips).toHaveLength(1);
+      expect(syncRes.state.coachRadar.spellingSlips[0].word).toBe('cause');
+      expect(syncRes.state.coachRadar.mathFactSlips).toHaveLength(1);
+      expect(syncRes.state.coachRadar.clockErrors).toHaveLength(1);
+    }
   });
 });

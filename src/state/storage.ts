@@ -166,9 +166,89 @@ export function createDefaultState(weekId = ACTIVE_WEEK_ID): UniverseState {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sanitizeBoundedInt(value: unknown, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
+}
+
+const SAFE_WORD_RE = /^[a-zA-Z][a-zA-Z\s'-]{0,31}$/;
+const SAFE_MATH_PROMPT_RE = /^[0-9\s+\-×÷=()?]{1,32}$/;
+const SAFE_CLOCK_TARGET_RE = /^[0-9:\sAPMapm-]{1,32}$/;
+const SAFE_ID_RE = /^[a-z0-9_-]{1,32}$/i;
+
+function sanitizeSpellingSlips(raw: unknown): SpellingSlipRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SpellingSlipRecord[] = [];
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (!isRecord(item) || typeof item.word !== 'string') continue;
+    const word = item.word.trim();
+    if (!SAFE_WORD_RE.test(word)) continue;
+    if (item.pattern !== 'au' && item.pattern !== 'aw' && item.pattern !== 'augh') continue;
+    if (typeof item.cVsKSlip !== 'boolean') continue;
+    if (typeof item.count !== 'number' || !Number.isFinite(item.count) || item.count < 1) continue;
+    out.push({
+      word,
+      pattern: item.pattern,
+      cVsKSlip: item.cVsKSlip,
+      count: sanitizeBoundedInt(item.count, 1, 999, 1),
+    });
+  }
+  return out;
+}
+
+function sanitizeMathFactSlips(raw: unknown): MathFactSlipRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MathFactSlipRecord[] = [];
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (!isRecord(item) || typeof item.prompt !== 'string') continue;
+    const prompt = item.prompt.trim();
+    if (!SAFE_MATH_PROMPT_RE.test(prompt)) continue;
+    if (typeof item.answer !== 'number' || !Number.isFinite(item.answer)) continue;
+    if (typeof item.count !== 'number' || !Number.isFinite(item.count) || item.count < 1) continue;
+    out.push({
+      prompt,
+      answer: sanitizeBoundedInt(item.answer, -999, 9999, 0),
+      count: sanitizeBoundedInt(item.count, 1, 999, 1),
+    });
+  }
+  return out;
+}
+
+function sanitizeClockErrors(raw: unknown): ClockSlipRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ClockSlipRecord[] = [];
+  for (const item of raw) {
+    if (out.length >= 20) break;
+    if (!isRecord(item) || typeof item.target !== 'string') continue;
+    const target = item.target.trim();
+    if (!SAFE_CLOCK_TARGET_RE.test(target)) continue;
+    if (
+      item.type !== 'read' &&
+      item.type !== 'set' &&
+      item.type !== 'ampm' &&
+      item.type !== 'story'
+    ) {
+      continue;
+    }
+    if (typeof item.count !== 'number' || !Number.isFinite(item.count) || item.count < 1) continue;
+    out.push({
+      target,
+      type: item.type,
+      count: sanitizeBoundedInt(item.count, 1, 999, 1),
+    });
+  }
+  return out;
+}
+
 export function sanitizeState(raw: unknown): UniverseState {
   const base = createDefaultState();
-  if (!raw || typeof raw !== 'object') return base;
+  if (!isRecord(raw)) return base;
   const r = raw as Partial<UniverseState>;
 
   const completedArenas = Array.isArray(r.completedArenas)
@@ -182,15 +262,24 @@ export function sanitizeState(raw: unknown): UniverseState {
     : [];
 
   const unlockedPets = Array.isArray(r.unlockedPets)
-    ? Array.from(new Set(['pip', ...r.unlockedPets.filter((p): p is string => typeof p === 'string')]))
+    ? Array.from(
+        new Set([
+          'pip',
+          ...r.unlockedPets.filter((p): p is string => typeof p === 'string' && SAFE_ID_RE.test(p)),
+        ]),
+      )
     : ['pip'];
 
   const unlockedDecor = Array.isArray(r.unlockedDecor)
-    ? Array.from(new Set(r.unlockedDecor.filter((d): d is string => typeof d === 'string')))
+    ? Array.from(
+        new Set(
+          r.unlockedDecor.filter((d): d is string => typeof d === 'string' && SAFE_ID_RE.test(d)),
+        ),
+      )
     : [];
 
   const mosaic =
-    typeof r.mosaicPixels === 'string' && r.mosaicPixels.length === 256
+    typeof r.mosaicPixels === 'string' && /^[0-7]{256}$/.test(r.mosaicPixels)
       ? r.mosaicPixels
       : base.mosaicPixels;
 
@@ -201,11 +290,17 @@ export function sanitizeState(raw: unknown): UniverseState {
     Thu: Boolean(r.signOffs?.Thu),
   };
 
-  const db = r.dailyBoards;
+  const db = isRecord(r.dailyBoards) ? (r.dailyBoards as Partial<DailyArenaBoards>) : undefined;
   const dailyBoards: DailyArenaBoards = {
     arena1: {
       soundboardTapped: Array.isArray(db?.arena1?.soundboardTapped)
-        ? db.arena1.soundboardTapped.filter((w): w is string => typeof w === 'string')
+        ? Array.from(
+            new Set(
+              db.arena1.soundboardTapped
+                .filter((w): w is string => typeof w === 'string' && SAFE_WORD_RE.test(w.trim()))
+                .map((w) => w.trim()),
+            ),
+          ).slice(0, 40)
         : [],
       sorterDone: Boolean(db?.arena1?.sorterDone),
       forgeDone: Boolean(db?.arena1?.forgeDone),
@@ -231,14 +326,14 @@ export function sanitizeState(raw: unknown): UniverseState {
     },
   };
 
-  const cr = r.coachRadar;
+  const cr = isRecord(r.coachRadar) ? (r.coachRadar as Partial<CoachRadarData>) : undefined;
   const coachRadar: CoachRadarData = {
-    spellingSlips: Array.isArray(cr?.spellingSlips) ? cr.spellingSlips.slice(0, 20) : [],
-    mathFactSlips: Array.isArray(cr?.mathFactSlips) ? cr.mathFactSlips.slice(0, 20) : [],
-    coinOrderSlips: typeof cr?.coinOrderSlips === 'number' ? cr.coinOrderSlips : 0,
-    coinTotalSlips: typeof cr?.coinTotalSlips === 'number' ? cr.coinTotalSlips : 0,
-    clockErrors: Array.isArray(cr?.clockErrors) ? cr.clockErrors.slice(0, 20) : [],
-    expandedFormSlips: typeof cr?.expandedFormSlips === 'number' ? cr.expandedFormSlips : 0,
+    spellingSlips: sanitizeSpellingSlips(cr?.spellingSlips),
+    mathFactSlips: sanitizeMathFactSlips(cr?.mathFactSlips),
+    coinOrderSlips: sanitizeBoundedInt(cr?.coinOrderSlips, 0, 999, 0),
+    coinTotalSlips: sanitizeBoundedInt(cr?.coinTotalSlips, 0, 999, 0),
+    clockErrors: sanitizeClockErrors(cr?.clockErrors),
+    expandedFormSlips: sanitizeBoundedInt(cr?.expandedFormSlips, 0, 999, 0),
   };
 
   const qualityTier: QualityTierSetting =
@@ -253,7 +348,7 @@ export function sanitizeState(raw: unknown): UniverseState {
 
   return {
     version: 1,
-    weekId: typeof r.weekId === 'string' && r.weekId.length > 0 ? r.weekId : base.weekId,
+    weekId: typeof r.weekId === 'string' && SAFE_ID_RE.test(r.weekId) ? r.weekId : base.weekId,
     gems: typeof r.gems === 'number' && Number.isFinite(r.gems) ? Math.max(0, Math.round(r.gems)) : base.gems,
     streak:
       typeof r.streak === 'number' && Number.isFinite(r.streak)
@@ -275,7 +370,10 @@ export function sanitizeState(raw: unknown): UniverseState {
     mosaicPixels: mosaic,
     dailyBoards,
     coachRadar,
-    updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : Date.now(),
+    updatedAt:
+      typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
+        ? r.updatedAt
+        : Date.now(),
   };
 }
 
@@ -296,12 +394,17 @@ export function applyResetDaily(state: UniverseState): UniverseState {
 }
 
 /**
- * Full Weekly Reset clears weekly stars, sign-offs, radar, and daily boards
+ * Full Weekly Reset clears weekly stars, sign-offs, radar, and daily boards,
+ * and advances weekId to the currently active published cartridge
  * while STILL preserving permanent Sanctuary progression (Gems, Pets, Decor, Mosaic).
  */
-export function applyFullWeeklyReset(state: UniverseState): UniverseState {
+export function applyFullWeeklyReset(
+  state: UniverseState,
+  activeWeekId = ACTIVE_WEEK_ID,
+): UniverseState {
   return {
     ...state,
+    weekId: activeWeekId,
     readyCheckDone: false,
     affirmationClaimed: false,
     completedArenas: [],
@@ -312,22 +415,133 @@ export function applyFullWeeklyReset(state: UniverseState): UniverseState {
   };
 }
 
-export function loadUniverseState(): UniverseState {
+/**
+ * Transitions a returning save from a previous week onto the newly published active cartridge.
+ * Preserves permanent Sanctuary progression (Gems, Pets, Decor, Mosaic, Streak, Preferences)
+ * while resetting weekly-scoped stars, sign-offs, daily boards, and Coach Radar.
+ */
+export function migrateStateToActiveWeek(
+  state: UniverseState,
+  activeWeekId = ACTIVE_WEEK_ID,
+): UniverseState {
+  if (state.weekId === activeWeekId) {
+    return state;
+  }
+  return applyFullWeeklyReset(state, activeWeekId);
+}
+
+export interface ArenaStageStatus {
+  complete: boolean;
+  missingStages: string[];
+}
+
+export function getArenaStageStatus(
+  state: UniverseState,
+  arenaIndex: number,
+  requiredSpellingWords?: readonly string[],
+): ArenaStageStatus {
+  const db = state.dailyBoards;
+  switch (arenaIndex) {
+    case 1: {
+      const tapped = new Set(db.arena1.soundboardTapped);
+      const stageADone = requiredSpellingWords
+        ? requiredSpellingWords.every((w) => tapped.has(w))
+        : tapped.size >= 10;
+      const missing: string[] = [];
+      if (!stageADone) missing.push('Stage A (Arm-Tap Soundboard)');
+      if (!db.arena1.sorterDone) missing.push('Stage B (3-Crystal Ore Sorter)');
+      if (!db.arena1.forgeDone) missing.push('Stage C (Blind Audio Spell-Forge)');
+      return { complete: missing.length === 0, missingStages: missing };
+    }
+    case 2: {
+      const missing: string[] = [];
+      if (!db.arena2.clockDone) missing.push('Stage A (Frost-Clocktower)');
+      if (!db.arena2.coinsDone) missing.push('Stage B (Snow-Village Coin Checkout)');
+      return { complete: missing.length === 0, missingStages: missing };
+    }
+    case 3: {
+      const missing: string[] = [];
+      if (!db.arena3.flashcardsDone) missing.push('Stage A (+6 Challenger Deck)');
+      if (!db.arena3.expandedDone) missing.push('Stage B (Block-Shatter Expanded Form)');
+      if (!db.arena3.numberLineDone) missing.push('Stage C (Open Number Line Stories)');
+      return { complete: missing.length === 0, missingStages: missing };
+    }
+    case 4: {
+      const missing: string[] = [];
+      if (!db.arena4.grammarDone) missing.push('Stage A (Grammar Block-Bridge)');
+      if (!db.arena4.insectDone) missing.push('Stage B (Insect Builder & Scanner)');
+      if (!db.arena4.movementDone) missing.push('Stage C (5-Min Movement Wheel)');
+      return { complete: missing.length === 0, missingStages: missing };
+    }
+    case 5: {
+      const missing: string[] = [];
+      if (!db.arena5.readingDone) missing.push('Stage A (Live-Pet Reading Stage)');
+      if (!db.arena5.writingDone) missing.push('Stage B (Opinion & Narrative)');
+      if (!db.arena5.easelDone) missing.push('Stage C (Live 3D Voxel Easel)');
+      return { complete: missing.length === 0, missingStages: missing };
+    }
+    default:
+      return { complete: false, missingStages: ['Invalid Arena'] };
+  }
+}
+
+export interface AwardArenaStarResult {
+  state: UniverseState;
+  eligible: boolean;
+  newlyAwarded: boolean;
+  missingStages: string[];
+}
+
+export function tryAwardArenaStar(
+  state: UniverseState,
+  arenaIndex: number,
+  requiredSpellingWords?: readonly string[],
+): AwardArenaStarResult {
+  if (!Number.isInteger(arenaIndex) || arenaIndex < 1 || arenaIndex > 5) {
+    return { state, eligible: false, newlyAwarded: false, missingStages: ['Invalid Arena'] };
+  }
+  const status = getArenaStageStatus(state, arenaIndex, requiredSpellingWords);
+  if (!status.complete) {
+    return { state, eligible: false, newlyAwarded: false, missingStages: status.missingStages };
+  }
+  if (state.completedArenas.includes(arenaIndex)) {
+    return { state, eligible: true, newlyAwarded: false, missingStages: [] };
+  }
+  const completedArenas = [...state.completedArenas, arenaIndex].sort((a, b) => a - b);
+  return {
+    state: {
+      ...state,
+      completedArenas,
+      gems: state.gems + 35,
+    },
+    eligible: true,
+    newlyAwarded: true,
+    missingStages: [],
+  };
+}
+
+export function loadUniverseState(activeWeekId = ACTIVE_WEEK_ID): UniverseState {
+  let loaded: UniverseState | null = null;
   const healed = healLocalStorageFromCookies();
   if (healed.state) {
-    return sanitizeState(healed.state);
-  }
-  if (typeof window !== 'undefined') {
+    loaded = sanitizeState(healed.state);
+  } else if (typeof window !== 'undefined') {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        return sanitizeState(JSON.parse(raw));
+        loaded = sanitizeState(JSON.parse(raw));
       }
     } catch {
       // Fall back to default state
     }
   }
-  return createDefaultState();
+  if (!loaded) {
+    return createDefaultState(activeWeekId);
+  }
+  if (loaded.weekId !== activeWeekId) {
+    return saveUniverseState(migrateStateToActiveWeek(loaded, activeWeekId));
+  }
+  return loaded;
 }
 
 export function saveUniverseState(state: UniverseState): UniverseState {

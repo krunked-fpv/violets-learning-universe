@@ -91,6 +91,12 @@ export function mountArena2ClockMarket(
   let amPmLever: 'AM' | 'PM' = 'AM';
   let draggingHand = false;
 
+  const onWindowPointerUp = () => {
+    draggingHand = false;
+  };
+  window.addEventListener('pointerup', onWindowPointerUp);
+  window.addEventListener('pointercancel', onWindowPointerUp);
+
   // Stage B state (Coins)
   let coinIdx = 0;
   let trayCoins: CoinId[] = [];
@@ -131,7 +137,14 @@ export function mountArena2ClockMarket(
           arena2: { ...s.dailyBoards.arena2, clockDone: true },
         },
       }));
-      ctx.toast('Frost-Clocktower Complete! Head to Snow-Village Coin Checkout!', 'gold');
+      const starRes = ctx.completeArena(2);
+      if (starRes.newlyAwarded) {
+        ctx.toast('⭐ Arena 2 Star Earned! Time & Coin Champion!', 'gold');
+      } else if (starRes.eligible) {
+        ctx.toast('🕰️ Frost-Clocktower Complete! All Arena 2 stages mastered!', 'gold');
+      } else {
+        ctx.toast('Frost-Clocktower Complete! Head to Snow-Village Coin Checkout!', 'gold');
+      }
     }
     render();
   };
@@ -319,11 +332,21 @@ export function mountArena2ClockMarket(
   const renderStageB = (): string => {
     const ch = data.coinChallenges[coinIdx];
     if (!ch) {
+      const clockDone = ctx.getState().dailyBoards.arena2.clockDone;
+      if (clockDone) {
+        return `
+          <div class="stage-card center-stack">
+            <h3>⭐ Snow-Village Market Mastered!</h3>
+            <p>You conquered the Frost-Clocktower AND counted every coin largest-first!</p>
+            <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          </div>
+        `;
+      }
       return `
         <div class="stage-card center-stack">
-          <h3>⭐ Snow-Village Market Mastered!</h3>
-          <p>You built every price largest-coin-first and counted every cent cleanly!</p>
-          <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          <h3>🪙 Snow-Village Coin Checkout Complete!</h3>
+          <p>Awesome coin counting! Finish Stage A (Frost-Clocktower) to unlock your ⭐ Arena 2 Star!</p>
+          <button type="button" class="big-btn gold" data-goto-stage="A">🕰️ Finish Stage A: Frost-Clocktower →</button>
         </div>
       `;
     }
@@ -552,8 +575,17 @@ export function mountArena2ClockMarket(
                 arena2: { ...s.dailyBoards.arena2, coinsDone: true },
               },
             }));
-            ctx.completeArena(2);
-            ctx.toast('⭐ Arena 2 Star Earned! Time & Coin Champion!', 'gold');
+            const starRes = ctx.completeArena(2);
+            if (starRes.newlyAwarded) {
+              ctx.toast('⭐ Arena 2 Star Earned! Time & Coin Champion!', 'gold');
+            } else if (starRes.eligible) {
+              ctx.toast('🪙 Coin Checkout Complete! Weekly ⭐ already glowing!', 'gold');
+            } else {
+              ctx.toast(
+                `🪙 Coin Checkout Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 2 Star!`,
+                'gold',
+              );
+            }
           }
           render();
         },
@@ -646,6 +678,8 @@ export function mountArena2ClockMarket(
   return {
     destroy: () => {
       cleanupKeypad();
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
     },
   };
 }

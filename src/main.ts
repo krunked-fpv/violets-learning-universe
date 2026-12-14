@@ -6,12 +6,14 @@ import {
   applyResetDaily,
   createEmptyCoachRadar,
   loadUniverseState,
+  migrateStateToActiveWeek,
   saveUniverseState,
+  tryAwardArenaStar,
   type QualityTierSetting,
   type SignOffDay,
   type UniverseState,
 } from './state/storage';
-import { getActiveCartridge } from './weeks';
+import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
 import { VoxelEngine } from './world/voxelEngine';
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
@@ -54,8 +56,11 @@ function bootUniverse(): void {
   const printRoot = document.getElementById('print-root');
   if (!appEl) return;
 
-  let state: UniverseState = loadUniverseState();
-  const cartridge = getActiveCartridge(state.weekId);
+  const cartridge = getActiveCartridge(ACTIVE_WEEK_ID);
+  let state: UniverseState = loadUniverseState(cartridge.weekId);
+  if (state.weekId !== cartridge.weekId) {
+    state = saveUniverseState(migrateStateToActiveWeek(state, cartridge.weekId));
+  }
   sfx.setMuted(state.sfxMuted);
 
   appEl.innerHTML = `
@@ -156,21 +161,28 @@ function bootUniverse(): void {
         engine.triggerFireworks();
       },
       completeArena: (idx) => {
-        const alreadyEarned = state.completedArenas.includes(idx);
-        const completedArenas = alreadyEarned
-          ? state.completedArenas
-          : [...state.completedArenas, idx].sort((a, b) => a - b);
-        const starBonus = alreadyEarned ? 0 : 35;
-        commitState({
-          ...state,
-          completedArenas,
-          gems: state.gems + starBonus,
-        });
-        sfx.playStarFanfare();
-        engine.triggerFireworks();
-        if (completedArenas.length >= 5 && !alreadyEarned) {
-          toast('👑 FROSTCRYSTAL CROWN IGNITED! 30+ Min Free Creative Time Unlocked!', 'gold');
+        const requiredWords = cartridge.spellingWords.map((w) => w.word);
+        const res = tryAwardArenaStar(state, idx, requiredWords);
+        if (!res.eligible) {
+          return {
+            eligible: false,
+            newlyAwarded: false,
+            missingStages: res.missingStages,
+          };
         }
+        if (res.newlyAwarded) {
+          commitState(res.state);
+          sfx.playStarFanfare();
+          engine.triggerFireworks();
+          if (res.state.completedArenas.length >= 5) {
+            toast('👑 FROSTCRYSTAL CROWN IGNITED! 30+ Min Free Creative Time Unlocked!', 'gold');
+          }
+        }
+        return {
+          eligible: true,
+          newlyAwarded: res.newlyAwarded,
+          missingStages: [],
+        };
       },
       updateMosaic: (pixels) => {
         engine.updateMosaic(pixels);
@@ -275,14 +287,23 @@ function bootUniverse(): void {
         toast('🎯 Coach Radar cleared for a fresh evening!', 'sparkle');
       },
       onFullWeeklyReset: () => {
-        commitState(applyFullWeeklyReset(state));
+        commitState(applyFullWeeklyReset(state, cartridge.weekId));
         toast('🔄 Weekly stars & sign-offs reset (Gems, Pets, Decor & Mosaic kept safe!)', 'gold');
       },
       onApplyImportedState: (next) => {
-        commitState(next);
-        engine.setSkyMode(next.skyMode);
-        engine.setQualityTier(next.qualityTier);
-        toast('✨ Device sync complete!', 'gold');
+        const aligned =
+          next.weekId === cartridge.weekId
+            ? next
+            : migrateStateToActiveWeek(next, cartridge.weekId);
+        commitState(aligned);
+        engine.setSkyMode(aligned.skyMode);
+        engine.setQualityTier(aligned.qualityTier);
+        toast(
+          next.weekId === cartridge.weekId
+            ? '✨ Device sync complete!'
+            : '✨ Sanctuary synced and updated for this week!',
+          'gold',
+        );
       },
       onPrintMats: () => {
         if (printRoot) renderPrintMats(printRoot, cartridge);

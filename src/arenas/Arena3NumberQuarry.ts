@@ -388,11 +388,25 @@ export function mountArena3NumberQuarry(
   const renderStageC = (): string => {
     const st = data.storyProblems[storyIdx];
     if (!st) {
+      const db = ctx.getState().dailyBoards.arena3;
+      if (db.flashcardsDone && db.expandedDone) {
+        return `
+          <div class="stage-card center-stack">
+            <h3>⭐ Number-Block Quarry Boss Defeated!</h3>
+            <p>Violet conquered +6 facts, Block-Shatter Expanded Form, Part-Part-Whole Retell, AND Open Number Lines!</p>
+            <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          </div>
+        `;
+      }
+      const nextStage: StageKey = !db.flashcardsDone ? 'A' : 'B';
+      const nextLabel = !db.flashcardsDone
+        ? '⚡ Finish Stage A: +6 Challenger Deck →'
+        : '⛏️ Finish Stage B: Block-Shatter Expanded Form →';
       return `
         <div class="stage-card center-stack">
-          <h3>⭐ Number-Block Quarry Boss Defeated!</h3>
-          <p>Violet conquered +6 facts, Block-Shatter Expanded Form, Part-Part-Whole Retell, AND Open Number Lines!</p>
-          <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
+          <h3>🌉 Open Number Line Stories Complete!</h3>
+          <p>Awesome hopping! Finish the remaining Quarry stage(s) to unlock your ⭐ Arena 3 Star!</p>
+          <button type="button" class="big-btn gold" data-goto-stage="${nextStage}">${nextLabel}</button>
         </div>
       `;
     }
@@ -557,7 +571,19 @@ export function mountArena3NumberQuarry(
                   arena3: { ...s.dailyBoards.arena3, flashcardsDone: true },
                 },
               }));
-              ctx.toast('Stage A Complete! Ready to shatter Minecraft Number Blocks!', 'gold');
+              const starRes = ctx.completeArena(3);
+              if (starRes.newlyAwarded) {
+                ctx.toast('⭐ Arena 3 Star Earned! Math Unit Boss Conquered!', 'gold');
+              } else if (starRes.eligible) {
+                ctx.toast('⚡ +6 Challenger Deck Complete! All Quarry stages done!', 'gold');
+              } else if (ctx.getState().dailyBoards.arena3.expandedDone) {
+                ctx.toast(
+                  `Stage A Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 3 Star!`,
+                  'gold',
+                );
+              } else {
+                ctx.toast('Stage A Complete! Ready to shatter Minecraft Number Blocks!', 'gold');
+              }
             }
             render();
           } else {
@@ -660,7 +686,19 @@ export function mountArena3NumberQuarry(
                     arena3: { ...s.dailyBoards.arena3, expandedDone: true },
                   },
                 }));
-                ctx.toast('Block-Shatter Expanded Form Complete! Head to Stage C!', 'gold');
+                const starRes = ctx.completeArena(3);
+                if (starRes.newlyAwarded) {
+                  ctx.toast('⭐ Arena 3 Star Earned! Math Unit Boss Conquered!', 'gold');
+                } else if (starRes.eligible) {
+                  ctx.toast('💎 Expanded Form Complete! All Quarry stages done!', 'gold');
+                } else if (ctx.getState().dailyBoards.arena3.numberLineDone) {
+                  ctx.toast(
+                    `Block-Shatter Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 3 Star!`,
+                    'gold',
+                  );
+                } else {
+                  ctx.toast('Block-Shatter Expanded Form Complete! Head to Stage C!', 'gold');
+                }
               } else {
                 initExpandedProblem(expIdx + 1);
                 expFeedback = `🎉 Crushed it! Here comes the next crystal block!`;
@@ -708,8 +746,17 @@ export function mountArena3NumberQuarry(
                   arena3: { ...s.dailyBoards.arena3, numberLineDone: true },
                 },
               }));
-              ctx.completeArena(3);
-              ctx.toast('⭐ Arena 3 Star Earned! Math Unit Boss Conquered!', 'gold');
+              const starRes = ctx.completeArena(3);
+              if (starRes.newlyAwarded) {
+                ctx.toast('⭐ Arena 3 Star Earned! Math Unit Boss Conquered!', 'gold');
+              } else if (starRes.eligible) {
+                ctx.toast('🌉 Open Number Line Complete! Weekly ⭐ already glowing!', 'gold');
+              } else {
+                ctx.toast(
+                  `🌉 Open Number Line Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 3 Star!`,
+                  'gold',
+                );
+              }
             } else {
               initStoryProblem(storyIdx + 1);
             }
