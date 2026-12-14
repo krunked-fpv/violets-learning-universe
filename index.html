@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <meta name="theme-color" content="#2a164c" />
+    <title>Violet's Learning Universe</title>
+    <script id="krunked-cookie-vault-v1">
+      (function () {
+        var STORAGE_KEY = 'violets_learning_universe_v1';
+        var COOKIE_PREFIX = 'vlu_v1_';
+        var PULSE_COOKIE = 'krunked_family_pulse';
+        var MAX_AGE = 34560000; // 400 days
+        var MAX_CHUNK_ENCODED = 3200; // <= 3.2 KB URL-encoded per chunk
+        var MAX_CHUNKS = 12;
+
+        function getScopePath() {
+          try {
+            return window.location && window.location.pathname ? window.location.pathname : '/';
+          } catch (_e) {
+            return '/';
+          }
+        }
+
+        function stripHeavyFields(obj) {
+          if (obj === null || typeof obj !== 'object') {
+            if (typeof obj === 'string' && obj.indexOf('data:image/') === 0) {
+              return '';
+            }
+            return obj;
+          }
+          if (Array.isArray(obj)) {
+            return obj.map(stripHeavyFields);
+          }
+          var out = {};
+          var keys = Object.keys(obj);
+          for (var i = 0; i < keys.length; i++) {
+            var k = keys[i];
+            var v = obj[k];
+            if (typeof v === 'string' && v.indexOf('data:image/') === 0) {
+              continue;
+            }
+            if (k === 'canvasDataUrl' || k === 'previewDataUrl') {
+              continue;
+            }
+            out[k] = stripHeavyFields(v);
+          }
+          return out;
+        }
+
+        function parseCookies() {
+          var map = {};
+          var raw = '';
+          try {
+            raw = document.cookie || '';
+          } catch (_e) {
+            return map;
+          }
+          if (!raw) return map;
+          var parts = raw.split(';');
+          for (var i = 0; i < parts.length; i++) {
+            var item = parts[i].trim();
+            if (!item) continue;
+            var eq = item.indexOf('=');
+            if (eq === -1) continue;
+            var name = item.slice(0, eq).trim();
+            var val = item.slice(eq + 1).trim();
+            map[name] = val;
+          }
+          return map;
+        }
+
+        function setCookie(name, encodedValue, path, maxAge) {
+          try {
+            document.cookie =
+              name +
+              '=' +
+              encodedValue +
+              '; max-age=' +
+              maxAge +
+              '; path=' +
+              path +
+              '; SameSite=Lax';
+          } catch (_e) {
+            // Ignore restricted cookie contexts
+          }
+        }
+
+        function chunkEncodedString(encoded) {
+          var chunks = [];
+          var cursor = 0;
+          while (cursor < encoded.length && chunks.length < MAX_CHUNKS) {
+            var end = Math.min(cursor + MAX_CHUNK_ENCODED, encoded.length);
+            // Avoid splitting a %XX escape sequence across chunk boundaries
+            if (end < encoded.length) {
+              if (encoded.charAt(end - 1) === '%') {
+                end -= 1;
+              } else if (encoded.charAt(end - 2) === '%') {
+                end -= 2;
+              }
+            }
+            chunks.push(encoded.slice(cursor, end));
+            cursor = end;
+          }
+          return chunks;
+        }
+
+        function readFromCookies() {
+          var map = parseCookies();
+          var countRaw = map[COOKIE_PREFIX + 'n'];
+          var count = countRaw ? parseInt(countRaw, 10) : 0;
+          if (!count || isNaN(count) || count < 1 || count > MAX_CHUNKS) {
+            return null;
+          }
+          var joined = '';
+          for (var i = 0; i < count; i++) {
+            var part = map[COOKIE_PREFIX + i];
+            if (typeof part !== 'string') return null;
+            joined += part;
+          }
+          try {
+            var json = decodeURIComponent(joined);
+            return JSON.parse(json);
+          } catch (_e) {
+            return null;
+          }
+        }
+
+        function saveToCookies(stateObj) {
+          if (!stateObj || typeof stateObj !== 'object') return false;
+          var clean = stripHeavyFields(stateObj);
+          var json = '';
+          try {
+            json = JSON.stringify(clean);
+          } catch (_e) {
+            return false;
+          }
+          var encoded = encodeURIComponent(json);
+          var chunks = chunkEncodedString(encoded);
+          var scopePath = getScopePath();
+          setCookie(COOKIE_PREFIX + 'n', String(chunks.length), scopePath, MAX_AGE);
+          for (var i = 0; i < chunks.length; i++) {
+            setCookie(COOKIE_PREFIX + i, chunks[i], scopePath, MAX_AGE);
+          }
+          for (var j = chunks.length; j < MAX_CHUNKS; j++) {
+            setCookie(COOKIE_PREFIX + j, '', scopePath, 0);
+          }
+          // Root-scoped compact family pulse cookie
+          try {
+            var starsArr = Array.isArray(clean.completedArenas) ? clean.completedArenas : [];
+            var pulse = {
+              v: 1,
+              w: clean.weekId || '2026-12-14',
+              g: typeof clean.gems === 'number' ? clean.gems : 0,
+              s: starsArr.length,
+              r: Boolean(clean.readyCheckDone),
+              ts: clean.updatedAt || Date.now(),
+            };
+            setCookie(PULSE_COOKIE, encodeURIComponent(JSON.stringify(pulse)), '/', MAX_AGE);
+          } catch (_e2) {
+            // Best-effort pulse cookie
+          }
+          return true;
+        }
+
+        function getFamilyPulse() {
+          var map = parseCookies();
+          var raw = map[PULSE_COOKIE];
+          if (!raw) return null;
+          try {
+            return JSON.parse(decodeURIComponent(raw));
+          } catch (_e) {
+            return null;
+          }
+        }
+
+        function healLocalStorage() {
+          var existing = null;
+          try {
+            var lsRaw = window.localStorage.getItem(STORAGE_KEY);
+            if (lsRaw) {
+              existing = JSON.parse(lsRaw);
+            }
+          } catch (_e) {
+            existing = null;
+          }
+          if (existing && typeof existing === 'object' && typeof existing.gems === 'number') {
+            return { healed: false, state: existing };
+          }
+          var fromCookies = readFromCookies();
+          if (fromCookies && typeof fromCookies === 'object') {
+            try {
+              window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fromCookies));
+            } catch (_e2) {
+              // Storage quota / restricted mode fallback still returns state
+            }
+            return { healed: true, state: fromCookies };
+          }
+          return { healed: false, state: null };
+        }
+
+        var bootResult = healLocalStorage();
+        window.__KRUNKED_COOKIE_VAULT__ = {
+          version: 1,
+          storageKey: STORAGE_KEY,
+          healedOnBoot: bootResult.healed,
+          saveToCookies: saveToCookies,
+          readFromCookies: readFromCookies,
+          healLocalStorage: healLocalStorage,
+          stripHeavyFields: stripHeavyFields,
+          getFamilyPulse: getFamilyPulse,
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="print-root" class="print-only" aria-hidden="true"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

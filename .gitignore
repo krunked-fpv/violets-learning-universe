@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
+*.md
+!README.md
+dna/
+export-dna.ts
+scripts/verify/playtest-100.ts
+scripts/verify/verify-all.ts

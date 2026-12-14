@@ -1,0 +1,207 @@
+export type AwPattern = 'au' | 'aw' | 'augh';
+
+export interface SpiritWeekDay {
+  day: 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri';
+  theme: string;
+  note?: string;
+}
+
+export interface SpellingWord {
+  word: string;
+  pattern: AwPattern;
+  /** Syllable / sound-tap segments for Shoulder -> Elbow -> Wrist */
+  armTaps: string[];
+  /** Phoneme tiles needed to forge the word in Stage C */
+  tiles: string[];
+  /** Highlights c-vs-k spelling reinforcement on cause, crawl, caught */
+  cStarterSpotlight?: boolean;
+  /** Non-spoiler coaching clue for Stage B & Stage C */
+  nonSpoilerHint: string;
+  /** Blind audio context sentence with _____ blank (no spelling spoilers!) */
+  sentenceClue: string;
+}
+
+export interface ClockReadChallenge {
+  id: string;
+  hour: number;
+  minute: number;
+  label: string;
+}
+
+export interface ClockSetChallenge {
+  id: string;
+  targetHour: number;
+  targetMinute: number;
+  prompt: string;
+}
+
+export interface AmPmStory {
+  id: string;
+  story: string;
+  displayTime: string;
+  answer: 'AM' | 'PM';
+  hint: string;
+}
+
+export interface TimeStoryPuzzle {
+  id: string;
+  story: string;
+  startHour: number;
+  startMinute: number;
+  answerHour: number;
+  answerMinute: number;
+  hint: string;
+}
+
+export interface CoinChallenge {
+  id: string;
+  itemName: string;
+  itemEmoji: string;
+  targetCents: number;
+  story: string;
+}
+
+export interface MathFactCard {
+  id: string;
+  a: number;
+  b: number;
+  answer: number;
+  tier: 'base' | 'plus6';
+  tag: string;
+}
+
+export interface ExpandedAdditionProblem {
+  id: string;
+  a: number;
+  b: number;
+  guidedModel: boolean;
+  story: string;
+}
+
+export interface NumberLineStoryProblem {
+  id: string;
+  title: string;
+  steps: 1 | 2;
+  story: string;
+  whole: number;
+  part1: number;
+  part2: number;
+  missingRole: 'whole' | 'part2';
+  startValue: number;
+  targetAnswer: number;
+  direction: 'add' | 'sub';
+  hint: string;
+}
+
+export interface GrammarSortWord {
+  word: string;
+  category: 'noun' | 'verb' | 'adjective';
+  hint: string;
+}
+
+export interface WordPair {
+  id: string;
+  left: string;
+  right: string;
+  relation: 'synonym' | 'antonym';
+}
+
+export interface CreatureScan {
+  id: string;
+  name: string;
+  emoji: string;
+  bodyParts: number;
+  legs: number;
+  habitat: string;
+  isInsect: boolean;
+  fact: string;
+}
+
+export interface MovementBreakItem {
+  id: string;
+  title: string;
+  emoji: string;
+  color: string;
+  prompt: string;
+}
+
+export interface ReadingPassage {
+  id: string;
+  title: string;
+  sportEmoji: string;
+  paragraphs: string[];
+  questions: {
+    id: string;
+    prompt: string;
+    choices: string[];
+    correctIndex: number;
+    hint: string;
+  }[];
+}
+
+export interface OpinionBlocks {
+  topics: string[];
+  reasons1: string[];
+  reasons2: string[];
+  conclusions: string[];
+}
+
+export interface SanctuaryPetSpec {
+  id: 'pip' | 'mochi' | 'luna' | 'waddles' | 'clover' | 'sparkle';
+  name: string;
+  species: string;
+  emoji: string;
+  cost: number;
+  unlockedFree?: boolean;
+  accentColor: string;
+  bio: string;
+}
+
+export interface SanctuaryDecorSpec {
+  id: 'lanterns' | 'aurora_arch' | 'wishing_fountain' | 'snowman_trio';
+  name: string;
+  emoji: string;
+  cost: number;
+  bio: string;
+}
+
+export interface WeeklyCartridge {
+  weekId: string;
+  title: string;
+  subtitle: string;
+  themeLabel: string;
+  affirmation: string;
+  selFocus: {
+    word: string;
+    definition: string;
+    sparkPrompt: string;
+  };
+  championCheckSteps: string[];
+  spiritWeek: SpiritWeekDay[];
+  spellingWords: SpellingWord[];
+  arena2: {
+    readClocks: ClockReadChallenge[];
+    setClocks: ClockSetChallenge[];
+    amPmStories: AmPmStory[];
+    timeStories: TimeStoryPuzzle[];
+    coinChallenges: CoinChallenge[];
+  };
+  arena3: {
+    flashcards: MathFactCard[];
+    expandedProblems: ExpandedAdditionProblem[];
+    storyProblems: NumberLineStoryProblem[];
+  };
+  arena4: {
+    grammarWords: GrammarSortWord[];
+    wordPairs: WordPair[];
+    creatures: CreatureScan[];
+    movementBreaks: MovementBreakItem[];
+  };
+  arena5: {
+    passages: ReadingPassage[];
+    opinionBlocks: OpinionBlocks;
+    narrativePrompts: string[];
+  };
+  pets: SanctuaryPetSpec[];
+  decor: SanctuaryDecorSpec[];
+}
