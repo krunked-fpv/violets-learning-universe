@@ -23,11 +23,15 @@ export const BUILD_BLOCK_IDS = [
   'fairy_lantern',
   'pink_heart',
   ...CROWN_BLOCKS,
+  'crackling_hearth',
+  'cozy_pet_bed',
 ] as const;
 
 export type BuildBlockType = (typeof BUILD_BLOCK_IDS)[number];
 
 export interface PlacedBlock {
+  /** Untagged v2 blocks use the original 12×12×8 plot. The meadow extends it on all sides. */
+  grid?: 'meadow';
   x: number;
   y: number;
   z: number;
@@ -48,9 +52,24 @@ export function isBuildPlanId(v: unknown): v is BuildPlanId {
   return v === 'free' || isBlueprintId(v);
 }
 
-export const BUILD_GRID_X = 12;
-export const BUILD_GRID_Y = 8;
-export const BUILD_GRID_Z = 12;
+export const GRID_MARGIN = 6;
+const ORIGINAL_PLOT = 12;
+export const BUILD_GRID_X = ORIGINAL_PLOT + 2 * GRID_MARGIN;
+export const BUILD_GRID_Y = 20;
+export const BUILD_GRID_Z = ORIGINAL_PLOT + 2 * GRID_MARGIN;
+
+export function inBuildBounds(x: number, y: number, z: number, meadow: boolean): boolean {
+  const margin = meadow ? GRID_MARGIN : 0;
+  return Number.isInteger(x) && Number.isInteger(y) && Number.isInteger(z) &&
+    x >= -margin && x < ORIGINAL_PLOT + margin && z >= -margin && z < ORIGINAL_PLOT + margin &&
+    y >= 0 && y < (meadow ? BUILD_GRID_Y : 8);
+}
+
+export function collectHarvest(state: UniverseState, blocks: readonly BuildBlockType[], gems: number): UniverseState {
+  // Materials share the existing spendable block balance across all four decks.
+  return { ...state, blockInventory: state.blockInventory + blocks.length, gems: state.gems + gems };
+}
+
 export const MAX_PLACED_BLOCKS = 256;
 export const STARTER_BLOCK_INVENTORY = 24;
 
@@ -300,14 +319,14 @@ function sanitizePlacedBlocks(raw: unknown): PlacedBlock[] {
     ) {
       continue;
     }
-    if (x < 0 || x >= BUILD_GRID_X || y < 0 || y >= BUILD_GRID_Y || z < 0 || z >= BUILD_GRID_Z) {
+    if (!inBuildBounds(x, y, z, item.grid === 'meadow')) {
       continue;
     }
     if (typeof type !== 'string' || !VALID_BLOCK_SET.has(type)) continue;
     const key = `${x},${y},${z}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ x, y, z, type: type as BuildBlockType });
+    out.push({ x, y, z, type: type as BuildBlockType, ...(item.grid === 'meadow' && { grid: 'meadow' as const }) });
   }
   return out;
 }
@@ -539,7 +558,7 @@ export function sanitizeState(raw: unknown): UniverseState {
         ? r.activePetId
         : 'pip',
     unlockedDecor,
-    blockInventory: sanitizeBoundedInt(r.blockInventory, 0, 9999, STARTER_BLOCK_INVENTORY),
+    blockInventory: sanitizeBoundedInt(r.blockInventory, 0, Number.MAX_SAFE_INTEGER, STARTER_BLOCK_INVENTORY),
     placedBlocks: cleanDeck(r.placedBlocks),
     savedBuilds,
     vaultClaimed,

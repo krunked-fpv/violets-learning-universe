@@ -8,6 +8,7 @@ import { sfx } from './audio/sfx';
 import { describeVoiceFailure, voiceEngine, type VoiceDiagnostics } from './audio/voiceEngine';
 import {
   claimVault,
+  collectHarvest,
   switchDeck,
   enterBuilder,
   applyFullWeeklyReset,
@@ -25,13 +26,14 @@ import {
 import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
 import {
   BUILD_PALETTE,
+  crownLocked,
   clearAllBuildBlocks,
   mineBuildBlock,
   placeBuildBlock,
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
-import { VoxelEngine, firstUnfinishedArena, type CameraGear, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
+import { VoxelEngine, chimePitch, firstUnfinishedArena, type CameraGear, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
 import {
   BLUEPRINT_GEM_BONUS,
   blueprintProgress,
@@ -340,7 +342,10 @@ function bootUniverse(): void {
 
   const commitState = (next: UniverseState) => {
     state = saveUniverseState(next);
-    if (!state.vaultClaimed && selectedBuildSlot >= 7) selectedBuildSlot = 0;
+    if (crownLocked(selectedBuildSlot,state.vaultClaimed)) {
+      selectedBuildSlot = 0;
+      engine.setBuildTool(buildTool,selectedBuildSlot);
+    }
     sfx.setMuted(state.sfxMuted);
     engine.syncProgress({
       ...worldRewards(),
@@ -388,7 +393,7 @@ function bootUniverse(): void {
     if (pendingIslandBlocksToast > 0) {
       const gained = pendingIslandBlocksToast;
       pendingIslandBlocksToast = 0;
-      toast(`+${gained} Blocks earned! Press B to build on your Terrace.`, 'gold');
+      toast(`+${gained} Blocks earned! Press B to build in the Meadow.`, 'gold');
     }
   };
 
@@ -480,6 +485,7 @@ function bootUniverse(): void {
             missingStages: res.missingStages,
           };
         }
+        engine.regrowResources();
         if (res.newlyAwarded) {
           commitState(res.state);
           pendingStarCelebrations.push(idx);
@@ -711,7 +717,7 @@ function bootUniverse(): void {
     closeOverlay(false);
   });
 
-  // Boot adaptive 3-tier VoxelEngine with integrated 12x12x8 Build Terrace
+  // Boot adaptive 3-tier VoxelEngine with integrated Builder’s Meadow
   const engine = new VoxelEngine(
     canvasHostEl,
     {
@@ -721,7 +727,13 @@ function bootUniverse(): void {
         hud.render();
         refreshPipNudge();
       },
-      onFootstep: type => type === 'star_bounce' ? sfx.playSoftBoing() : sfx.playChimeNote(),
+      onFootstep: (type,hz) => type === 'star_bounce' ? sfx.playSoftBoing() : sfx.playChimeNote(hz),
+      onPickaxe: hit => sfx.playPickaxe(hit),
+      onHearth: () => sfx.playHearth(),
+      onCollect: ({ blocks, gems }) => {
+        commitState(collectHarvest(state,blocks,gems));
+        toast(`+${blocks.length} Blocks${gems ? '  ·  +' + gems + ' Gems' : ''}`, 'gold');
+      },
       onGlideStart: () => sfx.playCrystalGlideStart(),
       onGlideLand: () => sfx.playSoftLanding(),
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
@@ -761,8 +773,10 @@ function bootUniverse(): void {
       },
       onToggleBuildMode: () => toggleBuildMode(),
       onBuildSelectSlot: (slotIndex) => {
-        if (!BUILD_PALETTE[slotIndex] || (slotIndex >= 7 && !state.vaultClaimed)) return;
+        if (!BUILD_PALETTE[slotIndex] || crownLocked(slotIndex,state.vaultClaimed)) return;
         selectedBuildSlot = slotIndex;
+        buildTool = 'place';
+        engine.setBuildTool('place',slotIndex);
         sfx.playTap();
         hud.render();
       },
@@ -770,7 +784,7 @@ function bootUniverse(): void {
         const spec = BUILD_PALETTE[selectedBuildSlot] ?? BUILD_PALETTE[0];
         // Ghost Blueprint snap: a block placed into a glowing slot adopts the blueprint's colour
         const { type } = resolvePlacementType(state.buildPlan, pos, spec.id);
-        const res = placeBuildBlock(state, { ...pos, type }, buildUndoStack);
+        const res = placeBuildBlock(state, { ...pos, type, grid: 'meadow' }, buildUndoStack);
         if (!res.ok) {
           sfx.playRewindShield();
           const fuel = currentFuelNudge();
@@ -779,7 +793,7 @@ function bootUniverse(): void {
           return;
         }
         buildUndoStack = res.undoStack;
-        if (type === 'chime_note') sfx.playChimeNote();
+        if (type === 'chime_note') sfx.playChimeNote(chimePitch(pos.x,pos.z));
         else sfx.playBlockPlace(type);
         const outcome = evaluateBlueprintPlacement(
           state.buildPlan,
@@ -873,6 +887,8 @@ function bootUniverse(): void {
       onToggleBuild: () => toggleBuildMode(),
       onSelectBuildSlot: (slotIndex) => {
         selectedBuildSlot = slotIndex;
+        buildTool = 'place';
+        engine.setBuildTool('place',slotIndex);
         hud.render();
       },
       onSetBuildTool: (tool) => {
@@ -909,7 +925,7 @@ function bootUniverse(): void {
         buildUndoStack = res.undoStack;
         sfx.playBlockMine();
         commitState(res.state);
-        toast('Build terrace cleared — all blocks refunded!', 'gold');
+        toast('Meadow cleared — all blocks refunded!', 'gold');
       },
       onOpenShop: () => openShop(),
       onOpenChapters: () => openChapters(),

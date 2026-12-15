@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import {
   CROWN_BLOCKS,
   BUILD_GRID_X,
-  BUILD_GRID_Y,
+  GRID_MARGIN,
+  inBuildBounds,
   BUILD_GRID_Z,
   MAX_PLACED_BLOCKS,
   type BuildBlockType,
@@ -74,9 +75,17 @@ export const BUILD_PALETTE: readonly BuildBlockSpec[] = [
   { id: 'rainbow_prism', key: '8', label: 'Rainbow Prism', hex: 0x82ffef, css: '#82ffef', accent: '#ff92da' },
   { id: 'star_bounce', key: '9', label: 'Star-Bounce Pad', hex: 0xff9d27, css: '#ff9d27', accent: '#fffad1' },
   { id: 'chime_note', key: '0', label: 'Chime Note Block', hex: 0x668aff, css: '#668aff', accent: '#c2faff' },
+  { id: 'crackling_hearth', key: '-', label: 'Crackling Hearth', hex: 0x994554, css: '#ff8048', accent: '#ffed9f' },
+  { id: 'cozy_pet_bed', key: '=', label: 'Cozy Pet Bed', hex: 0xa576d6, css: '#b989ff', accent: '#ffc7ed' },
 ];
 
-const BLOCK_HEX_MAP: Record<BuildBlockType, number> = {
+export function crownLocked(index: number, claimed: boolean): boolean {
+  return !claimed && CROWN_BLOCKS.some(id => BUILD_PALETTE[index]?.id === id);
+}
+
+export const BLOCK_HEX_MAP: Record<BuildBlockType, number> = {
+  crackling_hearth: 0x994554,
+  cozy_pet_bed: 0xa576d6,
   rainbow_prism: 0x82ffef,
   star_bounce: 0xff9d27,
   chime_note: 0x668aff,
@@ -102,17 +111,7 @@ export interface BuildMutationResult {
 }
 
 export function isValidBuildCoord(x: number, y: number, z: number): boolean {
-  return (
-    Number.isInteger(x) &&
-    Number.isInteger(y) &&
-    Number.isInteger(z) &&
-    x >= 0 &&
-    x < BUILD_GRID_X &&
-    y >= 0 &&
-    y < BUILD_GRID_Y &&
-    z >= 0 &&
-    z < BUILD_GRID_Z
-  );
+  return inBuildBounds(x, y, z, true);
 }
 
 export function placeBuildBlock(
@@ -123,7 +122,7 @@ export function placeBuildBlock(
   if (CROWN_BLOCKS.some(id => id === block.type) && !state.vaultClaimed) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Open the Crown Vault first' };
   }
-  if (!isValidBuildCoord(block.x, block.y, block.z)) {
+  if (!inBuildBounds(block.x, block.y, block.z, block.grid === 'meadow')) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Out of terrace bounds' };
   }
   if (state.blockInventory <= 0) {
@@ -131,7 +130,7 @@ export function placeBuildBlock(
       ok: false,
       state,
       undoStack: [...undoStack],
-      reason: 'No blocks left — complete a quest or open Sanctuary for a 20-Block Pack!',
+      reason: 'Mine a glowing crystal or a star-pine for more blocks!',
     };
   }
   if (state.placedBlocks.length >= MAX_PLACED_BLOCKS) {
@@ -272,16 +271,27 @@ export function clearAllBuildBlocks(
 }
 
 // =========================================================================
-// 3D VOXEL BUILD TERRACE — 12x12x8 PAD (2 MESH BATCHES TOTAL: PAD + INSTANCED BLOCKS)
+// 3D VOXEL BUILD TERRACE — BUILDER’S MEADOW
 // =========================================================================
 
 export const TERRACE_CENTER = new THREE.Vector3(-2, 0.25, 23.25);
-export const BLOCK_SIZE = 0.5; // Exact 2x VOXEL_UNIT (12 * 0.50 = 6.00u grid aligned pixel-perfect to pad!)
-export const BUILD_CAMERA_POS = new THREE.Vector3(-2, 10.6, 35.45);
-export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.5, 23.65);
+export const BLOCK_SIZE = 0.5;
+// Keep (5,5) and (6,6) straddling the original centre, including on old saved decks.
+export const GRID_ORIGIN = BUILD_GRID_X / 2 - GRID_MARGIN;
+export const BUILD_CAMERA_POS = new THREE.Vector3(-2, 24.5, 35);
+export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.5, 24.65);
+
+export function cellCenter(gx: number, gy: number, gz: number, out = new THREE.Vector3()): THREE.Vector3 {
+  return out.set(
+    TERRACE_CENTER.x + (gx + 0.5 - GRID_ORIGIN) * BLOCK_SIZE,
+    TERRACE_CENTER.y + (gy + 0.5) * BLOCK_SIZE,
+    TERRACE_CENTER.z + (gz + 0.5 - GRID_ORIGIN) * BLOCK_SIZE,
+  );
+}
 
 export interface BuildPickHit {
   kind: 'place' | 'mine';
+  face?: THREE.Vector3;
   x: number;
   y: number;
   z: number;
@@ -317,64 +327,32 @@ export class BuildTerrace3D {
   constructor(ultra: boolean) {
     this.group.name = 'minecraft-build-terrace';
 
-    // 1) Merged Terrace Pad + Glowing Corner Frame + Floating Amethyst Keel (1 batch)
-    // Inner playable 12x12 grid occupies exact voxel cells [-12..11] (= 6.00u); rim wraps outside at [-13, 12]
+    // Wind-swept snow, patches of frost grass and a broken granite verge, all one mesh.
     const vb = new VoxelBuilder();
-    const innerMin = -BUILD_GRID_X; // -12
-    const innerMax = BUILD_GRID_X - 1; // 11
-    const outerMin = innerMin - 1; // -13
-    const outerMax = innerMax + 1; // 12
-
-    // Flat top deck (2x2 voxel tiles = 1 build cell, checkerboard frosted crystal-snow)
-    for (let gz = outerMin; gz <= outerMax; gz++) {
-      for (let gx = outerMin; gx <= outerMax; gx++) {
-        const isRim =
-          gx === outerMin || gx === outerMax || gz === outerMin || gz === outerMax;
-        const isCorner =
-          (gx <= outerMin + 1 || gx >= outerMax - 1) &&
-          (gz <= outerMin + 1 || gz >= outerMax - 1) &&
-          isRim;
-        if (isCorner) {
-          vb.setCell(gx, -1, gz, 0xfbbf24, { material: 'gold', detail: 'hero' });
-        } else if (isRim) {
-          vb.setCell(gx, -1, gz, 0xa855f7, { material: 'crystal', detail: 'hero' });
-        } else {
-          const cellX = Math.floor((gx - innerMin) / 2);
-          const cellZ = Math.floor((gz - innerMin) / 2);
-          const checker = (cellX + cellZ) % 2 === 0;
-          vb.setCell(gx, -1, gz, checker ? 0xeef2ff : 0xd9d2fc, { material: 'matte', detail: 'micro' });
-        }
+    const halfCells = BUILD_GRID_X;
+    for (let z = -halfCells - 1; z <= halfCells; z++) {
+      for (let x = -halfCells - 1; x <= halfCells; x++) {
+        const rim = Math.max(Math.abs(x + 0.5), Math.abs(z + 0.5));
+        const seed = Math.sin(x * 107 + z * 329) * 4921;
+        const grain = seed - Math.floor(seed);
+        const drift = Math.cos(x * 0.29 + z * 0.12) + Math.sin(z * 0.43) + grain * 0.65;
+        const snow = drift > 0.9 ? 0xddebf9 : drift > -0.15 ? 0xc7e1ed : drift > -0.7 ? 0xb4dad9 : 0x99cec7;
+        const stone = grain > 0.8 ? 0xe6edff : grain > 0.3 ? 0x99a5c8 : 0x7686a6;
+        vb.setCell(x, -1, z, rim > halfCells ? stone : snow, { material: 'matte', detail: 'micro' });
       }
     }
 
-    // 4 subtle glowing corner frame beacons strictly outside the 12x12 playable grid
-    const corners: [number, number][] = [
-      [outerMin, outerMin],
-      [outerMax, outerMin],
-      [outerMin, outerMax],
-      [outerMax, outerMax],
-    ];
-    for (const [cx, cz] of corners) {
-      vb.setCell(cx, 0, cz, 0xf472b6, { material: 'emissive', detail: 'hero' });
-      vb.setCell(cx, 1, cz, 0xfde68a, { material: 'emissive', detail: 'hero' });
-    }
-
-    // Floating crystalline amethyst underside keel
-    for (let layer = 2; layer <= 8; layer++) {
-      const shrink = Math.floor(layer * 1.45);
-      const lo = outerMin + shrink;
-      const hi = outerMax - shrink;
-      if (lo >= hi) break;
-      const col = layer <= 3 ? 0x9084be : layer <= 5 ? 0x633f9c : 0x3c2c78;
-      for (let gz = lo; gz <= hi; gz++) {
-        for (let gx = lo; gx <= hi; gx++) {
-          const edge = gx === lo || gx === hi || gz === lo || gz === hi;
-          if (!edge && layer < 7) continue;
-          vb.setCell(gx, -layer, gz, col, { material: 'matte', detail: 'micro' });
-        }
+    // Cluster small snow caps, alpine leaves and pink buds on the verge, outside every build cell.
+    for (const side of [-1,1]) {
+      for (const offset of [-20,-10,0,14,20]) {
+        const x = side === 1 ? halfCells : -halfCells-1;
+        if ((side > 0 && offset === -10) || (side < 0 && offset === 0)) continue;
+        vb.setCell(x,0,offset,0x659e9b,{material:'matte'});
+        vb.setCell(x,0,offset+1,0xccebef,{material:'matte'});
+        vb.setCell(x,1,offset,offset%4 ? 0xffb0d8 : 0xfde4a0,{material:'crystal'});
+        vb.setCell(x,0,offset-1,0x75c6a3,{material:'matte'});
       }
     }
-
     vb.finishDetail({ ao: ultra, cull: true });
     const padBoxes = vb.computeMergedBoxes();
     vb.reset();
@@ -383,7 +361,6 @@ export class BuildTerrace3D {
       castShadow: ultra,
       receiveShadow: true,
     });
-    // Cell gx spans [gx * U, (gx + 1) * U], so [-12..11] spans exact [-3.00u, +3.00u] centered at TERRACE_CENTER!
     this.padMesh.position.set(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z);
     this.group.add(this.padMesh);
     this.disposables.push(this.padMesh.geometry);
@@ -419,9 +396,24 @@ export class BuildTerrace3D {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-          // Solid Crown blocks encode their effect in the unused negative range of aHolo.
-          if (vHolo < -1.5 && vHoloLocal.y > 0.23) {
-            vec2 p = vHoloLocal.xz / 0.24;
+          // Face coordinates keep toy symbols readable from the side as well as above.
+          vec3 q = vHoloLocal / 0.24;
+          vec2 p = abs(q.y) > 0.9999 ? q.xz :
+            vec2(abs(q.z) > 0.9999 ? q.x * sign(q.z) : -q.z * sign(q.x), -q.y);
+          float rim = max(abs(p.x),abs(p.y));
+          if (vHolo < -3.5) {
+            vec2 tile = floor((p + 1.0)*8.0);
+            if (vHolo > -4.5) {
+              // A stepped reflection across the ice panes.
+              float shine = abs(tile.x + tile.y - 10.0);
+              float glaze = 0.16*step(shine,1.0) + 0.12*step(abs(shine-4.0),0.3);
+              diffuseColor.rgb = mix(diffuseColor.rgb,vec3(1.0),glaze + 0.43*step(0.88,rim));
+            } else {
+              float trim = step(0.78,rim) + step(1.65,abs(p.x)+abs(p.y));
+              diffuseColor.rgb = mix(vec3(1.0,0.87,0.42),vec3(0.58,0.24,0.06),min(1.0,trim));
+              if (rim < 0.78) diffuseColor.rgb *= 1.35 + 0.11*sin(uHoloTime*4.0);
+            }
+          } else if (vHolo < -1.5) {
             float ink;
             if (vHolo < -2.5) {
               float head = length(p - vec2(-0.2,0.32));
@@ -476,7 +468,7 @@ export class BuildTerrace3D {
     this.blocksMesh.frustumCulled = false;
     this.blocksMesh.setColorAt(0, this.tmpColor.setHex(0xa855f7));
     this.group.add(this.blocksMesh);
-    this.disposables.push(blockGeo, blockMat);
+    this.disposables.push(this.blocksMesh, blockGeo, blockMat);
 
     // 3) Invisible raycast ground plane for snapping onto y = 0
     const planeGeo = new THREE.PlaneGeometry(BUILD_GRID_X * BLOCK_SIZE, BUILD_GRID_Z * BLOCK_SIZE);
@@ -488,11 +480,11 @@ export class BuildTerrace3D {
     this.group.add(this.padCollider);
     this.disposables.push(planeGeo, planeMat);
 
-    // 4) Crisp 12x12 glowing grid lines (visible only in Build Mode)
+    // One quiet guide per pair of half-unit tiles. The cursor highlights individual cells.
     const gridVerts: number[] = [];
     const halfSpan = (BUILD_GRID_X * BLOCK_SIZE) / 2;
     const gridY = TERRACE_CENTER.y + 0.025;
-    for (let i = 0; i <= BUILD_GRID_X; i++) {
+    for (let i = 0; i <= BUILD_GRID_X; i += 2) {
       const offset = -halfSpan + i * BLOCK_SIZE;
       gridVerts.push(
         TERRACE_CENTER.x + offset,
@@ -519,7 +511,7 @@ export class BuildTerrace3D {
     edges.dispose();
     const gridGeo = new THREE.BufferGeometry();
     const colors = new THREE.BufferAttribute(new Float32Array(gridVerts.length + this.outline.count * 3), 3);
-    const tint = new THREE.Color(0xd8b4fe);
+    const tint = new THREE.Color(0x8696c9);
     for (let i = 0; i < this.gridCount; i++) colors.setXYZ(i, tint.r, tint.g, tint.b);
     gridGeo.setAttribute('color', colors);
     gridGeo.setDrawRange(0, this.gridCount);
@@ -528,22 +520,19 @@ export class BuildTerrace3D {
     const gridMat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.54,
       depthWrite: false,
     });
     this.gridLines = new THREE.LineSegments(gridGeo, gridMat);
     this.gridLines.name = 'build-terrace-grid';
     this.gridLines.visible = false;
+    this.gridLines.frustumCulled = false;
     this.group.add(this.gridLines);
     this.disposables.push(gridGeo, gridMat);
   }
 
   public cellToWorld(gx: number, gy: number, gz: number, out = new THREE.Vector3()): THREE.Vector3 {
-    return out.set(
-      TERRACE_CENTER.x + (gx - (BUILD_GRID_X - 1) / 2) * BLOCK_SIZE,
-      TERRACE_CENTER.y + (gy + 0.5) * BLOCK_SIZE,
-      TERRACE_CENTER.z + (gz - (BUILD_GRID_Z - 1) / 2) * BLOCK_SIZE,
-    );
+    return cellCenter(gx, gy, gz, out);
   }
 
   public setBuildMode(active: boolean): void {
@@ -605,7 +594,11 @@ export class BuildTerrace3D {
       this.blocksMesh.setMatrixAt(i, o.matrix);
       this.blocksMesh.setColorAt(i, this.tmpColor.setHex(BLOCK_HEX_MAP[b.type] ?? 0xa855f7));
     }
-    this.blocks.forEach((b,i) => this.holoAttr.setX(i, -1 - CROWN_BLOCKS.findIndex(id => id === b.type)));
+    this.blocks.forEach((b,i) => {
+      const style = b.type === 'crystal_glass' ? -4 : b.type === 'fairy_lantern' ? -5 :
+        -1 - CROWN_BLOCKS.findIndex(id => id === b.type);
+      this.holoAttr.setX(i,style);
+    });
 
     // Ghost Blueprint holograms: the still-empty slots, appended after the solid blocks
     const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
@@ -660,7 +653,7 @@ export class BuildTerrace3D {
     }
   }
 
-  public pickCell(raycaster: THREE.Raycaster, mode: 'place' | 'mine'): BuildPickHit | null {
+  public pickCell(raycaster: THREE.Raycaster, mode: 'place' | 'mine', maxDistance = Infinity): BuildPickHit | null {
     const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
     const targets: THREE.Object3D[] = [];
     if (this.blocksMesh.count > 0) targets.push(this.blocksMesh);
@@ -668,6 +661,7 @@ export class BuildTerrace3D {
 
     const hits = raycaster.intersectObjects(targets, false);
     for (const hit of hits) {
+      if (hit.distance > maxDistance) break;
       if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number' && hit.instanceId >= this.blocks.length) {
         // A glowing hologram slot: tap it to fill it directly (when it rests on the deck or a block)
         if (mode !== 'place') continue;
@@ -691,7 +685,7 @@ export class BuildTerrace3D {
       const b = this.blocks[hit.instanceId];
       if (!b) return null;
       if (mode === 'mine') {
-        return { kind: 'mine', x: b.x, y: b.y, z: b.z };
+        return { kind: 'mine', x: b.x, y: b.y, z: b.z, face: hit.face?.normal };
       }
       const n = hit.face?.normal;
       if (!n) return null;
@@ -699,18 +693,23 @@ export class BuildTerrace3D {
       const ny = b.y + Math.round(n.y);
       const nz = b.z + Math.round(n.z);
       if (!isValidBuildCoord(nx, ny, nz) || occupied.has(`${nx},${ny},${nz}`)) return null;
-      return { kind: 'place', x: nx, y: ny, z: nz };
+      return { kind: 'place', x: nx, y: ny, z: nz, face: n };
     }
 
     if (hit.object === this.padCollider && mode === 'place') {
       const halfSpan = (BUILD_GRID_X * BLOCK_SIZE) / 2;
-      const gx = Math.floor((hit.point.x - (TERRACE_CENTER.x - halfSpan)) / BLOCK_SIZE);
-      const gz = Math.floor((hit.point.z - (TERRACE_CENTER.z - halfSpan)) / BLOCK_SIZE);
+      const gx = Math.floor((hit.point.x - (TERRACE_CENTER.x - halfSpan)) / BLOCK_SIZE) - GRID_MARGIN;
+      const gz = Math.floor((hit.point.z - (TERRACE_CENTER.z - halfSpan)) / BLOCK_SIZE) - GRID_MARGIN;
       if (!isValidBuildCoord(gx, 0, gz) || occupied.has(`${gx},0,${gz}`)) return null;
       return { kind: 'place', x: gx, y: 0, z: gz };
     }
 
     return null;
+  }
+
+  public obstructionDistance(raycaster: THREE.Raycaster): number {
+    return raycaster.intersectObject(this.blocksMesh, false)
+      .find(h => h.instanceId !== undefined && h.instanceId < this.blocks.length)?.distance ?? Infinity;
   }
 
   public setHoveredHit(hit: BuildPickHit | null): void {

@@ -1,7 +1,11 @@
 import { Ray, Vector3 } from 'three';
-import type { PlacedBlock } from '../state/storage';
-import { BLOCK_SIZE, TERRACE_CENTER } from './buildTerrace';
+import { BUILD_GRID_X, type PlacedBlock } from '../state/storage';
+import { BLOCK_SIZE, TERRACE_CENTER, GRID_ORIGIN, cellCenter, isValidBuildCoord } from './buildTerrace';
 
+const BODY = 1.91;
+const RADIUS = 0.18;
+const EPS = 0.001;
+const top = (b: PlacedBlock) => TERRACE_CENTER.y + (b.y + 1) * BLOCK_SIZE;
 const STEP = 0.25;
 const WIDTH = 256;
 const COUNT = WIDTH * WIDTH;
@@ -17,7 +21,8 @@ const zAt = (i: number) => world(Math.floor(i / WIDTH));
 export class WalkMap {
   private floor = new Float32Array(COUNT);
   private span = new Uint8Array(COUNT);
-  private deck = new Map<number, PlacedBlock>();
+  private deck = new Map<number, PlacedBlock[]>();
+  revision = 0;
   solid = [false, false, false, false, false];
 
   constructor(sample: (x: number, z: number) => number, spanAt?: (x: number, z: number) => number) {
@@ -38,32 +43,72 @@ export class WalkMap {
 
   setBlocks(blocks: readonly PlacedBlock[]): void {
     this.deck.clear();
+    this.revision++;
     for (const block of blocks) {
-      const key = block.x + 12 * block.z;
-      if ((this.deck.get(key)?.y ?? -1) < block.y) this.deck.set(key, block);
+      const key = block.x + BUILD_GRID_X * block.z;
+      const stack = this.deck.get(key) ?? [];
+      stack.push(block);
+      this.deck.set(key, stack);
     }
+    for (const stack of this.deck.values()) stack.sort((a,b) => b.y - a.y);
   }
 
-  blockAt(x: number, z: number): PlacedBlock | undefined {
-    const col = Math.floor((x - TERRACE_CENTER.x) / BLOCK_SIZE + 6);
-    const row = Math.floor((z - TERRACE_CENTER.z) / BLOCK_SIZE + 6);
-    if (col >= 0 && col < 12 && row >= 0 && row < 12) return this.deck.get(col + row * 12);
+  private column(x: number, z: number) {
+    if (!this.deck.size) return;
+    const col = Math.floor((x - TERRACE_CENTER.x) / BLOCK_SIZE + GRID_ORIGIN);
+    const row = Math.floor((z - TERRACE_CENTER.z) / BLOCK_SIZE + GRID_ORIGIN);
+    if (isValidBuildCoord(col, 0, row)) return this.deck.get(col + row * BUILD_GRID_X);
   }
 
-  height(x: number, z: number): number {
+  blockAt(x: number, z: number, maxTop = Infinity): PlacedBlock | undefined {
+    return this.column(x,z)?.find(b => top(b) <= maxTop + EPS);
+  }
+
+  terrainHeight(x: number, z: number): number {
     const i = index(x, z);
     if (i < 0 || (this.span[i] && !this.solid[this.span[i] - 1])) return VOID;
-    const y = this.floor[i];
+    return this.floor[i];
+  }
+
+  height(x: number, z: number, maxTop = Infinity): number {
+    const y = this.terrainHeight(x,z);
     if (y === VOID || !this.deck.size) return y;
-    const b = this.blockAt(x, z);
-    return b ? TERRACE_CENTER.y + (b.y + 1) * BLOCK_SIZE : y;
+    const b = this.blockAt(x, z, maxTop);
+    return b ? top(b) : y;
+  }
+
+  /** Lowest solid underside above the feet. Sample the four corners of the body. */
+  ceiling(x: number, z: number, feet: number, radius = RADIUS): number {
+    let roof = Infinity;
+    if (!this.deck.size) return roof;
+    for (const dx of [-radius, radius]) for (const dz of [-radius, radius]) {
+      const stack = this.column(x + dx, z + dz);
+      if (stack) for (const b of stack) {
+        if (top(b) > feet + EPS) roof = Math.min(roof, top(b) - BLOCK_SIZE);
+      }
+    }
+    return roof;
+  }
+
+  /** One placed half-unit step, or the island's original one-unit terrain allowance. */
+  cross(x: number, z: number, feet: number, airborne = false, body = BODY, radius = RADIUS): number {
+    let y = this.height(x, z, feet + (airborne ? 0 : BLOCK_SIZE));
+    if (y === VOID || y > feet + 1) return VOID;
+    if (!this.deck.size) return y;
+    // A step supports her leading foot before the centre enters its cell.
+    for (const dx of [-radius, radius]) for (const dz of [-radius, radius]) {
+      const b = this.blockAt(x+dx,z+dz,feet + (airborne ? 0 : BLOCK_SIZE));
+      if (b) y = Math.max(y,top(b));
+    }
+    const standing = Math.max(feet,y);
+    return this.ceiling(x,z,standing,radius) < standing + body - EPS ? VOID : y;
   }
 
   pick(ray: Ray): Vector3 | null {
     const p = new Vector3();
     for (let d = 0; d < 80; d += 0.06) {
       ray.at(d, p);
-      const y = this.height(p.x, p.z);
+      const y = this.height(p.x, p.z, p.y + 0.1);
       if (p.y < -1) break;
       if (p.y <= y && p.y >= y - 0.1) return p.setY(y);
     }
@@ -71,29 +116,36 @@ export class WalkMap {
   }
 
   /** Search on taps only. Cardinal links keep paths out of diagonally touching walls. */
-  route(from: Vector3, goal: Vector3): Vector3[] {
-    const start = index(from.x, from.z);
-    const end = index(goal.x, goal.z);
-    if (start < 0 || end < 0 || this.height(from.x,from.z) === VOID || this.height(goal.x,goal.z) === VOID) return [];
-    const prev = new Int32Array(COUNT).fill(-1);
-    const queue = [start];
-    prev[start] = start;
-    for (let k = 0; k < queue.length && prev[end] < 0; k++) {
-      const i = queue[k];
-      const y = this.height(xAt(i), zAt(i));
+  route(from: Vector3, goal: Vector3, body = BODY, radius = RADIUS): Vector3[] {
+    const start = index(from.x, from.z), end = index(goal.x, goal.z);
+    if (start < 0 || end < 0 || this.height(from.x, from.z) === VOID || this.height(goal.x, goal.z) === VOID) return [];
+    // A roof and the space below it are different vertices at the same X/Z.
+    const queue = [start], levels = [from.y], prev = [-1];
+    const key = (i: number, y: number) => i + COUNT * Math.round(y / STEP);
+    const seen = new Set([key(start,from.y)]);
+    for (let k = 0; k < queue.length; k++) {
+      const i = queue[k], y = levels[k];
+      if (i === end && Math.abs(goal.y - y) < 0.51) {
+        const path = [goal.clone()];
+        for (let n = k; prev[n] > 0; n = prev[n]) {
+          const p = prev[n], cell = queue[p];
+          if (queue[n] - cell !== cell - queue[prev[p]] || levels[n] !== levels[p]) {
+            path.push(new Vector3(xAt(cell),levels[p],zAt(cell)));
+          }
+        }
+        return path.reverse();
+      }
       for (const n of [i-1, i+1, i-WIDTH, i+WIDTH]) {
-        if (prev[n] !== -1 || Math.abs(y - this.height(xAt(n), zAt(n))) > 1) continue;
-        prev[n] = i;
+        if (n < 0 || n >= COUNT || seen.has(key(n,y))) continue;
+        const h = this.cross(xAt(n),zAt(n),y,false,body,radius);
+        if (h === VOID || Math.abs(y-h) > 1 || seen.has(key(n,h))) continue;
+        seen.add(key(n,h));
+        prev.push(k);
         queue.push(n);
+        levels.push(h);
       }
     }
-    if (prev[end] < 0) return [];
-    const path = [goal.clone()];
-    for (let n = end; n !== start; n = prev[n]) {
-      const p = prev[n];
-      if (n - p !== p - prev[p]) path.push(new Vector3(xAt(p), this.height(xAt(p), zAt(p)), zAt(p)));
-    }
-    return path.reverse();
+    return [];
   }
 }
 
@@ -104,7 +156,7 @@ export function companionTarget(w: Walker): Vector3 {
   for (const side of [0.95,-0.95,0]) {
     const x = p.x - s*0.85 - c*side;
     const z = p.z - c*0.85 + s*side;
-    const h = w.map.height(x,z);
+    const h = w.map.cross(x,z,p.y,false,0.85,0.11);
     if (Math.abs(h-p.y) <= 1) return new Vector3(x,h,z);
   }
   return p.clone();
@@ -134,6 +186,34 @@ export class Walker {
   private contact?: PlacedBlock;
   private path: Vector3[] = [];
   private wasGliding = false;
+  private bouncing = false;
+
+  overlaps(block: {x: number; y: number; z: number}): boolean {
+    const c = cellCenter(block.x,block.y,block.z);
+    const feet = this.position.y + this.lift;
+    return Math.abs(c.x-this.position.x) < RADIUS + BLOCK_SIZE/2 &&
+      Math.abs(c.z-this.position.z) < RADIUS + BLOCK_SIZE/2 &&
+      c.y + BLOCK_SIZE/2 > feet + EPS && c.y - BLOCK_SIZE/2 < feet + BODY;
+  }
+
+  relocate(point: Vector3): void {
+    this.stop();
+    this.position.copy(point);
+    this.lift = this.velocity = this.wingOpen = 0;
+    this.gliding = this.wasGliding = this.bouncing = false;
+    this.contact = undefined;
+  }
+
+  unstick(): void {
+    const p = this.position;
+    const feet = p.y + this.lift;
+    if (this.map.height(p.x,p.z) === VOID) this.relocate(this.spawn);
+    else if (this.map.ceiling(p.x,p.z,feet) < feet + BODY - EPS) {
+      this.relocate(new Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z + 5));
+      p.y = this.map.height(p.x,p.z);
+      if (this.map.ceiling(p.x,p.z,p.y) < p.y + BODY || p.y === VOID) this.relocate(this.spawn);
+    }
+  }
 
   constructor(readonly map: WalkMap, readonly spawn: Vector3) {
     this.position = spawn.clone();
@@ -150,6 +230,7 @@ export class Walker {
   }
 
   jump(): void {
+    this.unstick();
     if (!this.lift && !this.velocity) this.velocity = 6.8;
   }
 
@@ -157,14 +238,7 @@ export class Walker {
     const p = this.position;
     this.justLanded = false;
     this.landedFromGlide = false;
-    if (this.map.height(p.x, p.z) < -100) {
-      p.copy(this.spawn);
-      this.lift = 0;
-      this.velocity = 0;
-      this.gliding = false;
-      this.wasGliding = false;
-      this.stop();
-    }
+    this.unstick();
     if (dx || dz) this.path = [];
     const goal = this.path[0];
     if (goal) {
@@ -172,52 +246,52 @@ export class Walker {
       dz = goal.z - p.z;
     }
     const wasAirborne = this.lift > 0.02;
-    const glideNow = glide && this.lift > 0.05 && this.velocity <= 1.2;
+    const glideNow = this.bouncing || (glide && this.lift > 0.05 && this.velocity <= 1.2);
     this.gliding = glideNow;
     if (glideNow) this.wasGliding = true;
     const len = Math.hypot(dx, dz);
     const speed = glideNow ? 5.8 : 4.6;
     const travel = Math.min(dt * speed, goal ? len : Infinity);
     this.moving = false;
-    const absYBefore = p.y + this.lift;
+    let feet = p.y + this.lift;
+    let ground = this.map.cross(p.x,p.z,feet,this.lift > EPS);
     if (len > 0.001) {
       this.heading = Math.atan2(dx, dz);
-      const steps = Math.ceil(travel / 0.1);
+      const steps = Math.ceil(travel / 0.08);
       for (let i = 0; i < steps; i++) {
-        const x = p.x + dx / len * travel / steps;
-        const z = p.z + dz / len * travel / steps;
-        const h = this.map.height(p.x, p.z);
-        const hx = this.map.height(x, p.z);
-        const canCross = (nextH: number, curH: number): boolean => {
-          if (nextH < -100) return false; // Hard rim clamp: never enter the void!
-          if (Math.abs(nextH - curH) <= 1) return true;
-          // Airborne leap/glide: allow soaring off upper terraces onto LOWER valid ground only.
-          // Climbing up stays bound by the 1-block step rule so jumps never scale walls/roofs.
-          return this.lift > 0.05 && nextH < curH;
-        };
-        if (canCross(hx, h)) p.x = x;
-        const curH = this.map.height(p.x, p.z);
-        const hz = this.map.height(p.x, z);
-        if (canCross(hz, curH)) p.z = z;
+        for (const axis of ['x','z'] as const) {
+          const delta = (axis === 'x' ? dx : dz) / len * travel / steps;
+          if (!delta) continue;
+          const x = p.x + (axis === 'x' ? delta : 0);
+          const z = p.z + (axis === 'z' ? delta : 0);
+          // Natural terraces keep the original maximum rise even at the apex of a leap.
+          const terrain = this.map.terrainHeight(x,z);
+          if (terrain > p.y + 1) continue;
+          if (!this.lift && this.map.terrainHeight(p.x,p.z) > terrain + 1) continue;
+          const h = this.map.cross(x,z,feet,this.lift > EPS);
+          if (h === VOID) continue;
+          p[axis] += delta;
+          ground = h;
+          feet = Math.max(feet,h);
+          this.moving = true;
+        }
       }
-      this.moving = true;
     }
-    if (goal && Math.hypot(p.x-goal.x,p.z-goal.z) < 0.005) this.path.shift();
-    const ground = this.map.height(p.x, p.z);
-    if (this.lift > 0.05 && ground > -100 && Math.abs(ground - p.y) > 0.5) {
-      // Seamless altitude handoff when gliding across a terrace drop!
-      this.lift = Math.max(0, absYBefore - ground);
-      p.y = ground;
-    } else {
-      p.y = Math.max(ground - 0.02, p.y + (ground - p.y) * (1 - Math.exp(-24 * dt)));
-    }
-    const grav = glideNow ? GLIDE_GRAVITY : NORMAL_GRAVITY;
+    if (goal && (Math.hypot(p.x-goal.x,p.z-goal.z) < 0.005 || !this.moving)) this.path.shift();
+    if (ground === VOID) { this.relocate(this.spawn); return; }
+    p.y = ground;
+    this.lift = Math.max(0,feet-ground);
+    const grav = glideNow && this.velocity <= 1.2 ? GLIDE_GRAVITY : NORMAL_GRAVITY;
     this.velocity -= grav * dt;
     if (glideNow && this.velocity < GLIDE_MAX_DESCENT) {
-      this.velocity = Math.max(GLIDE_MAX_DESCENT, this.velocity + 24 * dt);
-      if (this.velocity < GLIDE_MAX_DESCENT) this.velocity = GLIDE_MAX_DESCENT;
+      this.velocity = GLIDE_MAX_DESCENT;
     }
     this.lift = Math.max(0, this.lift + dt * this.velocity);
+    const maxLift = Math.max(0,this.map.ceiling(p.x,p.z,feet) - BODY - p.y);
+    if (this.lift > maxLift) {
+      this.lift = maxLift;
+      this.velocity = 0;
+    }
     const wingGoal = this.gliding && this.lift > 0.05 ? 1 : 0;
     this.wingOpen += (wingGoal - this.wingOpen) * (1 - Math.exp(-dt * (wingGoal ? 16 : 11)));
     if (this.wingOpen < 0.004 && !wingGoal) this.wingOpen = 0;
@@ -229,10 +303,15 @@ export class Walker {
     this.gliding = false;
     this.wasGliding = false;
     this.velocity = 0;
-    const block = this.map.blockAt(p.x, p.z);
-    if (block === this.contact) return;
+    this.bouncing = false;
+    const block = this.map.blockAt(p.x, p.z, p.y);
+    if (block?.x === this.contact?.x && block?.y === this.contact?.y &&
+        block?.z === this.contact?.z && block?.type === this.contact?.type) return;
     this.contact = block;
-    if (block?.type === 'star_bounce') this.velocity = 10;
+    if (block?.type === 'star_bounce') {
+      this.velocity = 10;
+      this.bouncing = this.gliding = this.wasGliding = true;
+    }
     return block;
   }
 }

@@ -43,6 +43,8 @@ import { VoxelEngine } from '../src/world/voxelEngine';
 let sceneBatches = 0;
 
 describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch ceiling', () => {
+  const footstep = vi.fn();
+  const harvest = vi.fn();
   let host: HTMLDivElement;
   let engine: VoxelEngine;
   let clock = 1000;
@@ -94,7 +96,7 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
     document.body.appendChild(host);
     engine = new VoxelEngine(
       host,
-      { onSelectLandmark: () => undefined, onTapPet: () => undefined },
+      { onSelectLandmark: () => undefined, onTapPet: () => undefined, onFootstep: footstep, onCollect: harvest },
       { qualityTier: 'ultra-4k', skyMode: 'aurora', ...progressionState([]) },
     );
     engine.setBuildBlueprint(BLUEPRINTS.snow_fort.slots);
@@ -241,5 +243,105 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
       step(60);
       expect(engine.getTelemetry().batchCount).toBe(t.batchCount);
     }
+  });
+
+  it('Pillar 2 keeps the crowned scene within budget during a first-person geode shatter', () => {
+    engine.setQualityTier('ultra-4k');
+    engine.setRenderDistance(16);
+    engine.syncProgress({
+      ...progressionState([1,2,3,4,5]), activePetId:'pip', crownEquipped:true, vaultClaimed:true,
+      placedBlocks: [
+        {x:3,y:0,z:10,type:'crackling_hearth'}, {x:6,y:0,z:10,type:'cozy_pet_bed'},
+        {x:9,y:0,z:10,type:'star_bounce'}, {x:9,y:0,z:9,type:'chime_note'},
+        {x:9,y:0,z:8,type:'chime_note'}, {x:4,y:0,z:4,type:'rainbow_prism'},
+      ],
+    });
+    engine.setBuildMode(true);
+    step(90);
+    const meadow = () => engine.getQaSceneSnapshot().meadow!;
+    const standard = meadow();
+    expect(standard.nodes).toHaveLength(8);
+    for (const {base:[x,y,z]} of standard.nodes) {
+      expect(y).toBeGreaterThan(-100);
+      expect(Math.max(Math.abs(x+2),Math.abs(z-23.25))).toBeGreaterThan(6.6);
+    }
+    engine.toggleExplore();
+    step(65);
+    engine.togglePerspective();
+    step(60);
+    const first = meadow();
+    expect(first.near).toBe(0.08);
+    expect(first.far).toBeLessThanOrEqual(260);
+    expect(first.far/first.near).toBeLessThan(standard.far/standard.near);
+    const canvas = host.querySelector('canvas')!;
+    vi.spyOn(canvas,'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,1280,720));
+    const keyboard = (key: string,frames: number) => {
+      window.dispatchEvent(new KeyboardEvent('keydown',{key}));
+      step(frames);
+      window.dispatchEvent(new KeyboardEvent('keyup',{key}));
+    };
+    keyboard('a',54);
+    keyboard('w',35);
+    const pointer = (type: string, clientX: number, clientY: number) =>
+      canvas.dispatchEvent(new MouseEvent(type,{clientX,clientY,button:0}));
+    pointer('pointerdown',600,260);
+    pointer('pointermove',376,260);
+    pointer('pointerup',376,260);
+    step(5);
+    for (let i=1;i<=3;i++) {
+      const {x,y,onScreen} = meadow().nodes[0];
+      expect(onScreen).toBe(true);
+      pointer('pointerdown',x,y);
+      pointer('pointerup',x,y);
+      step(6);
+      expect(meadow().nodes[0].hits).toBe(i);
+    }
+    expect(meadow().pickups).toBe(4);
+    expect(meadow().shards).toBeGreaterThan(0);
+    expect(meadow().swing).toBeGreaterThan(0);
+    expect(engine.getTelemetry().gear).toBe('explore-1p');
+    expect(engine.getTelemetry().violet?.crowned).toBe(true);
+    expect(engine.getTelemetry().batchCount).toBe(sceneBatches);
+    expect(sceneBatches).toBeLessThanOrEqual(80);
+    console.info(`[Pillar 2] crowned Ultra 5/5 with 1P shatter, loot and furniture = ${sceneBatches} batches`);
+    engine.setRenderDistance(4);
+    step(2);
+    expect(meadow().far).toBeLessThan(first.far);
+    engine.togglePerspective();
+    step(5);
+    expect(meadow()).toMatchObject({near:standard.near,far:standard.far});
+    engine.toggleExplore();
+    step(65);
+    expect(engine.getTelemetry().gear).toBe('build');
+    expect(meadow()).toMatchObject({near:0.5,far:900});
+    expect(harvest).toHaveBeenCalledWith({blocks:['amethyst','rose_glow','crystal_glass'],gems:2});
+    expect(meadow().nodes[0].cooldown).toBeGreaterThan(0);
+    engine.regrowResources();
+    step(60);
+    expect(meadow().nodes[0]).toMatchObject({hits:0,cooldown:0});
+    engine.setBuildMode(false);
+    step(65);
+  });
+
+  it('routes Pip to the bed and emits distinct chime pitches through real walk contacts', () => {
+    engine.syncProgress({
+      ...progressionState([1,2,3,4,5]), activePetId:'pip', crownEquipped:true, vaultClaimed:true,
+      placedBlocks: [
+        {x:3,y:0,z:10,type:'cozy_pet_bed'}, {x:6,y:0,z:10,type:'chime_note'},
+        {x:6,y:0,z:9,type:'chime_note'}, {x:6,y:0,z:8,type:'chime_note'},
+      ],
+    });
+    engine.setBuildMode(true);
+    step(340);
+    expect(engine.getQaSceneSnapshot().meadow?.sleeping).toBe(true);
+    engine.toggleExplore();
+    step(65);
+    footstep.mockClear();
+    window.dispatchEvent(new KeyboardEvent('keydown',{key:'w'}));
+    step(40);
+    window.dispatchEvent(new KeyboardEvent('keyup',{key:'w'}));
+    expect(footstep.mock.calls).toEqual([
+      ['chime_note',880],['chime_note',783.99],['chime_note',659.25],
+    ]);
   });
 });

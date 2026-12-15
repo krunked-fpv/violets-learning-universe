@@ -475,11 +475,26 @@ class SfxEngine {
     this.tone(930, 0.035, { type: 'triangle', peak: 0.035, delay: 0.11, endFreq: 760, attack: 0.001, lowpass: 2200, wet: 0.08 });
   }
 
-  private chime = 0;
+  public playChimeNote(hz = 523.25): void {
+    this.bell(hz, 1.05, 0.047, 0, XYLO_PARTIALS, 0.45);
+  }
 
-  public playChimeNote(): void {
-    const notes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
-    this.bell(notes[this.chime++ % notes.length], 1.05, 0.047, 0, XYLO_PARTIALS, 0.45);
+  public playPickaxe(hit: number): void {
+    const hz = [523.25,659.25,783.99][hit-1];
+    this.thock(0, hz / 3.6);
+    this.noise(0.11, { peak: 0.075, filter: 'bandpass', freq: 2950, endFreq: 600, q: 1, wet: 0.12 });
+    this.bell(hz,0.43,0.06,0.025);
+    if (hit === 3) {
+      this.playBlockMine();
+      [1046.5,1318.5,1568,2093].forEach((f,i) => this.bell(f,0.77,0.045,0.075+i*0.067));
+    }
+  }
+
+  public playHearth(): void {
+    this.noise(0.52,{ peak: 0.018, filter: 'lowpass', freq: 580, wet: 0.04 });
+    for (const delay of [0,0.16,0.19]) this.noise(0.032,{
+      delay, peak: 0.022, filter: 'bandpass', freq: 940+Math.random()*1800, q: 2, wet: 0.05,
+    });
   }
 
   public playAuroraSwell(): void {

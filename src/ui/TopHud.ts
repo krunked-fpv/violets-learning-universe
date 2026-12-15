@@ -2,7 +2,7 @@ import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import type { WeeklyCartridge } from '../weeks/types';
 import type { CameraGear } from '../world/voxelEngine';
-import { BUILD_BLOCK_CATALOG, BUILD_PALETTE } from '../world/buildTerrace';
+import { BUILD_PALETTE, crownLocked } from '../world/buildTerrace';
 import { BLUEPRINTS, BUILD_PLAN_IDS, type BuildPlanId } from '../world/blueprints';
 import { captureFocusSelector, restoreFocusSelector } from './focusChrome';
 import { icon } from './icons';
@@ -99,8 +99,8 @@ export class TopHudController {
         <span class="brand-chapter">Ch. ${cartridge.chapterNumber} &middot; ${cartridge.chapterTitle}</span>
       </button>
 
-      ${gear && !build.active ? `<div class="glass-capsule travel-gear">
-        <button data-action="explore" title="Change view (M)">${explore ? 'Sky-Map' : 'Explore'} <kbd>M</kbd></button>
+      ${gear ? `<div class="glass-capsule travel-gear">
+        <button data-action="explore" title="Change view (M)">${build.active ? explore ? 'Top-Down' : 'Walk Inside' : explore ? 'Sky-Map' : 'Explore'} <kbd>M</kbd></button>
         ${explore ? `<button data-action="perspective" title="Switch perspective (V)">${gear === 'explore-1p' ? 'Follow' : 'Cozy Walk'} <kbd>V</kbd></button>` : ''}
       </div>` : ''}
       <div class="hud-center-spacer" aria-hidden="true"></div>
@@ -147,7 +147,7 @@ export class TopHudController {
 
     // 2) Subtle 5/5 Crown Celebration Toast-Capsule (only when 5/5 earned, never crowds top-center)
     const appRoot = this.bannerEl.closest('#app');
-    if (stars >= 5) {
+    if (stars >= 5 && !build.active) {
       this.bannerEl.hidden = false;
       appRoot?.classList.add('has-crown-banner');
       this.bannerEl.innerHTML = `
@@ -180,7 +180,7 @@ export class TopHudController {
               ${progress.filled >= progress.total ? icon('check', 14, 'icon-gold') : icon('cube', 14, 'icon-amethyst')}
               <span>${planLabel} &middot; <strong>${progress.filled} / ${progress.total}</strong> blocks</span>
             </span>`
-          : `<span class="plan-progress is-free" role="status">${icon('sparkle', 14, 'icon-amethyst')}<span>Free Build &middot; your own ideas!</span></span>`;
+          : `<span class="plan-progress is-free" role="status">${icon('sparkle', 14, 'icon-amethyst')}<span>Builder’s Meadow &middot; Free Build</span></span>`;
       this.dockEl.innerHTML = `
         <div class="hotbar-plan-row">
           <div class="plan-pills" role="radiogroup" aria-label="Builder's Wing Blueprint">
@@ -220,7 +220,7 @@ export class TopHudController {
               ${icon('undo', 17)}
               <span>Undo</span>
             </button>
-            <button type="button" class="hotbar-util-btn ${this.clearArmed ? 'armed-danger' : ''}" data-build-action="clear" title="Clear Terrace (Refunds All Blocks)" aria-label="${this.clearArmed ? 'Confirm: clear the terrace and refund all blocks' : 'Clear the terrace'}" ${build.placedCount === 0 ? 'disabled' : ''}>
+            <button type="button" class="hotbar-util-btn ${this.clearArmed ? 'armed-danger' : ''}" data-build-action="clear" title="Clear Meadow (Refunds All Blocks)" aria-label="${this.clearArmed ? 'Confirm: clear the terrace and refund all blocks' : 'Clear the terrace'}" ${build.placedCount === 0 ? 'disabled' : ''}>
               ${icon('trash', 17)}
               <span>${this.clearArmed ? 'Confirm Clear?' : 'Clear'}</span>
             </button>
@@ -236,17 +236,17 @@ export class TopHudController {
             (spec, idx) => `
             <button
               type="button"
-              ${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'disabled' : ''}
-              class="${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'locked-slot' : 'hotbar-slot'} ${build.selectedSlot === idx ? 'selected' : ''}"
+              ${crownLocked(idx,state.vaultClaimed) ? 'disabled' : ''}
+              class="${crownLocked(idx,state.vaultClaimed) ? 'locked-slot' : idx >= 10 ? 'furniture-slot' : 'hotbar-slot'} ${build.selectedSlot === idx ? 'selected' : ''}"
               data-build-slot="${idx}"
               role="radio"
               aria-checked="${build.selectedSlot === idx ? 'true' : 'false'}"
               aria-label="${spec.label} block, key ${spec.key}"
-              title="${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'Complete 5-Span Bridge' : spec.label + ' (Key ' + spec.key + ')'}"
+              title="${crownLocked(idx,state.vaultClaimed) ? 'Complete 5-Span Bridge' : spec.id === 'star_bounce' ? 'Step on the star to launch into a glide!' : spec.id === 'chime_note' ? 'Walk across notes to make music' : spec.label + ' (Key ' + spec.key + ')'}"
             >
               <span class="slot-key">${spec.key}</span>
-              <span class="slot-cube" style="--block-color:${spec.css};--block-accent:${spec.accent};"></span>
-              <span class="slot-name">${spec.label}</span>
+              <span class="slot-cube" style="--block-color:${spec.css};--block-accent:${spec.accent};">${spec.id === 'cozy_pet_bed' ? icon('paw',16) : spec.id === 'crackling_hearth' ? '♨' : spec.id === 'star_bounce' ? '★' : spec.id === 'chime_note' ? '♫' : ''}</span>
+              <span class="slot-name">${spec.id === 'star_bounce' && state.vaultClaimed ? 'Step to bounce!' : spec.label}</span>
             </button>
           `,
           ).join('')}
@@ -263,7 +263,7 @@ export class TopHudController {
           ${icon('play', 18)}
           <span>${questLabel}</span>
         </button>
-        <button type="button" class="dock-action" data-action="toggle-build" title="3D Build Terrace (B)" aria-label="Build, ${state.blockInventory} blocks ready">
+        <button type="button" class="dock-action" data-action="toggle-build" title="Builder’s Meadow (B)" aria-label="Build, ${state.blockInventory} blocks ready">
           ${icon('cube', 18)}
           <span>Build</span>
           <span class="dock-badge tabular-num" aria-hidden="true">${state.blockInventory}</span>

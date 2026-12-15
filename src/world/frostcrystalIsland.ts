@@ -227,7 +227,7 @@ const T3 = 9.5;
  *   EAST ADVENTURE RIDGE  clocktower & market, anvil forge (tier 1), quarry bowl cut
  *                         into the shelf, glass conservatory on the south-east lawn    (tier 0 -> 1)
  *
- * plus the detached BUILDER'S WING islet off the south rim that carries the 12x12 Build Terrace.
+ * plus the detached BUILDER'S WING islet off the south rim that carries the 24×24 Build Terrace.
  */
 const AX = -2; // promenade axis: plaza, grand stairs, aurora arch and the Builder's bridge
 const PLAZA = { x: AX, z: 4.5, r: 4.75 };
@@ -245,8 +245,8 @@ const SUMMIT_RISE = 6.5;
 const WX = 2.3;
 
 /** Builder's Wing: the Build Terrace grid origin is the single source of truth for this islet. */
-const WING = { x: TERRACE_CENTER.x, z: TERRACE_CENTER.z, half: 5.4, deck: (BUILD_GRID_X * BLOCK_SIZE) / 2 + U };
-const WING_BRIDGE = { z0: 14.75, z1: 18.75 };
+const WING = { x: TERRACE_CENTER.x, z: TERRACE_CENTER.z, half: 7.65, deck: (BUILD_GRID_X * BLOCK_SIZE) / 2 + U };
+const WING_BRIDGE = { z0: 14.75, z1: 17 };
 
 const PATHS: Poly[] = [
   // Tier 0 promenade: plaza -> Builder's bridge, plaza -> lagoon footbridge -> conservatory door
@@ -284,7 +284,7 @@ function wingField(x: number, z: number): number {
   if (dx > 1.4 || dz > 1.4) return -9;
   const sq = Math.pow(dx * dx * dx * dx + dz * dz * dz * dz, 0.25);
   const chunk = (hash2(Math.floor(x / 0.75) + 190, Math.floor(z / 0.75) + 140) - 0.5) * 0.35;
-  return (1 - sq) * WING.half + chunk;
+  return Math.min(z - 16.75, (1 - sq) * WING.half + chunk);
 }
 
 function mainOutlineField(x: number, z: number): number {
@@ -310,7 +310,7 @@ interface WaterHit {
 
 /** Water membership; `grow` widens every body (used to find banks). */
 function waterAt(x: number, z: number, grow: number): WaterHit | null {
-  if (z > 17.5) return null; // the Builder's Wing is dry
+  if (z > 16.75) return null; // the Builder's Wing is dry
   // Upper crystal spring on tier 2
   const sr = Math.hypot(x - 3.2 - WX, z + 9.7);
   if (sr < 1.4 + grow) return { level: T2 - 0.5, deep: sr < 0.8 ? 1 : 0 };
@@ -390,7 +390,7 @@ function stairRise(climbed: number, rise: number): number {
 /** Analytic top surface (world units) for any column of the main island. */
 function surfaceAt(x: number, z: number): Surf {
   // Builder's Wing: one dead-flat snow shelf carrying the stone-trimmed Build Terrace pad
-  if (z > 17 && wingField(x, z) > 0) {
+  if (z > 16.75 && wingField(x, z) > 0) {
     const m = Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z));
     return { h: 0, kind: m < WING.deck + 0.75 ? K_PAD : K_SNOW, water: NaN, deep: 0 };
   }
@@ -582,7 +582,7 @@ function keelFangDepth(x: number, z: number): number {
 
 function keelDepth(x: number, z: number, edge: number, rough = true): number {
   const e = Math.max(0, edge);
-  if (z > 17 && wingField(x, z) > 0) {
+  if (z > 16.75 && wingField(x, z) > 0) {
     // Builder's Wing: a compact amethyst keel with one central plunge
     const r2 = (x - WING.x) ** 2 + (z - WING.z) ** 2;
     const chunk = hash2(Math.floor(x / 1.5) + 331, Math.floor(z / 1.5) + 217);
@@ -922,7 +922,7 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
         if (ultra) {
           const vein = keelVein(gxF, gyF, gzF);
           if (vein !== 0) {
-            emit(ci, k, cj, vein, vein === PAL.iceCrystal ? CRM : CR, false);
+            emit(ci, k, cj, vein, vein === PAL.iceCrystal || gzF * U > 16.75 ? CRM : CR, false);
             return;
           }
         }
@@ -2050,47 +2050,20 @@ function sculptToys(ctx: SculptCtx): void {
 
 /**
  * BUILDER'S WING — the stone-trimmed frame of Violet's Build Terrace and its crystal-lantern bridge.
- * The 12x12 deck itself is drawn by `buildTerrace.ts` (cells -13..12 around the wing centre, one
+ * The 24×24 deck itself is drawn by `buildTerrace.ts` (cells -25..24 around the wing centre, one
  * voxel proud of the shelf); everything here locks onto that same grid so her blocks sit INTO the world.
  */
 function sculptBuildersWing(ctx: SculptCtx): void {
-  const { vb, ultra } = ctx;
-  const cx = G(WING.x);
-  const cz = G(WING.z);
-  const inner = 13; // deck spans cells [-13, 12]
-  const outer = 16; // 3-voxel trim ring
-  for (let gx = -outer; gx < outer; gx++) {
-    for (let gz = -outer; gz < outer; gz++) {
-      const ring = Math.max(gx < 0 ? -gx - 1 : gx, gz < 0 ? -gz - 1 : gz); // 0-based ring index
-      if (ring < inner) continue;
-      const k = ring - inner; // 0 = against the deck, 2 = outer kerb
-      if (k === 1) {
-        // Frosted-amethyst inlay course, lit by a pale gem every fourth voxel
-        const run = Math.abs(ring === (gx < 0 ? -gx - 1 : gx) ? gz : gx);
-        vb.setCell(cx + gx, 0, cz + gz, run % 4 === 0 ? PAL.crystalPale : PAL.crystal, CRM);
-      } else {
-        const tile = ((gx >> 1) + (gz >> 1)) % 2 === 0 ? PAL.creamLight : PAL.cream;
-        vb.setCell(cx + gx, 0, cz + gz, k === 2 ? PAL.cobbleLight : tile, MH);
-      }
+  const { vb } = ctx;
+  // Leave the entire meadow clear for real buildings. The outer snow bank
+  // carries clusters of frosted boulders beyond the editable grid.
+  for (const side of [-1, 1]) {
+    for (const offset of [-14, -4, 9, 16]) {
+      const x = G(WING.x) + (side < 0 ? -28 : 27);
+      const z = G(WING.z) + offset;
+      vb.fillGrid(x - 1, 0, z, x + 2, 1, z + 2, PAL.slateLight, MI);
+      vb.setCell(x, 1, z, PAL.snow, MI);
     }
-  }
-  // Four corner lantern obelisks (low on the camera side so they never hide the build grid)
-  for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as [number, number][]) {
-    const px = cx + (sx < 0 ? -outer : outer - 3);
-    const pz = cz + (sz < 0 ? -outer : outer - 3);
-    const tall = sz < 0 ? 7 : 3;
-    vb.fillGrid(px, 0, pz, px + 3, 2, pz + 3, PAL.creamDark, MS);
-    vb.fillGrid(px, 2, pz, px + 3, 3, pz + 3, PAL.snow, MI);
-    vb.fillGrid(px + 1, 2, pz + 1, px + 2, 2 + tall, pz + 2, PAL.crystal, CR);
-    vb.setCell(px + 1, 2 + tall, pz + 1, sz < 0 ? PAL.rose : PAL.crystalPale, EMH);
-    vb.setCell(px + 1, 3 + tall, pz + 1, PAL.goldPale, EMH);
-  }
-  // Frosted amethyst outcrops budding from the snow margin behind the pad
-  crystalCluster(ctx, cx - 11, 0, cz - 19, 1, 1, [PAL.crystal, PAL.crystalPale, PAL.rose], 2101);
-  crystalCluster(ctx, cx + 10, 0, cz - 19, 1, 1, [PAL.crystalPale, PAL.crystal, PAL.iceCrystal], 2102);
-  if (ultra) {
-    boulder(ctx, cx - 19, 0, cz + 10, 2, PAL.slateLight, PAL.slate);
-    boulder(ctx, cx + 18, 0, cz + 6, 2, PAL.slateLight, PAL.slate);
   }
 
   // --- Generous glowing crystal-lantern bridge back to the promenade ---
@@ -3574,7 +3547,7 @@ export function buildFrostcrystalIsland(
     if (gx >= CV.x0 && gx < CV.x0 + 7 && Math.abs(gz - CV.zc) <= 4) y = (CV.topY + 1) * U;
     const r = Math.hypot(x / U - CV_VAULT_X, z / U - CV_VAULT_Z);
     if (r <= CV.isletR) y = (CV_VAULT_TOP + (r < 9.4 ? 2 : 1)) * U;
-    if (Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z)) < 4) y = TERRACE_CENTER.y;
+    if (Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z)) < WING.deck) y = TERRACE_CENTER.y;
     if (y < -100 || decorKeepOut.some(([a,b,r]) => Math.hypot(x-a,z-b) < r)) return -999;
     // Keep shoulders clear of tall walls without narrowing the low bridge kerbs.
     const base = G(y);

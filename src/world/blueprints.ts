@@ -1,7 +1,7 @@
 /**
  * Builder's Wing — Guided Ghost Blueprints (pure model, no Three.js).
  *
- * A blueprint is a small list of target cells on the 12×12×8 Build Terrace. In Build Mode the
+ * A blueprint is a small list of target cells on the Builder’s Meadow. In Build Mode the
  * unfilled cells glow as translucent hologram cubes; placing ANY block into a glowing slot snaps
  * it into the blueprint's colour. Filling every slot completes the blueprint once: a sparkle
  * fanfare, a permanent badge in Path A state and a one-time +15 Gem Builder Bonus.
@@ -9,9 +9,7 @@
  */
 import {
   BLUEPRINT_IDS,
-  BUILD_GRID_X,
-  BUILD_GRID_Y,
-  BUILD_GRID_Z,
+  inBuildBounds,
   isBlueprintId,
   type BlueprintId,
   type BuildBlockType,
@@ -38,55 +36,38 @@ const cell = (x: number, y: number, z: number, type: BuildBlockType): PlacedBloc
 /** Pip's Snow-Fort (18): frosted ice + lavender walls around a fairy-lantern doorway. */
 function snowFort(): PlacedBlock[] {
   const out: PlacedBlock[] = [];
-  // Ground ring: back wall, two side walls, two front corners (doorway left open at x = 5, 6)
-  for (let x = 4; x <= 7; x++) out.push(cell(x, 0, 4, x % 2 === 0 ? 'crystal_glass' : 'amethyst'));
-  for (const z of [5, 6]) {
-    out.push(cell(4, 0, z, z === 5 ? 'amethyst' : 'crystal_glass'));
-    out.push(cell(7, 0, z, z === 5 ? 'crystal_glass' : 'amethyst'));
+  // Low battlements and two tall gate towers. The lanterns leave 2u of headroom.
+  for (let x = 3; x <= 8; x++) out.push(cell(x, 0, 4, x % 2 ? 'amethyst' : 'crystal_glass'));
+  for (const x of [3, 8]) {
+    for (const z of [5, 6]) out.push(cell(x, 0, z, 'crystal_glass'));
+    for (let y = 0; y < 4; y++) out.push(cell(x, y, 7, y === 3 ? 'fairy_lantern' : y % 2 ? 'amethyst' : 'crystal_glass'));
   }
-  out.push(cell(4, 0, 7, 'crystal_glass'), cell(7, 0, 7, 'crystal_glass'));
-  // Battlement row: lavender back wall + corner towers
-  for (let x = 4; x <= 7; x++) out.push(cell(x, 1, 4, 'amethyst'));
-  out.push(cell(4, 1, 7, 'amethyst'), cell(7, 1, 7, 'amethyst'));
-  // Fairy-lantern lintel glowing over the doorway
-  out.push(cell(5, 1, 7, 'fairy_lantern'), cell(6, 1, 7, 'fairy_lantern'));
   return out;
 }
 
-/** Crystal Pet House (22): rose walls, amethyst upper course, crystal skylight + heart gables. */
+/** Four posts under a crystal skylight, with a two-cell doorway on either end. */
 function crystalPetHouse(): PlacedBlock[] {
   const out: PlacedBlock[] = [];
-  const ring = (y: number, type: BuildBlockType): void => {
-    for (let x = 4; x <= 7; x++) {
-      out.push(cell(x, y, 4, type));
-      if (x !== 5) out.push(cell(x, y, 6, type)); // pet door at x = 5 on the front wall
+  for (const x of [4, 7]) {
+    for (const z of [4, 6]) {
+      for (let y = 0; y < 4; y++) out.push(cell(x, y, z, y < 2 ? 'rose_glow' : 'amethyst'));
     }
-    out.push(cell(4, y, 5, type), cell(7, y, 5, type));
-  };
-  ring(0, 'rose_glow');
-  ring(1, 'amethyst');
-  // Roof: two pink-heart gables holding a 2-block crystal skylight
-  out.push(cell(4, 2, 5, 'pink_heart'), cell(7, 2, 5, 'pink_heart'));
-  out.push(cell(5, 2, 5, 'crystal_glass'), cell(6, 2, 5, 'crystal_glass'));
+    out.push(cell(x, 4, 6, 'pink_heart'), cell(x, 4, 5, 'rose_glow'));
+  }
+  for (const x of [5, 6]) out.push(cell(x, 4, 5, 'crystal_glass'));
   return out;
 }
 
-/** Rainbow Heart Arch (20): two rainbow pillars, a prism lintel and a heart on top. */
 function rainbowHeartArch(): PlacedBlock[] {
   const out: PlacedBlock[] = [];
-  const z = 6;
-  const pillarL: BuildBlockType[] = ['pink_heart', 'rose_glow', 'starlight_gold'];
-  const pillarR: BuildBlockType[] = ['crystal_glass', 'snow_pine', 'amethyst'];
-  for (let y = 0; y < 3; y++) {
-    out.push(cell(3, y, z, pillarL[y]));
-    out.push(cell(8, y, z, pillarR[y]));
+  for (const x of [4, 7]) {
+    const pillar: BuildBlockType[] = ['amethyst', 'crystal_glass', 'snow_pine', 'starlight_gold'];
+    pillar.forEach((type, y) => out.push(cell(x, y, 6, type)));
+    out.push(cell(x, 4, 6, 'rose_glow'));
   }
-  const prism: BuildBlockType[] = ['pink_heart', 'rose_glow', 'starlight_gold', 'snow_pine', 'crystal_glass', 'amethyst'];
-  prism.forEach((type, i) => out.push(cell(3 + i, 3, z, type)));
-  // Heart: tip, body, two lobes
-  out.push(cell(5, 4, z, 'pink_heart'), cell(6, 4, z, 'pink_heart'));
-  for (let x = 4; x <= 7; x++) out.push(cell(x, 5, z, x === 4 || x === 7 ? 'rose_glow' : 'pink_heart'));
-  out.push(cell(4, 6, z, 'pink_heart'), cell(7, 6, z, 'pink_heart'));
+  for (const x of [5, 6]) out.push(cell(x, 4, 6, 'rose_glow'), cell(x, 5, 6, 'pink_heart'));
+  for (let x = 4; x <= 7; x++) out.push(cell(x, 6, 6, 'pink_heart'));
+  out.push(cell(4, 7, 6, 'pink_heart'), cell(7, 7, 6, 'pink_heart'));
   return out;
 }
 
@@ -188,7 +169,7 @@ export function validateBlueprint(bp: BlueprintSpec): boolean {
   return bp.slots.every((s) => {
     const k = key(s);
     const ok =
-      !seen.has(k) && s.x >= 0 && s.x < BUILD_GRID_X && s.y >= 0 && s.y < BUILD_GRID_Y && s.z >= 0 && s.z < BUILD_GRID_Z;
+      !seen.has(k) && inBuildBounds(s.x,s.y,s.z,true);
     seen.add(k);
     return ok;
   });

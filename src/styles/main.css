@@ -692,7 +692,26 @@ code {
   gap: 8px;
   padding: 10px 14px;
   border-radius: 24px;
-  width: min(990px, calc(100vw - 24px));
+  width: min(1120px, calc(100vw - 24px));
+}
+
+/* Keep the lower third clear for the hands and the closest row of tiles. */
+@media (min-width: 1100px) {
+  .floating-dock.build-hotbar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 7px 10px;
+    gap: 6px 10px;
+    bottom: 10px;
+    width: min(1192px, calc(100vw - 32px));
+  }
+  .build-hotbar .hotbar-plan-row { flex-wrap: nowrap; justify-content: flex-start; }
+  .build-hotbar .plan-pill { padding: 0 10px; }
+  .build-hotbar .plan-pills { flex-wrap: nowrap; }
+  .build-hotbar .hotbar-slots { grid-column: 1 / -1; }
+  .build-hotbar .plan-progress { font-size: 0.72rem; white-space: normal; }
+  .build-hotbar .seg-btn, .build-hotbar .hotbar-inventory,
+  .build-hotbar .hotbar-util-btn, .build-hotbar .hotbar-done-btn { padding: 0 10px; }
 }
 
 .hotbar-top-row {
@@ -797,11 +816,12 @@ code {
 .hotbar-slots {
   display: grid;
   position: relative;
-  grid-template-columns: repeat(10, minmax(0, 1fr));
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 7px;
 }
 
 .locked-slot,
+.furniture-slot,
 .hotbar-slot {
   position: relative;
   display: flex;
@@ -819,9 +839,14 @@ code {
   transition: transform 0.16s var(--spring), border-color 0.16s ease, background 0.16s ease;
 }
 
+.locked-slot:nth-child(8) { grid-area: 1 / 8; }
+.locked-slot:nth-child(9) { grid-area: 1 / 9; }
+.locked-slot:nth-child(10) { grid-area: 1 / 10; }
 .locked-slot { opacity: 0.52; cursor: default; }
 .crown-lock {
   grid-column: 8 / 11;
+  grid-row: 1;
+  z-index: 1;
   justify-self: stretch;
   align-self: center;
   text-align: center;
@@ -855,6 +880,32 @@ code {
   color: white;
   bottom: 110px;
 }
+.walk-prompt.resource-prompt {
+  top: 86px;
+  bottom: auto;
+  font-size: 0.88rem;
+  color: #fff2b2;
+  border: 1px solid #ffd8949c;
+  white-space: pre;
+}
+.touch-walk { display: none; }
+@media (any-pointer: coarse) {
+  .walking:not(.overlay-open) .touch-walk {
+    position: absolute;
+    inset: 45% 12px auto;
+    z-index: 32;
+    display: flex;
+    justify-content: space-between;
+    pointer-events: none;
+  }
+  .touch-walk button {
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    color: white;
+    font-weight: 700;
+  }
+}
 .walk-prompt[hidden], .overlay-open .walk-prompt, .overlay-open .vault-reveal,
 .walking .crown-banner-host, .flying .crown-banner-host,
 .flying .floating-dock, .flying .top-hud, .flying .vault-reveal { display: none; }
@@ -883,11 +934,13 @@ code {
   to { opacity: 1; transform: none; }
 }
 
+.furniture-slot:hover,
 .hotbar-slot:hover {
   background: rgba(255, 255, 255, 0.12);
   transform: translateY(-2px);
 }
 
+.furniture-slot.selected,
 .hotbar-slot.selected {
   background: rgba(168, 85, 247, 0.28);
   border-color: rgba(251, 191, 36, 0.78);
@@ -907,6 +960,10 @@ code {
 }
 
 .slot-cube {
+  display: grid;
+  place-items: center;
+  color: #41246f;
+  font-weight: 800;
   width: 24px;
   height: 24px;
   border-radius: 6px;
@@ -4896,6 +4953,7 @@ code {
   .hotbar-slots {
     gap: 6px;
   }
+  .furniture-slot,
   .hotbar-slot {
     min-height: 56px;
     padding: 6px 2px;

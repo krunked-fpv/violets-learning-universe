@@ -163,17 +163,20 @@ function buildFpLeftArm(cube: Cube, arm: THREE.Object3D): void {
   cube(arm, P.crownBand, 0.3, 0.15, -2.8, 1.6, 0.4, 1.6);
 }
 
-/** First-person chibi sleeve + hand + glowing Crystal Pickaxe (lower-right, Pillar 2 ready!). */
+/** First-person chibi sleeve + hand + glowing Crystal Pickaxe (lower-right, animated grip). */
 function buildFpRightArm(cube: Cube, arm: THREE.Object3D): void {
   cube(arm, P.top, 0, -0.5, 2.2, 2.5, 2.6, 3.6);
   cube(arm, P.collar, 0, -0.5, 0.1, 2.3, 2.3, 0.8);
   cube(arm, P.skin, 0, -0.4, -1.3, 1.8, 1.8, 2.2);
   cube(arm, P.skin, -0.2, -0.2, -2.5, 2.0, 1.9, 1.4);
-  // Glowing Crystal Pickaxe gripped snugly in right hand
+  buildPickaxe(cube, arm);
+}
+
+function buildPickaxe(cube: Cube, arm: THREE.Object3D): void {
   cube(arm, P.pickHandle, -0.35, -1.1, -2.7, 0.72, 2.2, 0.72);
-  cube(arm, P.crownBand, -0.35, -2.2, -2.7, 0.9, 0.5, 0.9);
+  cube(arm, 0xffab2c, -0.35, -2.2, -2.7, 0.9, 0.5, 0.9);
   cube(arm, P.pickHandle, -0.35, 1.4, -2.9, 0.72, 3.4, 0.72);
-  cube(arm, P.crownPoint, -0.35, 3.1, -3.0, 1.1, 0.9, 1.1);
+  cube(arm, 0xffcb49, -0.35, 3.1, -3.0, 1.1, 0.9, 1.1);
   // Faceted amethyst + rose + ice-crystal curved twin pickaxe head
   cube(arm, P.pickCrystal, -0.35, 3.8, -3.0, 1.1, 1.1, 1.4);
   cube(arm, P.pickCrystal, -0.35, 3.55, -4.3, 0.95, 1.0, 1.5);
@@ -214,6 +217,12 @@ export class CharacterBatch {
   readonly wingsMesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
   private limbs: THREE.Group[] = [];
   private boxes: CharacterBox[] = [];
+  private held = new THREE.Group();
+  private fpHeld = new THREE.Group();
+  private heldIndex = 0;
+  private fpHeldIndex = 0;
+  private heldColor = new THREE.Color();
+  private pickaxe = new THREE.Group();
   private crown = new THREE.Group();
   private hearth = new THREE.Group();
   // 1st-person viewmodel rigs (camera-space arms + world-space look-down legs)
@@ -261,6 +270,12 @@ export class CharacterBatch {
     }
     body.add(this.crown);
     buildCrown(cube, this.crown);
+    const hand = this.limbs[1];
+    hand.add(this.pickaxe);
+    buildPickaxe(cube,this.pickaxe);
+    this.limbs[3].add(this.held);
+    this.heldIndex = this.boxes.length;
+    cube(this.held,0xa855f7,0,-6,2.6,3.6,3.6,3.6);
     this.violetBoxCount = this.boxes.length;
     this.hearth.position.copy(TERRACE_CENTER).add(new THREE.Vector3(0.65,0,1.4));
     cube(this.hearth,0x753b46,0,1,0, 4,2,4);
@@ -286,6 +301,9 @@ export class CharacterBatch {
     const fpCube = makeCube(this.fpBoxes);
     this.fpCamRig.add(this.fpLeftArm, this.fpRightArm);
     buildFpLeftArm(fpCube, this.fpLeftArm);
+    this.fpLeftArm.add(this.fpHeld);
+    this.fpHeldIndex = this.fpBoxes.length;
+    fpCube(this.fpHeld,0xa855f7,0.35,4.36,-2.85,3.4,3.4,3.4);
     buildFpRightArm(fpCube, this.fpRightArm);
     this.firstPersonArmBoxCount = this.fpBoxes.length;
     for (const side of [-1, 1]) {
@@ -338,6 +356,10 @@ export class CharacterBatch {
     home: boolean,
     building: boolean,
     camera?: THREE.Camera,
+    swing = 0,
+    equipped = false,
+    heldColor?: number,
+    placing = 0,
   ): void {
     const unit = VIOLET_AVATAR_UNIT;
     const walkBob = walker.moving && !walker.lift ? Math.abs(Math.sin(t * 11)) * 0.07 : 0;
@@ -358,13 +380,34 @@ export class CharacterBatch {
         if (i%2) limb.rotation.z = (i===1 ? -1 : 1) * (walker.lift ? 1.3 : 0.1);
       }
     });
+    // Fast downswing, longer recovery. Keep the grip fixed in the swinging hand.
+    const strike = Math.sin(Math.PI*Math.pow(1-swing,0.57));
+    if (equipped) {
+      const arm = this.limbs[1];
+      arm.rotation.x = -1.32 + strike*0.62;
+      arm.rotation.z = -0.63;
+      // Keep the head outside the hair silhouette, then bring the tip forward at contact.
+      this.pickaxe.rotation.set(1.42 + strike*0.66,0,0.54);
+      this.pickaxe.scale.setScalar(1.35);
+      this.pickaxe.position.set(0.35,0.2,2.7).multiplyScalar(1.35).applyQuaternion(this.pickaxe.quaternion);
+      this.pickaxe.position.y -= 5.4;
+      this.pickaxe.position.multiplyScalar(unit);
+    }
+    const reach = Math.sin(placing * Math.PI);
+    if (heldColor !== undefined) {
+      this.heldColor.setHex(heldColor);
+      this.mesh.setColorAt(this.heldIndex,this.heldColor);
+      this.firstPersonMesh.setColorAt(this.fpHeldIndex,this.heldColor);
+      this.mesh.instanceColor!.needsUpdate = this.firstPersonMesh.instanceColor!.needsUpdate = true;
+      this.limbs[3].rotation.x = -0.72 - 0.58*reach;
+    }
     this.root.updateMatrixWorld();
     this.hearth.updateMatrixWorld();
     for (const pet of this.pets) if (pet.root.visible) pet.root.updateMatrixWorld();
     this.boxes.forEach(({pivot,local}, i) => {
       let parent = pivot;
       while (parent.parent && !(parent.parent as THREE.Scene).isScene) parent = parent.parent;
-      if (!parent.visible || (parent === this.root && (first || (pivot === this.crown && !crowned))) ||
+      if ((pivot === this.held && heldColor === undefined) || (pivot === this.pickaxe && !equipped) || !parent.visible || (parent === this.root && (first || (pivot === this.crown && !crowned))) ||
           (parent === this.hearth && !home)) this.matrix.makeScale(0,0,0);
       else this.matrix.multiplyMatrices(pivot.matrixWorld,local);
       this.mesh.setMatrixAt(i,this.matrix);
@@ -391,19 +434,19 @@ export class CharacterBatch {
       const glideLift = wingOpen * 0.04;
       // Lower-left sleeve + Frostcrystal Lantern
       this.fpLeftArm.position.set(
-        -0.44 - Math.abs(stride) * 0.015,
+        -0.44 + reach*0.16 - Math.abs(stride) * 0.015,
         -0.37 + stride * 0.028 + idleBreathe + jumpDip + glideLift,
-        -0.48 + stride * 0.025,
+        -0.48 - reach*0.14 + stride * 0.025,
       );
       this.fpLeftArm.rotation.set(0.24 + stride * 0.09, 0.26, -0.14 - wingOpen * 0.14);
       this.fpLeftArm.scale.setScalar(0.68);
-      // Lower-right sleeve + glowing Crystal Pickaxe (Pillar 2 ready!)
+      // Lower-right sleeve + glowing Crystal Pickaxe (animated grip)
       this.fpRightArm.position.set(
-        0.46 + Math.abs(stride) * 0.015,
-        -0.38 - stride * 0.03 + idleBreathe + jumpDip + glideLift,
-        -0.50 - stride * 0.025,
+        0.46 + Math.abs(stride) * 0.015 - 0.24*strike,
+        -0.38 + strike*0.19 - stride * 0.03 + idleBreathe + jumpDip + glideLift,
+        -0.50 - strike*0.09 - stride * 0.025,
       );
-      this.fpRightArm.rotation.set(0.18 - stride * 0.12, -0.32, 0.14 + wingOpen * 0.14);
+      this.fpRightArm.rotation.set(0.18 - stride * 0.12 - strike*0.62, 0.26 + strike*0.47, 0.16 + wingOpen * 0.14 + strike*0.58);
       this.fpRightArm.scale.setScalar(0.68);
 
       // World-space lavender gingham pants & purple-pink sneakers stepping right beneath the camera
@@ -427,7 +470,8 @@ export class CharacterBatch {
       this.fpCamRig.updateMatrixWorld(true);
       this.fpLegsRig.updateMatrixWorld(true);
       this.fpBoxes.forEach(({ pivot, local }, i) => {
-        this.matrix.multiplyMatrices(pivot.matrixWorld, local);
+        if (pivot === this.fpHeld && heldColor === undefined) this.matrix.makeScale(0,0,0);
+        else this.matrix.multiplyMatrices(pivot.matrixWorld, local);
         this.firstPersonMesh.setMatrixAt(i, this.matrix);
       });
       this.firstPersonMesh.instanceMatrix.needsUpdate = true;

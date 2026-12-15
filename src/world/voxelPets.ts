@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { WalkMap } from './violetWalk';
 import {
   CELL_ORIGIN_SHIFT,
   VOXEL_UNIT,
@@ -819,6 +820,60 @@ function animateSignature(pet: VoxelPetInstance, elapsed: number, walking: boole
       if (p.tail) p.tail.rotation.y = Math.sin(t * 3.1) * 0.3;
       break;
     }
+  }
+}
+
+/** Pip follows the same dry ledges as Violet but can duck below a lower roof. */
+export class PetBedVisit {
+  private destination?: THREE.Vector3;
+  private path: THREE.Vector3[] = [];
+  private revision = -1;
+  sleeping = false;
+
+  step(pet: VoxelPetInstance, map: WalkMap, bed: THREE.Vector3 | undefined, dt: number, time: number): boolean {
+    if (pet.id !== 'pip') return false;
+    const p = pet.root.position;
+    if (this.sleeping) {
+      pet.bodyPivot.scale.setScalar(1);
+      pet.bodyPivot.rotation.z = 0;
+      pet.root.scale.setScalar(pet.baseScale);
+    }
+    this.sleeping = false;
+    if (!bed) {
+      this.destination = undefined;
+      return false;
+    }
+    if (!this.destination?.equals(bed) || this.revision !== map.revision) {
+      this.destination = bed.clone();
+      this.revision = map.revision;
+      this.path = map.route(p,bed,0.78,0.1);
+    }
+    const target = this.path[0];
+    if (target) {
+      const dx = target.x - p.x, dz = target.z - p.z;
+      const length = Math.hypot(dx,dz);
+      const f = length ? Math.min(1,dt*5.4/length) : 1;
+      pet.root.rotation.y = Math.atan2(dx,dz);
+      p.x += f*dx;
+      p.z += f*dz;
+      const y = map.height(p.x,p.z,p.y+0.65);
+      p.y = THREE.MathUtils.lerp(p.y,y > -100 ? y : target.y,1-Math.exp(-16*dt));
+      pet.bodyPivot.position.y = Math.abs(Math.sin(time*13))*0.17;
+      if (f === 1) this.path.shift();
+      return true;
+    }
+    if (p.distanceToSquared(bed) > 0.36) return false;
+    p.copy(bed);
+    if (pet.chirpTimer > 0) return true;
+    this.sleeping = true;
+    pet.root.rotation.y = -0.29;
+    pet.root.scale.setScalar(pet.baseScale*0.64);
+    pet.bodyPivot.scale.set(1.02,0.58+0.032*Math.sin(time*2.4),0.92);
+    pet.bodyPivot.position.y = 0.025;
+    pet.bodyPivot.rotation.set(0.13,0,-0.15);
+    pet.tailOrWing.rotation.set(0.12,-1.52,0.24);
+    for (const eye of pet.eyes) eye.scale.y = 0.095;
+    return true;
   }
 }
 
