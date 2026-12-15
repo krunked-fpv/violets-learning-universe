@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  CELL_ORIGIN_SHIFT,
   VOXEL_UNIT,
   VoxelBuilder,
   buildPropMesh,
@@ -36,10 +37,11 @@ export interface VoxelPetInstance {
   name: string;
   root: THREE.Group;
   bodyPivot: THREE.Group;
-  eyes: THREE.Mesh[];
+  eyes: THREE.Object3D[];
   tailOrWing: THREE.Group;
   hitCollider: THREE.Mesh;
   baseY: number;
+  baseScale: number;
   phaseOffset: number;
   chirpTimer: number;
   blinkTimer: number;
@@ -90,6 +92,32 @@ function getIceWingMaterial(): THREE.MeshStandardMaterial {
   return wingMaterial;
 }
 
+export interface CharacterBox {
+  pivot: THREE.Object3D;
+  local: THREE.Matrix4;
+  color: number;
+}
+
+const eyeBoxes = new WeakMap<THREE.Object3D, CharacterBox[]>();
+
+// Keep animated eye pivots (including blinks) but submit their voxels in Violet's batch.
+export function collectEyes(pet: VoxelPetInstance): CharacterBox[] {
+  return pet.eyes.flatMap((eye, i) => {
+    const boxes = eyeBoxes.get(eye);
+    if (!boxes) return [];
+    const pivot = new THREE.Group();
+    pivot.position.copy(eye.position);
+    pivot.scale.copy(eye.scale);
+    eye.parent?.add(pivot);
+    eye.removeFromParent();
+    (eye as THREE.Mesh).geometry.dispose();
+    pet.eyes[i] = pivot;
+    for (const box of boxes) box.pivot = pivot;
+    pet.drawCalls--;
+    return boxes;
+  });
+}
+
 type Sculpt = (vb: VoxelBuilder) => void;
 
 /** Sculpts one animated part around `pivot` (in pet cells) and returns it as a single mesh. */
@@ -98,6 +126,7 @@ function part(
   pivot: [number, number, number],
   sculpt: Sculpt,
   material?: THREE.Material,
+  batchEyes = false,
 ): THREE.Mesh {
   const vb = new VoxelBuilder();
   sculpt(vb);
@@ -110,6 +139,14 @@ function part(
     material,
   });
   mesh.position.set(pivot[0] * CELL, pivot[1] * CELL, pivot[2] * CELL);
+  if (batchEyes) eyeBoxes.set(mesh, boxes.map(b => ({
+    pivot: mesh,
+    local: new THREE.Matrix4().makeScale(b.sx * PV, b.sy * PV, b.sz * PV).setPosition(
+      (b.cx + CELL_ORIGIN_SHIFT - pivot[0] * U) * PV,
+      (b.cy + CELL_ORIGIN_SHIFT - pivot[1] * U) * PV,
+      (b.cz + CELL_ORIGIN_SHIFT - pivot[2] * U) * PV),
+    color: b.color,
+  })));
   parent.add(mesh);
   return mesh;
 }
@@ -172,7 +209,7 @@ function eyes(
       vb.setCell(inner, yb + h - 1, center[2], 0xffffff, EM);
       if (h >= 3 && w >= 2) vb.setCell(outer, yb, center[2], 0xcfe2ff, EM);
     }
-  });
+  }, undefined, true);
   mesh.scale.z = 0.45;
   mesh.castShadow = false;
   return mesh;
@@ -690,6 +727,7 @@ export function createVoxelPet(
     tailOrWing,
     hitCollider,
     baseY: basePos.y,
+    baseScale: build.scale,
     phaseOffset,
     chirpTimer: 0,
     blinkTimer: 2 + Math.random() * 3,

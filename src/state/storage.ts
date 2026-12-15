@@ -11,6 +11,7 @@ export type ResolvedQualityTier = 'ultra-4k' | 'tablet-cozy' | '2d-safe';
 export type SkyMode = 'day' | 'aurora';
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
 
+export const CROWN_BLOCKS = ['rainbow_prism', 'star_bounce', 'chime_note'] as const;
 export const BUILD_BLOCK_IDS = [
   'amethyst',
   'rose_glow',
@@ -19,6 +20,7 @@ export const BUILD_BLOCK_IDS = [
   'crystal_glass',
   'fairy_lantern',
   'pink_heart',
+  ...CROWN_BLOCKS,
 ] as const;
 
 export type BuildBlockType = (typeof BUILD_BLOCK_IDS)[number];
@@ -122,6 +124,10 @@ export interface UniverseState {
   unlockedDecor: string[];
   blockInventory: number;
   placedBlocks: PlacedBlock[];
+  savedBuilds: Partial<Record<BuildPlanId, PlacedBlock[]>>;
+  vaultClaimed: boolean;
+  crownEquipped: boolean;
+  unlockedCrownBlocks: BuildBlockType[];
   /** Active Builder's Wing plan: Free Build or a Ghost Blueprint (permanent, never reset weekly). */
   buildPlan: BuildPlanId;
   /** Blueprint badges earned (each paid its one-time +15 Gem Builder Bonus). */
@@ -219,6 +225,10 @@ export function createDefaultState(
     unlockedDecor: [],
     blockInventory: STARTER_BLOCK_INVENTORY,
     placedBlocks: [],
+    savedBuilds: {},
+    vaultClaimed: false,
+    crownEquipped: false,
+    unlockedCrownBlocks: [],
     buildPlan: 'free',
     blueprintsCompleted: [],
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
@@ -230,6 +240,25 @@ export function createDefaultState(
     coachRadar: createEmptyCoachRadar(),
     updatedAt: Date.now(),
   };
+}
+
+export function claimVault(state: UniverseState): UniverseState {
+  if (state.vaultClaimed || ![1, 2, 3, 4, 5].every(i => state.completedArenas.includes(i))) return state;
+  return { ...state, vaultClaimed: true, crownEquipped: true, unlockedCrownBlocks: [...CROWN_BLOCKS] };
+}
+
+// Inactive decks retain their own blocks. Inventory is shared and only mining refunds it.
+export function switchDeck(state: UniverseState, plan: BuildPlanId): UniverseState {
+  if (plan === state.buildPlan) return state;
+  const savedBuilds = { ...state.savedBuilds, [state.buildPlan]: state.placedBlocks };
+  const placedBlocks = savedBuilds[plan] ?? [];
+  delete savedBuilds[plan];
+  return { ...state, buildPlan: plan, placedBlocks, savedBuilds };
+}
+
+export function enterBuilder(state: UniverseState): UniverseState {
+  const next = BLUEPRINT_IDS.find(id => !state.blueprintsCompleted.includes(id));
+  return next && !state.placedBlocks.length ? switchDeck(state, next) : state;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -470,6 +499,16 @@ export function sanitizeState(raw: unknown): UniverseState {
       ? r.lastActiveDate
       : base.lastActiveDate;
 
+  const vaultClaimed = r.vaultClaimed === true;
+  const cleanDeck = (raw: unknown) => sanitizePlacedBlocks(raw).filter(b =>
+    vaultClaimed || !CROWN_BLOCKS.some(id => id === b.type));
+  const buildPlan = isBuildPlanId(r.buildPlan) ? r.buildPlan : 'free';
+  const savedBuilds: UniverseState['savedBuilds'] = {};
+  for (const id of ['free', ...BLUEPRINT_IDS] as const) {
+    if (id !== buildPlan && isRecord(r.savedBuilds) && Array.isArray(r.savedBuilds[id])) {
+      savedBuilds[id] = cleanDeck(r.savedBuilds[id]);
+    }
+  }
   return {
     version: 1,
     weekId: typeof r.weekId === 'string' && SAFE_ID_RE.test(r.weekId) ? r.weekId : base.weekId,
@@ -492,8 +531,12 @@ export function sanitizeState(raw: unknown): UniverseState {
         : 'pip',
     unlockedDecor,
     blockInventory: sanitizeBoundedInt(r.blockInventory, 0, 9999, STARTER_BLOCK_INVENTORY),
-    placedBlocks: sanitizePlacedBlocks(r.placedBlocks),
-    buildPlan: isBuildPlanId(r.buildPlan) ? r.buildPlan : 'free',
+    placedBlocks: cleanDeck(r.placedBlocks),
+    savedBuilds,
+    vaultClaimed,
+    crownEquipped: vaultClaimed && r.crownEquipped !== false,
+    unlockedCrownBlocks: vaultClaimed ? [...CROWN_BLOCKS] : [],
+    buildPlan,
     blueprintsCompleted: Array.isArray(r.blueprintsCompleted)
       ? Array.from(new Set(r.blueprintsCompleted.filter(isBlueprintId)))
       : [],

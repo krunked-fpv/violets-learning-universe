@@ -1,3 +1,4 @@
+import { WalkMap } from './violetWalk';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
@@ -506,6 +507,12 @@ function surfaceAt(x: number, z: number): Surf {
     else if (dn > 0.52) h += 0.25;
   }
 
+  // Level the crag's last approach at both LODs so the landing joins the summit.
+  if (inRect(x, z, -7.5, -5.5, -14.75, -12)) {
+    h = T3;
+    kind = K_PATH;
+  }
+
   // Water system
   const w = waterAt(x, z, 0);
   if (w) {
@@ -605,7 +612,7 @@ function stoneTone(base: number, light: number, dark: number, h: number): number
 /**
  * Layered strata, strictly by (gently warped) elevation. Every stratum reads top-down as:
  * a pale sunlit ledge course, the body masonry, then a crisp shadow seam above the next stratum.
- * Stones are 3 cells long; the deep keel uses double-height courses so it reads as great blocks.
+ * Stones are 2 cells long; the deep keel uses double-height courses so it reads as great blocks.
  */
 function strataColor(gx: number, gy: number, gz: number, ultra: boolean): number {
   const x = gx * U;
@@ -616,10 +623,10 @@ function strataColor(gx: number, gy: number, gz: number, ultra: boolean): number
     return yc > 6.15 ? PAL.frost : yc > -1.65 ? PAL.cream : yc > -7.85 ? PAL.slate : yc > -15.85 ? PAL.ameth : PAL.indigo;
   }
   const y = (gy + 0.5) * U + 0.55 * Math.sin(x * 0.42 + z * 0.31) + 0.3 * Math.sin(x * 0.9 - z * 0.7);
-  const deep = y <= -7.85;
+  const deep = y <= -15.85;
   const course = deep ? gy >> 1 : gy;
   const off = (course & 1) * 2;
-  const h = ultra ? hash3(Math.floor((gx + off) / 3), course, Math.floor((gz + off) / 3)) : 0;
+  const h = ultra ? hash3(Math.floor((gx + off) / 2), course, Math.floor((gz + off) / 2)) : 0;
   if (y > 6.4) return stoneTone(PAL.frost, PAL.snowShade, PAL.frostDark, h);
   if (y > 6.15) return PAL.frostDark;
   if (y > 5.65) return PAL.creamLight;
@@ -645,12 +652,14 @@ function keelVein(gx: number, gy: number, gz: number): number {
   const v = (x * 0.33 + y * 0.52 - z * 0.27) * 0.42;
   const band = Math.abs(v - Math.floor(v) - 0.5);
   if (band > 0.085) return 0;
+  if (band < 0.023) return PAL.iceCrystal;
   return vnoise2(x * 0.3 + 5.5, y * 0.3 + 8.5) > 0.5 ? PAL.crystal : PAL.rose;
 }
 
 // ---------------------------------------------------------------------------
 // TERRAIN SHELL GENERATOR
 // ---------------------------------------------------------------------------
+const NB4: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const NO_WATER = -30000;
 
 interface Terrain {
@@ -797,13 +806,6 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     if (t.lip.has(cellKey(ci, k, cj))) return true;
     return ultra ? propSolid(ci, k, cj) : false;
   };
-  const NB4: [number, number][] = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ];
-
   // --- Overhanging snowdrift lips (computed first so AO + trimming can see them)
   const lipCells: [number, number, number][] = [];
   for (let cj = minJ - 1; cj <= maxJ + 1; cj++) {
@@ -918,7 +920,7 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
         if (ultra) {
           const vein = keelVein(gxF, gyF, gzF);
           if (vein !== 0) {
-            emit(ci, k, cj, vein, CR, false);
+            emit(ci, k, cj, vein, vein === PAL.iceCrystal ? CRM : CR, false);
             return;
           }
         }
@@ -2134,24 +2136,6 @@ interface ShardSpec {
 
 /** Static rock fragments tucked beneath the rim, clear of both waterfalls and all four orbital islets. */
 const SHARDS: ShardSpec[] = [
-  { x: -23.5, y: -9, z: 12.5, r: 3.0, depth: 8, topper: 'pine' },
-  { x: 22.5, y: -12.5, z: 15.5, r: 3.3, depth: 9, topper: 'crystal' },
-  { x: -27.5, y: -6, z: -1.5, r: 1.7, depth: 4.5, topper: 'crystal' },
-  { x: 28.5, y: -7.5, z: -4, r: 2.2, depth: 6, topper: 'pine' },
-  { x: -13.5, y: -17.5, z: 16, r: 2.0, depth: 5.5, topper: 'bare' },
-  { x: 13, y: -20.5, z: 18.5, r: 1.6, depth: 4.5, topper: 'crystal' },
-  { x: -19, y: -15.5, z: -12, r: 3.0, depth: 8, topper: 'pine' },
-  { x: -27, y: -13.5, z: 6, r: 1.5, depth: 4.5, topper: 'crystal' },
-  { x: -17, y: -4.5, z: 15, r: 1.4, depth: 3.5, topper: 'bare' },
-  { x: 21.5, y: -5, z: 18, r: 1.5, depth: 4, topper: 'pine' },
-  { x: -30, y: -19, z: -6, r: 2.1, depth: 6, topper: 'crystal' },
-  { x: 29, y: -21, z: 9, r: 2.4, depth: 6.5, topper: 'pine' },
-  { x: 24, y: -24, z: -14, r: 1.9, depth: 5, topper: 'crystal' },
-  { x: -24, y: -24, z: 14, r: 2.2, depth: 6, topper: 'bare' },
-  { x: 9, y: -27, z: 24, r: 1.7, depth: 3.5, topper: 'crystal' },
-  // Two fragments flanking the Builder's Wing so it reads as part of the same archipelago
-  { x: -10.5, y: -11, z: 26.5, r: 2.0, depth: 5.5, topper: 'crystal' },
-  { x: 6.5, y: -8.5, z: 27.5, r: 1.6, depth: 4, topper: 'pine' },
   // Great low shards rising out of the cloud sea
   { x: -31, y: -17, z: 13, r: 3.8, depth: 10, topper: 'pine' },
   { x: 33, y: -18.5, z: -2, r: 3.6, depth: 9.5, topper: 'pine' },
@@ -2349,31 +2333,7 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
 
   // --- Drifting keel shards: snow-capped rock fragments that make the island an archipelago ---
   SHARDS.forEach((sh, i) => {
-    // Tablet Cozy keeps every great shard and half of the small ones
-    if (!ultra && (sh.r < 2.2 || (sh.r < 2.5 && i % 2 === 1))) return;
     floatingShard(ctx, sh, 1500 + i * 7);
-    if (!ultra || sh.r < 2.2) return;
-    // A trail of pebble-shards drifting beside each larger fragment
-    const pebbles = sh.r > 3 ? 4 : 3;
-    for (let p = 0; p < pebbles; p++) {
-      const ang = hash3(i, 41, p) * Math.PI * 2;
-      const dist = sh.r + 1.3 + hash3(i, 43, p) * 1.5;
-      const px = sh.x + Math.cos(ang) * dist;
-      const pz = sh.z + Math.sin(ang) * dist;
-      if (Math.hypot(px - 7.0, pz - 17.6) < 2.8 || Math.hypot(px - 24.5, pz - 5.9) < 2.8) continue;
-      floatingShard(
-        ctx,
-        {
-          x: px,
-          y: sh.y - 1.5 + hash3(i, 47, p) * 4,
-          z: pz,
-          r: 0.6 + hash3(i, 53, p) * 0.4,
-          depth: 1.5 + hash3(i, 59, p) * 1.2,
-          topper: 'bare',
-        },
-        1900 + i * 11 + p,
-      );
-    }
   });
 
   // --- Snow-capped boulder groups resting on the wild drifts (never on paths or lawns) ---
@@ -3036,6 +2996,7 @@ export interface ProgressionWorldSpec {
     bridgeGlow: { value: number };
     /** rgb + alpha for each FX part (alpha 0 collapses the part entirely). */
     parts: { value: THREE.Vector4[] };
+    open: { value: number };
   };
   parts: {
     veil: number[];
@@ -3070,6 +3031,7 @@ export interface ProgressionWorldSpec {
 
 export interface FrostcrystalIslandSpec extends IslandSpec {
   progression: ProgressionWorldSpec;
+  walkMap: WalkMap;
 }
 
 const PROGRESSION_FX_VERTEX = /* glsl */ `
@@ -3077,6 +3039,7 @@ const PROGRESSION_FX_VERTEX = /* glsl */ `
   attribute vec4 aFx;
   attribute float aAdd;
   uniform vec4 uPart[FX_PARTS];
+  uniform float uVaultOpen;
   varying vec4 vPartColor;
   varying vec4 vFx;
   varying float vAdd;
@@ -3088,7 +3051,9 @@ const PROGRESSION_FX_VERTEX = /* glsl */ `
     vFx = aFx;
     vAdd = aAdd;
     vShade = 0.84 + 0.16 * normal.y;
-    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vec3 lifted = position;
+    if (int(aPart + 0.5) == DOME_PART) lifted.y += 5.0 * smoothstep(0.0, 0.9, uVaultOpen);
+    vec4 mv = modelViewMatrix * vec4(lifted, 1.0);
     vN = normalMatrix * normal;
     vView = -mv.xyz;
     // Hidden parts collapse outside the clip volume: zero fill cost for unbuilt/awakened pieces
@@ -3407,11 +3372,12 @@ function buildProgressionWorld(args: {
   for (const g of fxGeos) g.dispose();
   const fxUniforms = {
     uPart: { value: partColors },
+    uVaultOpen: { value: 0 },
     uTime: voxelSharedUniforms.uTime,
   };
   const fxMat = new THREE.ShaderMaterial({
     uniforms: fxUniforms,
-    defines: { FX_PARTS: PROGRESSION_FX_PARTS },
+    defines: { FX_PARTS: PROGRESSION_FX_PARTS, DOME_PART: vaultDome },
     vertexShader: PROGRESSION_FX_VERTEX,
     fragmentShader: PROGRESSION_FX_FRAGMENT,
     transparent: true,
@@ -3443,7 +3409,7 @@ function buildProgressionWorld(args: {
     spanCount: CV.spanCount,
     spanMesh,
     fxMesh,
-    uniforms: { spanPop: spanUniforms.spanPop, bridgeGlow: spanUniforms.bridgeGlow, parts: fxUniforms.uPart },
+    uniforms: { spanPop: spanUniforms.spanPop, bridgeGlow: spanUniforms.bridgeGlow, parts: fxUniforms.uPart, open: fxUniforms.uVaultOpen },
     parts: {
       veil: veilParts,
       halo: haloParts,
@@ -3575,6 +3541,7 @@ export function buildFrostcrystalIsland(
   const { x0: cx0, x1: cx1, z1: cz1 } = CABIN;
   const walkPatches: WalkPatch[] = [
     bridgeWalkPatch(MAIN_BRIDGE, 0),
+    bridgeWalkPatch(T1_BRIDGE, G(T1)),
     { x0: cx0 * U, x1: cx1 * U, z0: cz1 * U, z1: (cz1 + 4) * U, height: () => U },
     // Builder's crystal-lantern bridge: flush deck between the amethyst kerbs
     { x0: AX - 0.5, x1: AX + 0.5, z0: WING_BRIDGE.z0, z1: WING_BRIDGE.z1, height: () => 0 },
@@ -3589,6 +3556,28 @@ export function buildFrostcrystalIsland(
     [FOUNTAIN.x * U, FOUNTAIN.z * U, 1.5],
     ...SNOWMEN.map((sm): [number, number, number] => [(sm.x + 2.5) * U, (sm.z + 2.5) * U, 0.8]),
   ];
+  const spanAt = (x: number, z: number) => {
+    const k = CV.x0 - 1 - Math.floor(x / U);
+    return k >= 0 && k < CV.spanLen * CV.spanCount && Math.abs(z / U - CV_VAULT_Z) < 3.5
+      ? 1 + Math.floor(k / CV.spanLen) : 0;
+  };
+  const walkMap = new WalkMap((x, z) => {
+    const gx = Math.floor(x / U);
+    const gz = Math.floor(z / U);
+    const span = spanAt(x, z);
+    if (span) return (cvDeckTop(span - 1, (CV.x0 - 1 - gx) % CV.spanLen) + 1) * U;
+    let y = walkHeightAt(x, z);
+    if (gx >= CV.x0 && gx < CV.x0 + 7 && Math.abs(gz - CV.zc) <= 4) y = (CV.topY + 1) * U;
+    const r = Math.hypot(x / U - CV_VAULT_X, z / U - CV_VAULT_Z);
+    if (r <= CV.isletR) y = (CV_VAULT_TOP + (r < 9.4 ? 2 : 1)) * U;
+    if (Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z)) < 4) y = TERRACE_CENTER.y;
+    if (y < -100 || decorKeepOut.some(([a,b,r]) => Math.hypot(x-a,z-b) < r)) return -999;
+    // Keep shoulders clear of tall walls without narrowing the low bridge kerbs.
+    const base = G(y);
+    for (let dy = 0; dy < 8; dy++) if (vb.hasCell(gx, base + dy, gz)) return -999;
+    for (const [dx,dz] of NB4) if (vb.hasCell(gx+dx,base+5,gz+dz)) return -999;
+    return y;
+  }, spanAt);
   const issues: string[] = [];
   const checkPoint = (x: number, z: number, label: string): number => {
     const h = walkHeightAt(x, z);
@@ -3720,6 +3709,17 @@ export function buildFrostcrystalIsland(
     side: THREE.DoubleSide,
     depthWrite: false,
   });
+  // The existing column carries the ignition prism, with no extra transparent layers.
+  beamMat.onBeforeCompile = shader => {
+    shader.uniforms.uTime = voxelSharedUniforms.uTime;
+    shader.vertexShader = 'varying vec2 vBeam;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n vBeam = uv;');
+    shader.fragmentShader = 'varying vec2 vBeam; uniform float uTime;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>', `#include <color_fragment>
+        float wave = 6.28318 * (vBeam.x * 3.0 + vBeam.y - uTime * 0.65);
+        vec3 prism = 0.56 + 0.44*cos(wave + vec3(0.0, 2.1, 4.2));
+        diffuseColor.rgb = mix(diffuseColor.rgb, prism, smoothstep(0.40,0.66,opacity));`);
+  };
   const beaconBeamRef = new THREE.Mesh(beamGeo, beamMat);
   beaconBeamRef.name = 'beacon-beam';
   beaconBeamRef.position.set(PLAZA.x, 11.2, PLAZA.z);
@@ -4148,6 +4148,7 @@ export function buildFrostcrystalIsland(
     },
     toys,
     patrolGraph,
+    walkMap,
     walkHeightAt,
     cascades,
     fx: {

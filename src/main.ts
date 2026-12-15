@@ -7,6 +7,9 @@ import { cozyOst } from './audio/cozyOst';
 import { sfx } from './audio/sfx';
 import { describeVoiceFailure, voiceEngine, type VoiceDiagnostics } from './audio/voiceEngine';
 import {
+  claimVault,
+  switchDeck,
+  enterBuilder,
   applyFullWeeklyReset,
   applyResetDaily,
   createEmptyCoachRadar,
@@ -20,14 +23,14 @@ import {
 } from './state/storage';
 import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
 import {
-  BUILD_BLOCK_CATALOG,
+  BUILD_PALETTE,
   clearAllBuildBlocks,
   mineBuildBlock,
   placeBuildBlock,
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
-import { VoxelEngine, firstUnfinishedArena, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
+import { VoxelEngine, firstUnfinishedArena, type CameraGear, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
 import {
   BLUEPRINT_GEM_BONUS,
   blueprintProgress,
@@ -56,6 +59,10 @@ import type { ArenaHostContext, MountedArena } from './arenas/types';
 const VOICE_FAILURE_TOAST_THROTTLE_MS = 15_000;
 
 export interface VioletQaSnapshot {
+  readonly gear: CameraGear;
+  readonly vaultClaimed: boolean;
+  readonly violet: ReturnType<VoxelEngine['getTelemetry']>['violet'];
+  readonly petHome: boolean;
   readonly tier: 'ultra-4k' | 'tablet-cozy' | '2d-safe';
   readonly skyMode: 'day' | 'aurora';
   readonly activeArena: number | null;
@@ -202,6 +209,7 @@ function bootUniverse(): void {
 
   // Minecraft 2.0 Build Mode state
   let buildMode = false;
+  let gear: CameraGear = 'gods-eye';
   let selectedBuildSlot = 0;
   let buildTool: 'place' | 'mine' = 'place';
   let buildUndoStack: BuildUndoEntry[] = [];
@@ -250,9 +258,7 @@ function bootUniverse(): void {
       sfx.playTap();
       openArena(model.arenaIndex);
     } else {
-      sfx.playSparkle();
-      engine.triggerFireworks();
-      toast('Your Crown Vault is open. Enjoy your Free Creative Time!', 'gold');
+      revealVault();
     }
   });
   const refreshPipNudge = () => {
@@ -262,7 +268,7 @@ function bootUniverse(): void {
         buildMode,
         focusMode: activeArena !== null,
         overlayOpen: activeArena !== null || activeModal !== null,
-        cutawayOpen,
+        cutawayOpen: cutawayOpen || gear !== 'gods-eye' || engine.inFlight,
       }),
     );
   };
@@ -299,10 +305,45 @@ function bootUniverse(): void {
     if (!nextMute) sfx.playTap();
   };
 
+  const worldRewards = () => ({
+    activePetId: state.activePetId,
+    vaultClaimed: state.vaultClaimed,
+    crownEquipped: state.crownEquipped,
+    petHome: currentBlueprintProgress()?.complete ?? false,
+  });
+
+  const revealVault = () => {
+    const claimed = claimVault(state);
+    if (!claimed.vaultClaimed) return;
+    if (claimed !== state) {
+      commitState(claimed);
+      sfx.playCrownFinale();
+      engine.triggerFireworks();
+      const reveal = document.createElement('section');
+      reveal.className = 'vault-reveal glass-capsule';
+      reveal.setAttribute('role','status');
+      reveal.innerHTML = `<strong>Mystery Vault unlocked!</strong>
+        <span>Frostcrystal Crown equipped · Aurora Festival</span>
+        <span>Rainbow Prism · Star-Bounce Pad · Chime Note Block</span>
+        <button class="hotbar-done-btn">Try my blocks</button>`;
+      reveal.querySelector('button')!.onclick = () => {
+        reveal.remove();
+        if (!buildMode) toggleBuildMode();
+      };
+      stageEl.appendChild(reveal);
+      window.setTimeout(() => reveal.remove(), 6500);
+    } else {
+      sfx.playSparkle();
+      toast('Frostcrystal Crown equipped · Your three Crown blocks are ready!', 'gold');
+    }
+  };
+
   const commitState = (next: UniverseState) => {
     state = saveUniverseState(next);
+    if (!state.vaultClaimed && selectedBuildSlot >= 7) selectedBuildSlot = 0;
     sfx.setMuted(state.sfxMuted);
     engine.syncProgress({
+      ...worldRewards(),
       completedArenas: state.completedArenas,
       unlockedPets: state.unlockedPets,
       unlockedDecor: state.unlockedDecor,
@@ -362,14 +403,27 @@ function bootUniverse(): void {
     if (activeArena !== null || activeModal !== null) {
       closeOverlay(false);
     }
+    if (engine.inFlight) return;
     buildMode = !buildMode;
+    if (buildMode) {
+      const next = enterBuilder(state);
+      if (next !== state) { buildUndoStack = []; commitState(next); }
+    }
     engine.setBuildMode(buildMode);
     hud.render();
     refreshPipNudge();
   };
 
   const openArena = (arenaIndex: number) => {
+    if (engine.inFlight) return;
     rememberOpener();
+    exitBuildModeIfActive();
+    if (activeArena !== null || activeModal !== null) closeOverlay();
+    sfx.playGlideIn();
+    engine.focusLandmark(arenaIndex, () => mountArena(arenaIndex));
+  };
+
+  const mountArena = (arenaIndex: number) => {
     exitBuildModeIfActive();
     mountedArena?.destroy?.();
     mountedArena = null;
@@ -382,7 +436,6 @@ function bootUniverse(): void {
     overlayBackdrop.classList.remove('is-sheet');
     overlayBackdrop.classList.add('is-focus');
     setFocusUiMode(true);
-    engine.focusLandmark(arenaIndex);
 
     const hostCtx: ArenaHostContext = {
       cartridge,
@@ -404,7 +457,18 @@ function bootUniverse(): void {
           readyCheckDone: true,
           gems: state.gems + bonus,
         });
-        engine.triggerFireworks();
+        // Let the launchpad finish its input handler before unmounting.
+        queueMicrotask(() => {
+          if (activeArena !== 0) return;
+          closeOverlay();
+          sfx.playAuroraSwell();
+          engine.igniteBeacon(() => {
+            stageEl.classList.remove('flying');
+            openArena(firstUnfinishedArena(state.completedArenas) ?? 1);
+          });
+          stageEl.classList.toggle('flying', engine.inFlight);
+          refreshPipNudge();
+        });
       },
       completeArena: (idx) => {
         const requiredWords = cartridge.spellingWords.map((w) => w.word);
@@ -638,6 +702,13 @@ function bootUniverse(): void {
   const engine = new VoxelEngine(
     canvasHostEl,
     {
+      onGear: (next) => {
+        gear = next;
+        stageEl.classList.toggle('flying', engine.inFlight || next.startsWith('swoop'));
+        hud.render();
+        refreshPipNudge();
+      },
+      onFootstep: type => type === 'star_bounce' ? sfx.playSoftBoing() : sfx.playChimeNote(),
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
       onTapPet: (petId, petName) => {
         sfx.playPetChirp(petId);
@@ -666,8 +737,7 @@ function bootUniverse(): void {
       onVaultOpened: () => sfx.playSparkle(),
       onTapVault: (unlocked, builtCount) => {
         if (unlocked) {
-          sfx.playSparkle();
-          toast('The Frostcrystal Crown is yours!', 'gold');
+          revealVault();
         } else {
           sfx.playTap();
           const left = 5 - builtCount;
@@ -676,13 +746,13 @@ function bootUniverse(): void {
       },
       onToggleBuildMode: () => toggleBuildMode(),
       onBuildSelectSlot: (slotIndex) => {
-        if (slotIndex < 0 || slotIndex >= BUILD_BLOCK_CATALOG.length) return;
+        if (!BUILD_PALETTE[slotIndex] || (slotIndex >= 7 && !state.vaultClaimed)) return;
         selectedBuildSlot = slotIndex;
         sfx.playTap();
         hud.render();
       },
       onBuildPlace: (pos) => {
-        const spec = BUILD_BLOCK_CATALOG[selectedBuildSlot] ?? BUILD_BLOCK_CATALOG[0];
+        const spec = BUILD_PALETTE[selectedBuildSlot] ?? BUILD_PALETTE[0];
         // Ghost Blueprint snap: a block placed into a glowing slot adopts the blueprint's colour
         const { type } = resolvePlacementType(state.buildPlan, pos, spec.id);
         const res = placeBuildBlock(state, { ...pos, type }, buildUndoStack);
@@ -694,7 +764,8 @@ function bootUniverse(): void {
           return;
         }
         buildUndoStack = res.undoStack;
-        sfx.playBlockPlace(type);
+        if (type === 'chime_note') sfx.playChimeNote();
+        else sfx.playBlockPlace(type);
         const outcome = evaluateBlueprintPlacement(
           state.buildPlan,
           state.placedBlocks,
@@ -743,6 +814,7 @@ function bootUniverse(): void {
       },
     },
     {
+      ...worldRewards(),
       qualityTier: state.qualityTier,
       skyMode: state.skyMode,
       completedArenas: state.completedArenas,
@@ -760,6 +832,9 @@ function bootUniverse(): void {
     {
       getCartridge: () => cartridge,
       getState: () => state,
+      getGear: () => engine.getTelemetry().tier === '2d-safe' ? null : gear,
+      onExplore: () => engine.toggleExplore(),
+      onPerspective: () => engine.togglePerspective(),
       getBuildState: () => ({
         active: buildMode,
         selectedSlot: selectedBuildSlot,
@@ -798,7 +873,8 @@ function bootUniverse(): void {
       },
       onSelectBuildPlan: (plan) => {
         if (plan === state.buildPlan) return;
-        commitState({ ...state, buildPlan: plan });
+        buildUndoStack = [];
+        commitState(switchDeck(state, plan));
         const bp = getBlueprint(plan);
         if (bp) {
           const p = currentBlueprintProgress();
@@ -831,6 +907,10 @@ function bootUniverse(): void {
   const readVioletSnapshot = (): VioletQaSnapshot => {
     const tel = engine.getTelemetry();
     return Object.freeze({
+      gear: tel.gear,
+      violet: tel.violet,
+      vaultClaimed: state.vaultClaimed,
+      petHome: tel.petHome,
       tier: tel.tier,
       skyMode: tel.skyMode,
       activeArena,

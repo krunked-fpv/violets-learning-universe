@@ -475,6 +475,18 @@ class SfxEngine {
     this.tone(930, 0.035, { type: 'triangle', peak: 0.035, delay: 0.11, endFreq: 760, attack: 0.001, lowpass: 2200, wet: 0.08 });
   }
 
+  private chime = 0;
+
+  public playChimeNote(): void {
+    const notes = [523.25, 587.33, 659.25, 783.99, 880, 1046.5];
+    this.bell(notes[this.chime++ % notes.length], 1.05, 0.047, 0, XYLO_PARTIALS, 0.45);
+  }
+
+  public playAuroraSwell(): void {
+    [196, 293.66, 392, 493.88, 587.33].forEach((freq,i) =>
+      this.tone(freq, 1.5 - i * 0.1, { attack: 0.32, peak: 0.038, wet: 0.5, delay: i*0.1 }));
+  }
+
   public playBeaconIgnite(): void {
     const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
     notes.forEach((n, i) => this.bell(n, 0.8, 0.055, i * 0.075));

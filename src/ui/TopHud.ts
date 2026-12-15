@@ -1,7 +1,8 @@
 import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import type { WeeklyCartridge } from '../weeks/types';
-import { BUILD_BLOCK_CATALOG } from '../world/buildTerrace';
+import type { CameraGear } from '../world/voxelEngine';
+import { BUILD_BLOCK_CATALOG, BUILD_PALETTE } from '../world/buildTerrace';
 import { BLUEPRINTS, BUILD_PLAN_IDS, type BuildPlanId } from '../world/blueprints';
 import { captureFocusSelector, restoreFocusSelector } from './focusChrome';
 import { icon } from './icons';
@@ -22,6 +23,9 @@ export interface TopHudCallbacks {
     /** Warm homework-fuel nudge (out of blocks with a blueprint unfinished). */
     fuelNudge?: { text: string } | null;
   };
+  getGear?: () => CameraGear | null;
+  onExplore?: () => void;
+  onPerspective?: () => void;
   onToggleSky: () => void;
   onToggleSfx: () => void;
   onOpenQuests: () => void;
@@ -43,7 +47,7 @@ export interface TopHudCallbacks {
  * - Top-Center: COMPLETELY EMPTY (sky & island breathe)
  * - Top-Right Capsule: Gems | Stars | Day/Aurora | Audio | Settings Gear
  * - Bottom Dock: 4 clean actions (Play Quest, Build, Sanctuary, Chapters)
- *   OR sleek 7-block Minecraft Build Hotbar while Build Mode is active.
+ *   OR seven starter blocks and three Crown slots while Build Mode is active.
  */
 export class TopHudController {
   private topBarEl: HTMLElement;
@@ -79,6 +83,8 @@ export class TopHudController {
     const dockFocus = captureFocusSelector(this.dockEl);
 
     // 1) Quiet Floating Top Glass Capsules (Top-Left + Empty Center + Top-Right)
+    const gear = this.cb.getGear?.();
+    const explore = gear === 'explore-3p' || gear === 'explore-1p';
     this.topBarEl.innerHTML = `
       <button
         type="button"
@@ -93,6 +99,10 @@ export class TopHudController {
         <span class="brand-chapter">Ch. ${cartridge.chapterNumber} &middot; ${cartridge.chapterTitle}</span>
       </button>
 
+      ${gear && !build.active ? `<div class="glass-capsule travel-gear">
+        <button data-action="explore" title="Change view (M)">${explore ? 'Sky-Map' : 'Explore'} <kbd>M</kbd></button>
+        ${explore ? `<button data-action="perspective" title="Switch perspective (V)">${gear === 'explore-1p' ? 'Follow' : 'Cozy Walk'} <kbd>V</kbd></button>` : ''}
+      </div>` : ''}
       <div class="hud-center-spacer" aria-hidden="true"></div>
 
       <div class="glass-capsule hud-utility-capsule" role="toolbar" aria-label="Sanctuary Status and Controls">
@@ -181,7 +191,7 @@ export class TopHudController {
               return `
               <button type="button" class="plan-pill ${plan === id ? 'selected' : ''} ${badge ? 'has-badge' : ''}" data-build-plan="${id}" role="radio" aria-checked="${plan === id ? 'true' : 'false'}" aria-label="${full}${badge ? ' (completed)' : ''}" title="${full}">
                 ${badge ? icon('starFilled', 12, 'icon-gold') : ''}
-                <span>${label}</span>
+                <span>${label}${state.savedBuilds[id]?.length ? ' · Saved' : ''}</span>
               </button>`;
             }).join('')}
           </div>
@@ -222,16 +232,17 @@ export class TopHudController {
         </div>
 
         <div class="hotbar-slots" role="radiogroup" aria-label="Block Palette">
-          ${BUILD_BLOCK_CATALOG.map(
+          ${BUILD_PALETTE.map(
             (spec, idx) => `
             <button
               type="button"
-              class="hotbar-slot ${build.selectedSlot === idx ? 'selected' : ''}"
+              ${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'disabled' : ''}
+              class="${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'locked-slot' : 'hotbar-slot'} ${build.selectedSlot === idx ? 'selected' : ''}"
               data-build-slot="${idx}"
               role="radio"
               aria-checked="${build.selectedSlot === idx ? 'true' : 'false'}"
               aria-label="${spec.label} block, key ${spec.key}"
-              title="${spec.label} (Key ${spec.key})"
+              title="${idx >= BUILD_BLOCK_CATALOG.length && !state.vaultClaimed ? 'Complete 5-Span Bridge' : spec.label + ' (Key ' + spec.key + ')'}"
             >
               <span class="slot-key">${spec.key}</span>
               <span class="slot-cube" style="--block-color:${spec.css};--block-accent:${spec.accent};"></span>
@@ -239,6 +250,7 @@ export class TopHudController {
             </button>
           `,
           ).join('')}
+          ${state.vaultClaimed ? '' : '<span class="crown-lock">Complete 5-Span Bridge</span>'}
         </div>
       `;
     } else {
@@ -278,6 +290,8 @@ export class TopHudController {
       this.cb.onOpenChapters();
     });
 
+    this.topBarEl.querySelector('[data-action="explore"]')?.addEventListener('click', () => this.cb.onExplore?.());
+    this.topBarEl.querySelector('[data-action="perspective"]')?.addEventListener('click', () => this.cb.onPerspective?.());
     this.topBarEl.querySelector('[data-action="toggle-sky"]')?.addEventListener('click', () => {
       sfx.playTap();
       this.cb.onToggleSky();
@@ -354,6 +368,7 @@ export class TopHudController {
     this.dockEl.querySelectorAll<HTMLButtonElement>('[data-build-plan]').forEach((btn) => {
       btn.addEventListener('click', () => {
         sfx.playTap();
+        this.clearArmed = false;
         this.cb.onSelectBuildPlan?.(btn.dataset.buildPlan as BuildPlanId);
       });
     });

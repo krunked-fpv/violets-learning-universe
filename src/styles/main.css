@@ -692,7 +692,7 @@ code {
   gap: 8px;
   padding: 10px 14px;
   border-radius: 24px;
-  width: min(760px, calc(100vw - 24px));
+  width: min(990px, calc(100vw - 24px));
 }
 
 .hotbar-top-row {
@@ -796,10 +796,12 @@ code {
 
 .hotbar-slots {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  position: relative;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
   gap: 7px;
 }
 
+.locked-slot,
 .hotbar-slot {
   position: relative;
   display: flex;
@@ -815,6 +817,66 @@ code {
   color: var(--text-secondary);
   cursor: pointer;
   transition: transform 0.16s var(--spring), border-color 0.16s ease, background 0.16s ease;
+}
+
+.locked-slot { opacity: 0.45; cursor: default; }
+.crown-lock {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 29%;
+  text-align: center;
+  background: #392655;
+  border-radius: 12px;
+  color: #ffedbc;
+  font-size: 0.72rem;
+  padding: 4px;
+}
+
+.travel-gear button, .walk-prompt {
+  background: transparent;
+  border: none;
+  color: inherit;
+  min-height: 44px;
+  cursor: pointer;
+  font-weight: 700;
+}
+.travel-gear kbd { color: #ffdf97; }
+.walk-prompt, .vault-reveal {
+  position: absolute;
+  z-index: 35;
+  left: 50%;
+  transform: translateX(-50%);
+  background: rgba(33, 22, 68, .92);
+  color: white;
+  bottom: 110px;
+}
+.walk-prompt[hidden], .overlay-open .walk-prompt, .overlay-open .vault-reveal,
+.walking .crown-banner-host, .flying .crown-banner-host,
+.flying .floating-dock, .flying .top-hud, .flying .vault-reveal { display: none; }
+.vault-reveal {
+  top: 15%;
+  bottom: auto;
+  flex-direction: column;
+  padding: 22px;
+  border-radius: 24px;
+  text-align: center;
+  border-color: #ffc76f;
+  box-shadow: 0 0 45px #ffca7770;
+}
+.vault-reveal strong { color: #ffe192; font-size: 1.35rem; }
+@media (max-width: 980px) {
+  .travel-gear { position: absolute; top: 60px; left: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .overlay-backdrop.is-focus .overlay-panel, .vault-reveal strong {
+    animation: unfold-studio 340ms ease-out;
+    transform-origin: 50% 0;
+  }
+}
+@keyframes unfold-studio {
+  from { opacity: 0; transform: translateY(18px) scale(.97,.88); }
+  to { opacity: 1; transform: none; }
 }
 
 .hotbar-slot:hover {
@@ -850,11 +912,10 @@ code {
 }
 
 .slot-name {
-  font-size: 0.7rem;
+  font-size: 0.68rem;
   font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
+  line-height: 1.1;
   max-width: 100%;
 }
 
@@ -4821,7 +4882,7 @@ code {
   .dock-badge {
     display: none;
   }
-  /* Portrait tablet: one true 7-slot hotbar row (swatch + key), icon-only Undo / Clear */
+  /* Portrait tablet: one true 10-slot hotbar row (swatch + key), icon-only Undo / Clear */
   .build-hotbar {
     padding: 8px 10px;
   }
