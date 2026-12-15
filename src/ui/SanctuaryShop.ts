@@ -7,6 +7,14 @@ import { icon, petPortrait, type IconName } from './icons';
 export const BLOCK_PACK_COST = 25;
 export const BLOCK_PACK_AMOUNT = 20;
 
+/** v2.5 Wave B: the Sanctuary is a flat horizontal-tab glass shelf. */
+export type ShopTab = 'pets' | 'blocks' | 'crown';
+export const SHOP_TABS: readonly { id: ShopTab; label: string; iconName: IconName }[] = [
+  { id: 'pets', label: 'Pets', iconName: 'paw' },
+  { id: 'blocks', label: 'Blocks', iconName: 'cube' },
+  { id: 'crown', label: 'Crown & Decor', iconName: 'crown' },
+];
+
 export interface SanctuaryShopCallbacks {
   cartridge: WeeklyCartridge;
   getState: () => UniverseState;
@@ -14,6 +22,10 @@ export interface SanctuaryShopCallbacks {
   onUnlockPet: (petId: string, cost: number) => void;
   onSelectActivePet: (petId: string) => void;
   onUnlockDecor: (decorId: string, cost: number) => void;
+  /** v2.5 Wave B: wear / take off the claimed Frostcrystal Crown (only offered once the Vault is claimed). */
+  onToggleCrown?: () => void;
+  /** Which shelf tab opens first (defaults to Pets). */
+  initialTab?: ShopTab;
   onClose: () => void;
 }
 
@@ -24,20 +36,180 @@ const DECOR_ICON_MAP: Record<string, IconName> = {
   snowman_trio: 'snowflake',
 };
 
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Sanctuary Shelf — Pets | Blocks | Crown & Decor.
+ * Compact icon tiles (no description paragraphs: each bio rides along as a tooltip + screen-reader
+ * text), every original action kept (data-buy-pet / data-buddy / data-buy-decor / buy-block-pack),
+ * the chosen tab survives every re-render, and Left/Right arrows move between tabs.
+ */
 export function mountSanctuaryShop(
   container: HTMLElement,
   cb: SanctuaryShopCallbacks,
 ): void {
-  const render = () => {
-    const state = cb.getState();
+  let activeTab: ShopTab = SHOP_TABS.some((t) => t.id === cb.initialTab) ? (cb.initialTab as ShopTab) : 'pets';
+
+  const renderPets = (state: UniverseState): string => `
+    <div class="shelf-grid pet-shelf">
+      ${cb.cartridge.pets
+        .map((pet) => {
+          const owned = state.unlockedPets.includes(pet.id);
+          const isBuddy = state.activePetId === pet.id;
+          const canAfford = state.gems >= pet.cost;
+          return `
+          <div class="shelf-tile shop-item-card ${owned ? 'owned' : ''} ${isBuddy ? 'is-buddy' : ''}" title="${escapeAttr(pet.bio)}">
+            <span class="shop-emblem pet-emblem" style="--emblem-color:${pet.accentColor};">
+              ${petPortrait(pet.id, 40)}
+            </span>
+            <span class="shelf-tile-text">
+              <strong>${pet.name}</strong>
+              <small class="shop-sub">${pet.species}</small>
+            </span>
+            <span class="sr-only">${pet.bio}</span>
+            ${
+              owned
+                ? `<button type="button" class="pill-btn shelf-tile-btn ${isBuddy ? 'gold' : 'secondary'}" data-buddy="${pet.id}" aria-pressed="${isBuddy}">
+                    ${isBuddy ? `${icon('starFilled', 14)} Buddy` : 'Set as Buddy'}
+                  </button>`
+                : `<button type="button" class="pill-btn shelf-tile-btn ${canAfford ? 'primary' : 'disabled-btn'}" data-buy-pet="${pet.id}" data-cost="${pet.cost}" ${canAfford ? '' : 'disabled'}>
+                    ${icon('gem', 14)} ${pet.cost}
+                  </button>`
+            }
+          </div>
+        `;
+        })
+        .join('')}
+    </div>
+  `;
+
+  const renderBlocks = (state: UniverseState): string => {
     const canAffordPack = state.gems >= BLOCK_PACK_COST;
+    return `
+      <div class="shelf-grid blocks-shelf">
+        <div class="shelf-tile shelf-stat-tile">
+          <span class="shop-emblem" style="--emblem-color:#fbbf24;">${icon('cube', 22)}</span>
+          <span class="shelf-tile-text">
+            <strong class="tabular-num">${state.blockInventory}</strong>
+            <small class="shop-sub">In your pouch</small>
+          </span>
+        </div>
+        <div class="shelf-tile shelf-stat-tile">
+          <span class="shop-emblem" style="--emblem-color:#c084fc;">${icon('layers', 22)}</span>
+          <span class="shelf-tile-text">
+            <strong class="tabular-num">${state.placedBlocks.length}</strong>
+            <small class="shop-sub">Placed on the Terrace</small>
+          </span>
+        </div>
+        <div class="shelf-tile block-pack-tile ${canAffordPack ? '' : 'is-locked'}">
+          <span class="shop-emblem pack-icon-ring" style="--emblem-color:#f472b6;">${icon('cube', 22)}</span>
+          <span class="shelf-tile-text">
+            <strong>+${BLOCK_PACK_AMOUNT} Builder Pack</strong>
+            <small class="shop-sub">Luminous crystal blocks</small>
+          </span>
+          <button type="button" class="pill-btn shelf-tile-btn ${canAffordPack ? 'primary' : 'disabled-btn'}" data-action="buy-block-pack" ${canAffordPack ? '' : 'disabled'}>
+            ${icon('gem', 14)} <span>${BLOCK_PACK_COST}</span>
+          </button>
+        </div>
+      </div>
+    `;
+  };
+
+  const renderCrownAndDecor = (state: UniverseState): string => {
+    const claimed = Boolean(state.vaultClaimed);
+    const wearing = claimed && Boolean(state.crownEquipped);
+    const crownTile = claimed
+      ? `
+        <div class="shelf-tile crown-badge-tile ${wearing ? 'is-worn' : ''}">
+          <span class="shop-emblem crown-emblem" style="--emblem-color:#fde68a;">${icon('crown', 24, 'icon-gold')}</span>
+          <span class="shelf-tile-text">
+            <strong>Frostcrystal Crown</strong>
+            <small class="shop-sub">${wearing ? 'Violet is wearing it' : 'Resting in the Vault'}</small>
+          </span>
+          <button type="button" class="crown-toggle" role="switch" aria-checked="${wearing}" aria-label="Wear the Frostcrystal Crown" data-action="toggle-crown">
+            <span class="toggle-switch ${wearing ? 'is-on' : ''}" aria-hidden="true"><span class="toggle-knob"></span></span>
+            <span>${wearing ? 'Wearing' : 'Wear it'}</span>
+          </button>
+        </div>
+      `
+      : `
+        <div class="shelf-tile crown-badge-tile is-locked" data-role="crown-locked">
+          <span class="shop-emblem crown-emblem" style="--emblem-color:#94a3b8;">${icon('lock', 20)}</span>
+          <span class="shelf-tile-text">
+            <strong>Frostcrystal Crown</strong>
+            <small class="shop-sub">Light all 5 Stations &amp; open the Mystery Vault</small>
+          </span>
+        </div>
+      `;
+
+    const decorTiles = cb.cartridge.decor
+      .map((dec) => {
+        const owned = state.unlockedDecor.includes(dec.id);
+        const canAfford = state.gems >= dec.cost;
+        return `
+        <div class="shelf-tile shop-item-card decor-tile ${owned ? 'owned' : ''}" title="${escapeAttr(dec.bio)}">
+          <span class="shop-emblem" style="--emblem-color:#c084fc;">
+            ${icon(DECOR_ICON_MAP[dec.id] ?? 'sparkle', 19)}
+          </span>
+          <span class="shelf-tile-text">
+            <strong>${dec.name}</strong>
+          </span>
+          <span class="sr-only">${dec.bio}</span>
+          ${
+            owned
+              ? `<span class="owned-badge">${icon('check', 14)} Placed</span>`
+              : `<button type="button" class="pill-btn shelf-tile-btn ${canAfford ? 'primary' : 'disabled-btn'}" data-buy-decor="${dec.id}" data-cost="${dec.cost}" ${canAfford ? '' : 'disabled'}>
+                  ${icon('gem', 14)} ${dec.cost}
+                </button>`
+          }
+        </div>
+      `;
+      })
+      .join('');
+
+    const trophies = CHAPTER_REGISTRY.map((ch) => {
+      const earned = state.chapterTrophies.includes(ch.rewardTrophyName);
+      return `
+        <span class="trophy-chip ${earned ? 'earned' : 'locked'}" title="Ch. ${ch.chapterNumber} &middot; ${escapeAttr(ch.chapterTitle)}">
+          ${icon(earned ? 'crown' : 'trophy', 15, earned ? 'icon-gold' : 'icon-dim')}
+          <span>${ch.rewardTrophyName}</span>
+          <small>${earned ? 'Earned' : '5 Stars'}</small>
+        </span>
+      `;
+    }).join('');
+
+    return `
+      ${crownTile}
+      <div class="shelf-subhead">
+        <span>${icon('sparkle', 14, 'icon-gold')} Island Decor</span>
+        <span class="tabular-num">${state.unlockedDecor.length} / ${cb.cartridge.decor.length}</span>
+      </div>
+      <div class="shelf-grid decor-shelf">${decorTiles}</div>
+      <div class="shelf-subhead">
+        <span>${icon('trophy', 14, 'icon-gold')} Chapter Trophies</span>
+        <span class="tabular-num">${state.chapterTrophies.length} Earned</span>
+      </div>
+      <div class="trophy-chip-row">${trophies}</div>
+    `;
+  };
+
+  const tabCount = (tab: ShopTab, state: UniverseState): string => {
+    if (tab === 'pets') return `${state.unlockedPets.length}/${cb.cartridge.pets.length}`;
+    if (tab === 'blocks') return `${state.blockInventory}`;
+    return `${state.unlockedDecor.length}/${cb.cartridge.decor.length}`;
+  };
+
+  const render = (focusTab = false) => {
+    const state = cb.getState();
 
     container.innerHTML = `
-      <div class="glass-modal shop-modal">
+      <div class="glass-modal shop-modal sanctuary-shelf" data-shop-active="${activeTab}">
         <div class="modal-header">
           <div>
             <div class="modal-kicker">PERMANENT SANCTUARY</div>
-            <h2>Pets, Blocks &amp; Trophies</h2>
+            <h2>Sanctuary Shelf</h2>
           </div>
           <div class="modal-header-right">
             <span class="glass-stat-pill">
@@ -54,130 +226,21 @@ export function mountSanctuaryShop(
           </div>
         </div>
 
-        <section class="shop-section">
-          <div class="section-head">
-            <h3>${icon('cube', 17, 'icon-amethyst')} 3D Build Blocks</h3>
-            <span class="section-meta tabular-num"><strong>${state.placedBlocks.length}</strong> placed &middot; <strong>${state.blockInventory}</strong> in pouch</span>
-          </div>
-          <div class="block-pack-banner">
-            <div class="block-pack-info">
-              <div class="pack-icon-ring">${icon('cube', 24)}</div>
-              <div>
-                <strong>20-Block Builder Pack</strong>
-                <p class="muted-note">Add +${BLOCK_PACK_AMOUNT} luminous crystal blocks to build towers, arches, and gardens on your 3D Terrace.</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              class="pill-btn ${canAffordPack ? 'primary' : 'disabled-btn'}"
-              data-action="buy-block-pack"
-              ${canAffordPack ? '' : 'disabled'}
-            >
-              ${icon('gem', 14)}
-              <span>Get +${BLOCK_PACK_AMOUNT} Blocks (${BLOCK_PACK_COST})</span>
+        <div class="shelf-tabs" role="tablist" aria-label="Sanctuary shelf">
+          ${SHOP_TABS.map((t) => {
+            const on = t.id === activeTab;
+            return `
+            <button type="button" class="seg-tab shelf-tab ${on ? 'active' : ''}" role="tab" id="shop-tab-${t.id}" data-shop-tab="${t.id}" aria-selected="${on}" aria-controls="shop-panel-${t.id}" tabindex="${on ? '0' : '-1'}">
+              ${icon(t.iconName, 16)}
+              <span>${t.label.replace('&', '&amp;')}</span>
+              <span class="shelf-tab-count tabular-num">${tabCount(t.id, state)}</span>
             </button>
-          </div>
-        </section>
+          `;
+          }).join('')}
+        </div>
 
-        <section class="shop-section">
-          <div class="section-head">
-            <h3>${icon('paw', 17, 'icon-rose')} Companion Pets</h3>
-            <span class="section-meta tabular-num num-mono">${state.unlockedPets.length} / ${cb.cartridge.pets.length}</span>
-          </div>
-          <div class="shop-grid">
-            ${cb.cartridge.pets
-              .map((pet) => {
-                const owned = state.unlockedPets.includes(pet.id);
-                const isBuddy = state.activePetId === pet.id;
-                const canAfford = state.gems >= pet.cost;
-                return `
-                <div class="shop-item-card ${owned ? 'owned' : ''}">
-                  <div class="shop-item-top">
-                    <span class="shop-emblem pet-emblem" style="--emblem-color:${pet.accentColor};">
-                      ${petPortrait(pet.id, 40)}
-                    </span>
-                    <div>
-                      <strong>${pet.name}</strong>
-                      <div class="shop-sub">${pet.species}</div>
-                    </div>
-                  </div>
-                  <p class="shop-bio">${pet.bio}</p>
-                  <div class="shop-item-foot">
-                    ${
-                      owned
-                        ? `<button type="button" class="pill-btn ${isBuddy ? 'gold' : 'secondary'}" data-buddy="${pet.id}">
-                            ${isBuddy ? `${icon('starFilled', 14)} Active Buddy` : 'Set as Buddy'}
-                          </button>`
-                        : `<button type="button" class="pill-btn ${canAfford ? 'primary' : 'disabled-btn'}" data-buy-pet="${pet.id}" data-cost="${pet.cost}" ${canAfford ? '' : 'disabled'}>
-                            ${icon('gem', 14)} Unlock (${pet.cost})
-                          </button>`
-                    }
-                  </div>
-                </div>
-              `;
-              })
-              .join('')}
-          </div>
-        </section>
-
-        <section class="shop-section">
-          <div class="section-head">
-            <h3>${icon('sparkle', 17, 'icon-gold')} Island Decor</h3>
-            <span class="section-meta tabular-num num-mono">${state.unlockedDecor.length} / ${cb.cartridge.decor.length}</span>
-          </div>
-          <div class="shop-grid">
-            ${cb.cartridge.decor
-              .map((dec) => {
-                const owned = state.unlockedDecor.includes(dec.id);
-                const canAfford = state.gems >= dec.cost;
-                return `
-                <div class="shop-item-card ${owned ? 'owned' : ''}">
-                  <div class="shop-item-top">
-                    <span class="shop-emblem" style="--emblem-color:#c084fc;">
-                      ${icon(DECOR_ICON_MAP[dec.id] ?? 'sparkle', 19)}
-                    </span>
-                    <div>
-                      <strong>${dec.name}</strong>
-                      <div class="shop-sub">3D Island Decor</div>
-                    </div>
-                  </div>
-                  <p class="shop-bio">${dec.bio}</p>
-                  <div class="shop-item-foot">
-                    ${
-                      owned
-                        ? `<span class="owned-badge">${icon('check', 14)} Placed on Island</span>`
-                        : `<button type="button" class="pill-btn ${canAfford ? 'primary' : 'disabled-btn'}" data-buy-decor="${dec.id}" data-cost="${dec.cost}" ${canAfford ? '' : 'disabled'}>
-                            ${icon('gem', 14)} Unlock (${dec.cost})
-                          </button>`
-                    }
-                  </div>
-                </div>
-              `;
-              })
-              .join('')}
-          </div>
-        </section>
-
-        <section class="shop-section">
-          <div class="section-head">
-            <h3>${icon('trophy', 17, 'icon-gold')} Chapter Trophies</h3>
-            <span class="section-meta tabular-num"><strong>${state.chapterTrophies.length}</strong> Earned</span>
-          </div>
-          <div class="trophy-grid">
-            ${CHAPTER_REGISTRY.map((ch) => {
-              const earned = state.chapterTrophies.includes(ch.rewardTrophyName);
-              return `
-                <div class="trophy-card ${earned ? 'earned' : 'locked'}">
-                  <span class="trophy-icon">${icon(earned ? 'crown' : 'trophy', 20, earned ? 'icon-gold' : 'icon-dim')}</span>
-                  <div>
-                    <strong>${ch.rewardTrophyName}</strong>
-                    <div class="shop-sub">Ch. ${ch.chapterNumber} &middot; ${ch.chapterTitle}</div>
-                  </div>
-                  <span class="trophy-state">${earned ? 'Earned' : '5 Stars'}</span>
-                </div>
-              `;
-            }).join('')}
-          </div>
+        <section class="shelf-panel" role="tabpanel" id="shop-panel-${activeTab}" aria-labelledby="shop-tab-${activeTab}" data-shop-panel="${activeTab}">
+          ${activeTab === 'pets' ? renderPets(state) : activeTab === 'blocks' ? renderBlocks(state) : renderCrownAndDecor(state)}
         </section>
       </div>
     `;
@@ -185,6 +248,26 @@ export function mountSanctuaryShop(
     container.querySelector('[data-action="close"]')?.addEventListener('click', () => {
       sfx.playTap();
       cb.onClose();
+    });
+
+    const selectTab = (next: ShopTab) => {
+      if (next === activeTab) return;
+      activeTab = next;
+      sfx.playTap();
+      render(true);
+    };
+
+    container.querySelectorAll<HTMLButtonElement>('[data-shop-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => selectTab(btn.dataset.shopTab as ShopTab));
+      btn.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+        e.preventDefault();
+        const idx = SHOP_TABS.findIndex((t) => t.id === activeTab);
+        const n = SHOP_TABS.length;
+        const nextIdx =
+          e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+        selectTab(SHOP_TABS[nextIdx].id);
+      });
     });
 
     container.querySelector('[data-action="buy-block-pack"]')?.addEventListener('click', () => {
@@ -220,6 +303,15 @@ export function mountSanctuaryShop(
         render();
       });
     });
+
+    container.querySelector('[data-action="toggle-crown"]')?.addEventListener('click', () => {
+      if (!cb.getState().vaultClaimed) return;
+      sfx.playSparkle();
+      cb.onToggleCrown?.();
+      render();
+    });
+
+    if (focusTab) container.querySelector<HTMLButtonElement>(`[data-shop-tab="${activeTab}"]`)?.focus();
   };
 
   render();

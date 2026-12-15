@@ -67,6 +67,13 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+/** v2.5 Wave B: the three tabs of the centered Settings & Coach sheet (legacy ids normalize onto these). */
+export const HUB_TABS: readonly { id: 'coach' | 'print' | 'system'; label: string }[] = [
+  { id: 'coach', label: 'Coach Radar' },
+  { id: 'print', label: 'Print &amp; Timer' },
+  { id: 'system', label: 'System' },
+];
+
 function normalizeTab(tab?: ParentHubTab): 'coach' | 'print' | 'system' {
   if (tab === 'print') return 'print';
   if (tab === 'system' || tab === 'sync') return 'system';
@@ -216,7 +223,7 @@ export function mountParentHub(
     const cartridge = cb.cartridge;
 
     container.innerHTML = `
-      <aside class="glass-modal settings-sheet" aria-label="Settings and Coach Sheet">
+      <aside class="glass-modal settings-sheet hub-tab-sheet" aria-label="Settings and Coach Sheet" data-hub-active="${activeTab}">
         <div class="modal-header">
           <div>
             <div class="modal-kicker">SETTINGS &amp; COACH</div>
@@ -227,34 +234,31 @@ export function mountParentHub(
           </button>
         </div>
 
-        <div class="segmented-tabs" role="tablist">
-          <button type="button" class="seg-tab ${activeTab === 'coach' ? 'active' : ''}" data-tab="coach" role="tab" aria-selected="${activeTab === 'coach'}">
-            Coach Radar
-          </button>
-          <button type="button" class="seg-tab ${activeTab === 'print' ? 'active' : ''}" data-tab="print" role="tab" aria-selected="${activeTab === 'print'}">
-            Print &amp; Timer
-          </button>
-          <button type="button" class="seg-tab ${activeTab === 'system' ? 'active' : ''}" data-tab="system" role="tab" aria-selected="${activeTab === 'system'}">
-            System
-          </button>
+        <div class="segmented-tabs" role="tablist" aria-label="Settings sections">
+          ${HUB_TABS.map(
+            (t) => `
+          <button type="button" class="seg-tab ${activeTab === t.id ? 'active' : ''}" data-tab="${t.id}" role="tab" id="hub-tab-${t.id}" aria-controls="hub-panel-${t.id}" aria-selected="${activeTab === t.id}" tabindex="${activeTab === t.id ? '0' : '-1'}">
+            ${t.label}
+          </button>`,
+          ).join('')}
         </div>
 
-        <div class="settings-body">
+        <div class="settings-body hub-grid hub-grid-${activeTab}" role="tabpanel" id="hub-panel-${activeTab}" aria-labelledby="hub-tab-${activeTab}" data-hub-panel="${activeTab}">
           ${
             activeTab === 'coach'
               ? `
-            <section class="glass-subcard">
+            <section class="glass-subcard hub-span-2 hub-radar-card">
               <div class="radar-card-header">
                 <div>
                   <div class="card-tag">COACH RADAR</div>
-                  <p class="muted-note">Gentle 1-sentence coaching scripts based on tonight's practice.</p>
+                  <p class="muted-note">1-sentence coaching scripts from tonight's practice.</p>
                 </div>
                 <button type="button" class="pill-btn secondary" data-action="clear-radar">Clear</button>
               </div>
               ${renderCoachRadarHtml(state.coachRadar)}
             </section>
 
-            <section class="glass-subcard">
+            <section class="glass-subcard hub-signoff-card">
               <div class="card-tag">MONDAY – THURSDAY CHECKMARKS</div>
               <div class="signoff-grid">
                 ${days
@@ -274,7 +278,7 @@ export function mountParentHub(
             ${
               cartridge
                 ? `
-              <section class="glass-subcard">
+              <section class="glass-subcard hub-spirit-card">
                 <div class="card-tag">${icon('calendar', 14)} SPIRIT WEEK &amp; ${escapeHtml(cartridge.selFocus.word.toUpperCase())}</div>
                 <p class="muted-note"><strong>${escapeHtml(cartridge.selFocus.word)}:</strong> ${escapeHtml(cartridge.selFocus.definition)}</p>
                 <ul class="spirit-clean-list">
@@ -292,18 +296,18 @@ export function mountParentHub(
           `
               : activeTab === 'print'
                 ? `
-            <section class="glass-subcard">
-              <div class="card-tag">OFFLINE PRACTICE MATS</div>
-              <p class="muted-note">Ink-friendly black-and-white sheets with /aw/ spelling boxes, blank analog clocks, coin grids, expanded-form scratch boxes, and open number lines.</p>
+            <section class="glass-subcard hub-print-card">
+              <div class="card-tag">${icon('print', 14)} OFFLINE PRACTICE MATS</div>
+              <p class="muted-note">Ink-friendly sheets: /aw/ spelling, blank clocks, coin grids, expanded form &amp; number lines.</p>
               <button type="button" class="big-btn primary full-width" data-action="print-mats">
                 ${icon('print', 18)}
                 <span>Print Practice Mats</span>
               </button>
             </section>
 
-            <section class="glass-subcard">
+            <section class="glass-subcard hub-timer-card">
               <div class="card-tag">QUIET SPRINT TIMER</div>
-              <p class="muted-note">Optional gentle pace timer for cozy homework sessions.</p>
+              <p class="muted-note">Optional gentle pace timer for cozy homework.</p>
               <div class="timer-preset-row">
                 ${[5, 10, 15]
                   .map(
@@ -329,9 +333,9 @@ export function mountParentHub(
             </section>
           `
                 : `
-            <section class="glass-subcard">
+            <section class="glass-subcard hub-gfx-card">
               <div class="card-tag">${icon('monitor', 14)} 3D GRAPHICS TIER (ACTIVE: ${escapeHtml(resolvedTier.toUpperCase())})</div>
-              <p class="muted-note">Auto selects Ultra 4K on laptops/desktops and Tablet Cozy on smaller tablets, with automatic 2D Safe fallback.</p>
+              <p class="muted-note">Auto: Ultra 4K on laptops, Tablet Cozy on tablets, 2D Safe as fallback.</p>
               <div class="tier-btn-row">
                 ${(
                   [
@@ -351,9 +355,9 @@ export function mountParentHub(
               ${renderGpuRowHtml()}
             </section>
 
-            <section class="glass-subcard audio-mix-card">
+            <section class="glass-subcard audio-mix-card hub-audio-card">
               <div class="card-tag">${icon('volume', 14)} AUDIO</div>
-              <p class="muted-note">The Speaker icon is the master switch. Music and sound effects can be tuned separately on this device. Music softens to a whisper during Focus Studios and spoken words.</p>
+              <p class="muted-note">Speaker icon = master switch. Music whispers during Focus Studios &amp; spoken words.</p>
               <div class="row-actions">
                 <button type="button" class="pill-btn ${state.sfxMuted ? 'secondary' : 'primary'}" data-action="toggle-audio" aria-pressed="${!state.sfxMuted}">
                   ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 16)}
@@ -380,10 +384,10 @@ export function mountParentHub(
               </div>
             </section>
 
-            <section class="glass-subcard transfer-reset-card">
+            <section class="glass-subcard transfer-reset-card hub-reset-card">
               <div class="card-tag">TRANSFER &amp; RESET</div>
               <p class="muted-note">
-                Progress auto-saves silently after every tap and refreshes daily boards automatically each new calendar day (${escapeHtml(state.lastActiveDate)}).
+                Auto-saves after every tap; daily boards refresh each new day (${escapeHtml(state.lastActiveDate)}).
               </p>
 
               <div class="row-actions">
@@ -432,12 +436,25 @@ export function mountParentHub(
       cb.onClose();
     });
 
+    const selectTab = (next: 'coach' | 'print' | 'system', focus: boolean) => {
+      activeTab = next;
+      fullResetArm = false;
+      sfx.playTap();
+      render();
+      if (focus) container.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus();
+    };
+
     container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeTab = normalizeTab(btn.dataset.tab as ParentHubTab);
-        fullResetArm = false;
-        sfx.playTap();
-        render();
+      btn.addEventListener('click', () => selectTab(normalizeTab(btn.dataset.tab as ParentHubTab), false));
+      // Roving tabindex: Left / Right / Home / End move between the three tabs
+      btn.addEventListener('keydown', (e: KeyboardEvent) => {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+        e.preventDefault();
+        const idx = HUB_TABS.findIndex((t) => t.id === activeTab);
+        const n = HUB_TABS.length;
+        const nextIdx =
+          e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
+        selectTab(HUB_TABS[nextIdx].id, true);
       });
     });
 

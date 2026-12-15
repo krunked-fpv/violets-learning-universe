@@ -43,6 +43,7 @@ import { PipBridgeNudge, STATION_NAMES, shouldShowPipNudge } from './ui/PipBridg
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
 import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
+import { showVaultReveal } from './ui/vaultReveal';
 import { mountChaptersDrawer } from './ui/ChaptersDrawer';
 import { mountQuestDrawer } from './ui/QuestDrawer';
 import { renderPrintMats } from './ui/PrintMats';
@@ -319,19 +320,13 @@ function bootUniverse(): void {
       commitState(claimed);
       sfx.playCrownFinale();
       engine.triggerFireworks();
-      const reveal = document.createElement('section');
-      reveal.className = 'vault-reveal glass-capsule';
-      reveal.setAttribute('role','status');
-      reveal.innerHTML = `<strong>Mystery Vault unlocked!</strong>
-        <span>Frostcrystal Crown equipped · Aurora Festival</span>
-        <span>Rainbow Prism · Star-Bounce Pad · Chime Note Block</span>
-        <button class="hotbar-done-btn">Try my blocks</button>`;
-      reveal.querySelector('button')!.onclick = () => {
-        reveal.remove();
-        if (!buildMode) toggleBuildMode();
-      };
-      stageEl.appendChild(reveal);
-      window.setTimeout(() => reveal.remove(), 6500);
+      // Station Pins hide while the reveal card is up and return on every close path (button or timer)
+      showVaultReveal(stageEl, {
+        onOpenChange: (open) => engine.setVaultRevealOpen(open),
+        onTryBlocks: () => {
+          if (!buildMode) toggleBuildMode();
+        },
+      });
     } else {
       sfx.playSparkle();
       toast('Frostcrystal Crown equipped · Your three Crown blocks are ready!', 'gold');
@@ -599,6 +594,12 @@ function bootUniverse(): void {
         engine.triggerFireworks();
         const spec = cartridge.decor.find((d) => d.id === decorId);
         toast(`${spec?.name ?? decorId} placed on your 3D Island!`, 'gold');
+      },
+      onToggleCrown: () => {
+        if (!state.vaultClaimed) return;
+        const wearing = !state.crownEquipped;
+        commitState({ ...state, crownEquipped: wearing });
+        toast(wearing ? 'Frostcrystal Crown on — sparkle on, Violet!' : 'Crown resting safely in the Vault.', 'sparkle');
       },
       onClose: () => closeOverlay(false),
     });

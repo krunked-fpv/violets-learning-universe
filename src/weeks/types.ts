@@ -56,7 +56,6 @@ export interface TimeStoryPuzzle {
 export interface CoinChallenge {
   id: string;
   itemName: string;
-  itemEmoji: string;
   targetCents: number;
   story: string;
 }
@@ -106,12 +105,18 @@ export interface WordPair {
   relation: 'synonym' | 'antonym';
 }
 
+/** Animal group shown on the Insect vs. Impostor bouncer card after the verdict. */
+export type CreatureGroup = 'insect' | 'arachnid' | 'myriapod' | 'crustacean';
+
 export interface CreatureScan {
   id: string;
   name: string;
-  emoji: string;
+  /** Main body regions (insects: Head, Thorax, Abdomen = 3) */
   bodyParts: number;
   legs: number;
+  /** Antennae count (insects: 2; spiders: 0) */
+  antennae: number;
+  group: CreatureGroup;
   habitat: string;
   isInsect: boolean;
   fact: string;
@@ -120,7 +125,6 @@ export interface CreatureScan {
 export interface MovementBreakItem {
   id: string;
   title: string;
-  emoji: string;
   color: string;
   prompt: string;
 }
@@ -128,7 +132,6 @@ export interface MovementBreakItem {
 export interface ReadingPassage {
   id: string;
   title: string;
-  sportEmoji: string;
   paragraphs: string[];
   questions: {
     id: string;
@@ -150,7 +153,6 @@ export interface SanctuaryPetSpec {
   id: 'pip' | 'mochi' | 'luna' | 'waddles' | 'clover' | 'sparkle';
   name: string;
   species: string;
-  emoji: string;
   cost: number;
   unlockedFree?: boolean;
   accentColor: string;
@@ -160,7 +162,6 @@ export interface SanctuaryPetSpec {
 export interface SanctuaryDecorSpec {
   id: 'lanterns' | 'aurora_arch' | 'wishing_fountain' | 'snowman_trio';
   name: string;
-  emoji: string;
   cost: number;
   bio: string;
 }
@@ -202,6 +203,10 @@ export interface WeeklyCartridge {
   arena4: {
     grammarWords: GrammarSortWord[];
     wordPairs: WordPair[];
+    /**
+     * Insect vs. Impostor pool (Entomologist Phase B). The arena deals a deterministic shuffled
+     * 4-card round from it that always mixes real insects with impostors.
+     */
     creatures: CreatureScan[];
     movementBreaks: MovementBreakItem[];
   };

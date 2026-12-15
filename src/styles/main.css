@@ -5614,3 +5614,1369 @@ mark.pip-clue-sentence {
     animation: none;
   }
 }
+
+/* =========================================================================
+   v2.5 WAVE B — SHARED ARENA JUICE: "Tap to Hear" pill, segmented deck track,
+   CSS-only solve sparkles. Focus-studio budget at 1280x720: the backdrop scrolls
+   only past 720px, so studio (14 + bar 91 + card + 16 + 2) must stay <= 700px,
+   i.e. a studio card of <= ~577px (inner content <= ~547px).
+   ========================================================================= */
+.hear-word-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 16px 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(253, 230, 138, 0.55);
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.2), rgba(244, 114, 182, 0.16));
+  color: #fef3c7;
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  transition: transform 0.16s var(--spring), background 0.16s ease, box-shadow 0.16s ease;
+}
+
+/* 48px finger target without growing the pill */
+.hear-word-pill::before {
+  content: '';
+  position: absolute;
+  inset: -4px -2px;
+}
+
+.hear-word-pill:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.32), rgba(244, 114, 182, 0.24));
+}
+
+.hear-word-pill:active {
+  transform: scale(0.96);
+}
+
+.hear-word-pill.is-compact {
+  min-height: 34px;
+  padding: 0 12px 0 9px;
+  font-size: 0.78rem;
+}
+
+.deck-track {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 10px;
+}
+
+.deck-track-label {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--amethyst-bright);
+}
+
+.deck-track-pips {
+  flex: 1 1 auto;
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+}
+
+.deck-pip {
+  flex: 1 1 0;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  transition: background 0.35s ease, box-shadow 0.35s ease;
+}
+
+.deck-pip.is-current {
+  background: rgba(192, 132, 252, 0.45);
+  border-color: rgba(216, 180, 254, 0.7);
+  box-shadow: 0 0 10px rgba(192, 132, 252, 0.55);
+}
+
+.deck-pip.is-done {
+  background: linear-gradient(90deg, #fbbf24, #f472b6);
+  border-color: rgba(253, 230, 138, 0.8);
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.45);
+}
+
+.deck-track-count {
+  flex: 0 0 auto;
+  min-width: 42px;
+  text-align: right;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.solve-burst {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  /* Clipped to its card: flying sparkles can never widen the focus scroller (zero-scroll invariant) */
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.solve-burst i {
+  position: absolute;
+  left: 50%;
+  top: 38%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, #fde68a 45%, rgba(244, 114, 182, 0) 72%);
+  opacity: 0;
+}
+
+.is-solved > .solve-burst i {
+  animation: waveBSparkle 0.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.solve-burst i:nth-child(1) { --dx: -150px; --dy: -30px; animation-delay: 0.02s; }
+.solve-burst i:nth-child(2) { --dx: 140px; --dy: -42px; animation-delay: 0.06s; }
+.solve-burst i:nth-child(3) { --dx: -110px; --dy: 40px; animation-delay: 0.1s; }
+.solve-burst i:nth-child(4) { --dx: 120px; --dy: 34px; animation-delay: 0.04s; }
+.solve-burst i:nth-child(5) { --dx: -40px; --dy: -64px; animation-delay: 0.12s; }
+.solve-burst i:nth-child(6) { --dx: 46px; --dy: 58px; animation-delay: 0.08s; }
+.solve-burst i:nth-child(7) { --dx: -190px; --dy: 6px; animation-delay: 0.15s; }
+.solve-burst i:nth-child(8) { --dx: 188px; --dy: 2px; animation-delay: 0.14s; }
+
+@keyframes waveBSparkle {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.3); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1.25); }
+}
+
+/* =========================================================================
+   v2.5 WAVE B — ARENA 4 INSECT SNOW-DOME
+   Word cards fill the stage (stage box grows + centres; no hollow void at 900px),
+   Build-a-Bug (neutral choices, live glowing firefly-beetle) and the
+   Insect vs. Impostor bouncer. Worst-case card (Bouncer, Ask Pip open, 2-line clue):
+   head 76 + grid max(dome 220, creature 214 + strip 78 + verdicts 96) ~ 464px <= 547px.
+   ========================================================================= */
+.overlay-backdrop.is-focus .word-sort-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.overlay-backdrop.is-focus .word-sort-card .word-stage {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  min-height: 0;
+  background:
+    radial-gradient(circle at 50% 30%, rgba(168, 85, 247, 0.2), transparent 62%),
+    rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-lg);
+  padding: 12px 16px;
+}
+
+.word-stage-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.word-stage-row .ore-crystal-block {
+  margin-bottom: 0;
+}
+
+.overlay-backdrop.is-focus .word-sort-card .ore-word {
+  font-size: clamp(2rem, 4.2vh, 2.6rem);
+}
+
+.overlay-backdrop.is-focus .word-sort-card .hopper-row {
+  margin-top: 12px;
+}
+
+.pair-word {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.overlay-backdrop.is-focus .word-sort-card .pair-pills {
+  margin: 6px 0 4px;
+}
+
+.overlay-backdrop.is-focus .word-sort-card .lever-row {
+  margin: 10px 0 0;
+}
+
+/* ---- Phase A: Build-a-Bug ---- */
+.bug-lab-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.bug-canvas-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.bug-build-svg {
+  width: min(100%, 290px);
+  height: auto;
+}
+
+.bug-stage-bg {
+  fill: rgba(18, 14, 42, 0.85);
+  stroke: rgba(216, 180, 254, 0.3);
+  stroke-width: 2;
+}
+
+.bug-slot rect {
+  fill: rgba(255, 255, 255, 0.04);
+  stroke: rgba(255, 255, 255, 0.3);
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+}
+
+.bug-slot text {
+  fill: rgba(255, 255, 255, 0.45);
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.bug-slot.is-next-slot rect {
+  fill: rgba(253, 230, 138, 0.12);
+  stroke: #fde68a;
+  animation: bugSlotGlow 1.8s ease-in-out infinite;
+}
+
+.bug-slot.is-next-slot text {
+  fill: #fde68a;
+}
+
+@keyframes bugSlotGlow {
+  0%, 100% { filter: drop-shadow(0 0 2px rgba(253, 230, 138, 0.4)); }
+  50% { filter: drop-shadow(0 0 10px rgba(253, 230, 138, 0.9)); }
+}
+
+.bug-part.is-snapped {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: bugSnapIn 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes bugSnapIn {
+  from { transform: scale(0.6); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.bug-part-label {
+  fill: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.bug-lantern {
+  filter: drop-shadow(0 0 10px rgba(217, 249, 157, 0.95));
+  animation: bugLanternGlow 2.4s ease-in-out infinite;
+}
+
+@keyframes bugLanternGlow {
+  0%, 100% { fill-opacity: 0.75; }
+  50% { fill-opacity: 1; }
+}
+
+.bug-leg-pair polyline {
+  fill: none;
+  stroke: #e9d5ff;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bug-leg-pair {
+  animation: bugSnapIn 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.bug-antennae path {
+  fill: none;
+  stroke: #f9a8d4;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.bug-antennae circle {
+  fill: #fde68a;
+  filter: drop-shadow(0 0 6px rgba(253, 230, 138, 0.9));
+}
+
+.bug-antennae {
+  animation: bugSnapIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  transform-box: fill-box;
+  transform-origin: center bottom;
+}
+
+.overlay-backdrop.is-focus .bug-lab-card .insect-checklist {
+  justify-content: center;
+  gap: 8px;
+}
+
+.bug-lab-card .insect-checklist span {
+  padding: 3px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.bug-lab-card .insect-checklist span.is-done {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #d1fae5;
+}
+
+.bug-question-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.bug-steps {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.bug-step {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.bug-step.is-current {
+  background: rgba(168, 85, 247, 0.24);
+  border-color: rgba(216, 180, 254, 0.6);
+  color: var(--text-primary);
+}
+
+.bug-step.is-done {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.bug-question {
+  padding: 14px 16px;
+  border-radius: var(--radius-lg);
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.bug-question.is-pip-target {
+  outline: 2.5px dashed rgba(253, 230, 138, 0.95);
+  outline-offset: 3px;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.35);
+}
+
+.bug-question .card-tag {
+  margin-bottom: 4px;
+}
+
+.bug-question-text {
+  margin: 0 0 12px;
+  font-size: 1.16rem;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--ink-primary);
+}
+
+.bug-choice-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* One uniform neutral style for every anatomy choice: no colour ever hints at the answer */
+.bug-choice-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 72px;
+  padding: 10px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  cursor: pointer;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: transform 0.16s var(--spring), background 0.16s ease, border-color 0.16s ease;
+}
+
+.bug-choice-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.bug-choice-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.bug-choice-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.5);
+}
+
+.bug-choice-btn.is-pip-closed {
+  opacity: 0.3;
+  filter: grayscale(0.7);
+  cursor: default;
+}
+
+/* ---- Phase B: Insect vs. Impostor Snow-Dome bouncer ---- */
+.bouncer-grid {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.42fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+
+.bouncer-dome-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.snow-dome-svg {
+  width: min(100%, 170px);
+  height: auto;
+}
+
+.dome-glass {
+  fill: rgba(56, 189, 248, 0.1);
+  stroke: rgba(186, 230, 253, 0.55);
+  stroke-width: 2.5;
+}
+
+.dome-base {
+  fill: rgba(126, 34, 206, 0.6);
+  stroke: rgba(216, 180, 254, 0.5);
+  stroke-width: 1.5;
+}
+
+.dome-firefly {
+  fill: #d9f99d;
+  filter: drop-shadow(0 0 7px rgba(217, 249, 157, 0.95));
+  animation: bugLanternGlow 2.2s ease-in-out infinite;
+}
+
+.bouncer-tally {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.bouncer-tally span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bouncer-pips {
+  width: 100%;
+  max-width: 160px;
+}
+
+.bouncer-main-col {
+  min-width: 0;
+}
+
+.overlay-backdrop.is-focus .bouncer-creature {
+  position: relative;
+  padding: 8px 10px;
+  border-radius: var(--radius-lg);
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.creature-portrait {
+  display: flex;
+  justify-content: center;
+}
+
+.creature-sketch {
+  width: min(100%, 220px);
+  height: auto;
+  max-height: 112px;
+}
+
+.creature-sketch .glow-core {
+  filter: drop-shadow(0 0 6px rgba(236, 252, 203, 0.8));
+}
+
+.overlay-backdrop.is-focus .bouncer-creature h4 {
+  margin: 2px 0 0;
+  font-size: 1.2rem;
+}
+
+.creature-habitat {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.overlay-backdrop.is-focus .bouncer-creature .creature-stats {
+  margin: 8px 0 2px;
+}
+
+.overlay-backdrop.is-focus .bouncer-row {
+  margin: 8px 0 0;
+}
+
+/* Both verdicts share one neutral look (the creature data is the only evidence) */
+.overlay-backdrop.is-focus .bouncer-btn {
+  min-height: 70px;
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.bouncer-btn strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.creature-stats.is-pip-lit .stat-pill:nth-child(3) {
+  box-shadow: 0 0 0 2px rgba(253, 230, 138, 0.85), 0 0 16px rgba(251, 191, 36, 0.4);
+}
+
+.overlay-panel[data-beat='busy'] .bug-choice-btn {
+  pointer-events: none;
+  cursor: default;
+}
+
+@media (max-width: 760px) {
+  .bug-lab-grid,
+  .bouncer-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .is-solved > .solve-burst i,
+  .bug-slot.is-next-slot rect,
+  .bug-part.is-snapped,
+  .bug-leg-pair,
+  .bug-antennae,
+  .bug-lantern,
+  .dome-firefly {
+    animation: none;
+  }
+
+  .is-solved > .solve-burst i {
+    opacity: 0;
+  }
+}
+
+/* =========================================================================
+   v2.5 WAVE B — ARENA 3 QUARRY WORKSTATION: 2-column (equation | keypad),
+   big equation card that grows to fill (no hollow void), Crystal Progress
+   track under the equation, crystal-shatter on solve.
+   Budget @1280x720 (left col, worst case = Make-10 bridge + Ask Pip open):
+   head 52 + card 118 + track 78 + bridge 124 + pip 96 + gaps 32 = ~500 <= 547.
+   ========================================================================= */
+.overlay-backdrop.is-focus .quarry-workstation {
+  display: flex;
+  flex-direction: column;
+}
+
+.workstation-grid {
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 16px;
+}
+
+.fact-main-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .fact-card-box {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 118px;
+  margin-bottom: 0;
+  padding: 12px 18px;
+  overflow: hidden;
+}
+
+.fact-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.fact-card-top .fact-tier-badge {
+  margin-bottom: 0;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .fact-equation {
+  font-size: clamp(2.8rem, 7.2vh, 4rem);
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  text-shadow: 0 4px 18px rgba(88, 28, 135, 0.55);
+}
+
+.eq-q {
+  display: inline-block;
+}
+
+.eq-q.is-cracked {
+  color: #fde68a;
+  text-shadow: 0 0 18px rgba(251, 191, 36, 0.75);
+  animation: crystalCrack 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes crystalCrack {
+  0% { transform: scale(0.6) rotate(-6deg); opacity: 0.3; }
+  60% { transform: scale(1.18) rotate(2deg); opacity: 1; }
+  100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+/* Crystal shards: diamond chips instead of round sparkles */
+.crystal-shards i {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: linear-gradient(135deg, #f5f3ff, #c084fc 55%, #fbbf24);
+  box-shadow: 0 0 10px rgba(216, 180, 254, 0.8);
+  top: 52%;
+}
+
+.is-solved > .crystal-shards i {
+  animation-name: crystalShard;
+}
+
+@keyframes crystalShard {
+  0% { opacity: 0; transform: translate(-50%, -50%) rotate(45deg) scale(0.3); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) rotate(225deg) scale(1.1); }
+}
+
+.crystal-track {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 12px 11px;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(216, 180, 254, 0.3);
+  background: rgba(20, 10, 44, 0.5);
+}
+
+.crystal-track-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.crystal-track-head .card-tag {
+  margin: 0;
+}
+
+.crystal-track-count {
+  font-size: 0.86rem;
+  color: #ede9fe;
+}
+
+.crystal-track-count strong {
+  color: #fde68a;
+}
+
+.streak-flame {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #fde68a;
+  border: 1px solid rgba(253, 230, 138, 0.28);
+  background: rgba(251, 191, 36, 0.08);
+  transition: box-shadow 0.3s ease, background 0.3s ease;
+}
+
+.streak-flame.heat-0 {
+  color: rgba(237, 233, 254, 0.7);
+  border-color: rgba(216, 180, 254, 0.22);
+  background: transparent;
+}
+
+.streak-flame.heat-2 {
+  background: rgba(251, 146, 60, 0.18);
+  box-shadow: 0 0 10px rgba(251, 146, 60, 0.35);
+}
+
+.streak-flame.heat-3 {
+  background: linear-gradient(135deg, rgba(251, 146, 60, 0.32), rgba(244, 114, 182, 0.26));
+  border-color: rgba(253, 186, 116, 0.75);
+  box-shadow: 0 0 16px rgba(251, 146, 60, 0.55);
+}
+
+.crystal-tool-btn {
+  margin-left: auto;
+  min-height: 40px;
+}
+
+.crystal-pips {
+  display: flex;
+  gap: 6px;
+}
+
+.crystal-pip {
+  flex: 1 1 0;
+  height: 14px;
+  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  background: rgba(216, 180, 254, 0.2);
+  transition: background 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.crystal-pip.is-current {
+  background: rgba(192, 132, 252, 0.75);
+  transform: scale(1.25);
+  animation: crystalPulse 1.6s ease-in-out infinite;
+}
+
+.crystal-pip.is-retry {
+  background: linear-gradient(135deg, rgba(244, 114, 182, 0.85), rgba(190, 24, 93, 0.6));
+}
+
+.crystal-pip.is-mastered {
+  background: linear-gradient(135deg, #fef3c7, #fbbf24 45%, #c084fc);
+  transform: scale(1.12);
+}
+
+@keyframes crystalPulse {
+  0%, 100% { opacity: 0.7; }
+  50% { opacity: 1; }
+}
+
+.fact-keypad-col {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .make-ten-box {
+  margin-bottom: 0;
+}
+
+@media (max-width: 760px) {
+  .workstation-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .eq-q.is-cracked,
+  .crystal-pip.is-current,
+  .is-solved > .crystal-shards i {
+    animation: none;
+  }
+}
+
+/* =========================================================================
+   v2.5 WAVE B — ARENAS 0/1/2 TIGHTEN: deck tracks replace the bulky
+   progress strips (-22px per stage), burst hosts become positioned,
+   and the Arena 0 beacon preview (mini Plaza + Aurora Beam + Station 1).
+   ========================================================================= */
+.deck-track-sub {
+  margin-left: 10px;
+  font-weight: 700;
+  color: rgba(237, 233, 254, 0.72);
+}
+
+.blind-audio-box,
+.overlay-backdrop.is-focus .clock-split,
+.overlay-backdrop.is-focus .ampm-card,
+.overlay-backdrop.is-focus .coin-layout {
+  position: relative;
+}
+
+.ore-crystal-block .hear-word-pill {
+  align-self: center;
+}
+
+.beacon-preview {
+  --hold: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 2px 0 8px;
+  padding: 6px 10px 6px 6px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(216, 180, 254, 0.24);
+  background: linear-gradient(135deg, rgba(76, 29, 149, 0.34), rgba(15, 23, 42, 0.3));
+}
+
+.beacon-preview-svg {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.beacon-preview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.beacon-preview-copy strong {
+  font-size: 0.9rem;
+  line-height: 1.2;
+  color: #fef3c7;
+}
+
+.beacon-preview-copy small {
+  font-size: 0.8rem;
+  line-height: 1.3;
+  color: rgba(237, 233, 254, 0.78);
+}
+
+.bp-aurora {
+  stroke: #86efac;
+  opacity: 0.18;
+  transition: opacity 0.4s ease;
+}
+
+.bp-beam {
+  transform-origin: 25px 45px;
+  transform: scaleY(calc(0.3 + var(--hold) * 0.7));
+  opacity: calc(0.2 + var(--hold) * 0.6);
+  transition: opacity 0.35s ease, transform 0.35s ease;
+}
+
+.bp-plaza {
+  fill: rgba(216, 180, 254, 0.45);
+}
+
+.bp-core {
+  fill: #a855f7;
+  transition: fill 0.35s ease;
+}
+
+.bp-station rect,
+.bp-station path {
+  fill: rgba(148, 163, 184, 0.45);
+}
+
+.bp-station-light {
+  fill: rgba(30, 27, 75, 0.9);
+  transition: fill 0.4s ease;
+}
+
+.beacon-preview.charge-1 .bp-beam { opacity: calc(0.35 + var(--hold) * 0.5); }
+.beacon-preview.charge-2 .bp-beam { opacity: calc(0.5 + var(--hold) * 0.4); }
+.beacon-preview.charge-3 .bp-beam { opacity: calc(0.65 + var(--hold) * 0.35); }
+.beacon-preview.charge-2 .bp-aurora { opacity: 0.35; }
+.beacon-preview.charge-3 .bp-aurora { opacity: 0.55; }
+.beacon-preview.charge-3 .bp-core { fill: #f472b6; }
+
+.beacon-preview.is-lit {
+  border-color: rgba(253, 230, 138, 0.6);
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.22);
+}
+
+.beacon-preview.is-lit .bp-beam {
+  opacity: 1;
+  transform: scaleY(1);
+  animation: bpBeamGlow 2.4s ease-in-out infinite;
+}
+
+.beacon-preview.is-lit .bp-aurora {
+  opacity: 0.9;
+}
+
+.beacon-preview.is-lit .bp-core {
+  fill: #fde68a;
+}
+
+.beacon-preview.is-lit .bp-station-light {
+  fill: #fde68a;
+}
+
+@keyframes bpBeamGlow {
+  0%, 100% { filter: drop-shadow(0 0 2px rgba(244, 114, 182, 0.6)); }
+  50% { filter: drop-shadow(0 0 7px rgba(253, 230, 138, 0.9)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .beacon-preview.is-lit .bp-beam {
+    animation: none;
+  }
+}
+
+/* =========================================================================
+   v2.5 WAVE B — ARENA 5 STAGE 2 OVERLAP FIX (Opinion & Narrative Studio)
+   Root cause: .opinion-builder is a 1-column grid with an implicit AUTO track,
+   and a <select>'s min-content width is its LONGEST option (a whole topic
+   sentence). That auto track grew past its minmax(0,1.12fr) column, so the
+   selects slid under the narrative card. Fix: both columns are min-width:0
+   flex/grid items, the inner track is minmax(0,1fr) and the selects are
+   width:100% — guaranteeing leftCol.right <= rightCol.left at any width.
+   (The outer tracks were already minmax(0,…); the <=900px 1-column query stays in charge.)
+   ========================================================================= */
+.writing-split > .writing-col {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.writing-split .opinion-builder {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.writing-split .opinion-row {
+  min-width: 0;
+}
+
+.writing-split .opinion-row select {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.writing-split .assembled-paragraph,
+.writing-split .narrative-input {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.writing-split .narrative-input {
+  display: block;
+  box-sizing: border-box;
+  resize: vertical;
+  max-height: 140px;
+}
+
+.writing-split .narrative-card .stage-footer {
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.writing-split .narrative-card .stage-footer > span {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+/* =========================================================================
+   v2.5 WAVE B — MENU FLATTEN
+   Sanctuary: horizontal-tab glass shelf (Pets | Blocks | Crown & Decor) of
+   compact icon tiles. Settings & Coach: a CENTERED tab sheet (Coach Radar |
+   Print & Timer | System) with 2-column grids.
+   Budget @1280x720 — Shelf: backdrop 14+16, modal 22+22 + header 68 + tabs 66
+   + tallest panel (Crown & Decor) ~300 = ~508 <= 690. Sheet: backdrop 14+14,
+   sheet 16+18 + header 68 + tabs 66 + tallest tab (System, left column)
+   ~500 = ~698 <= 720 (body keeps overflow:auto only as a last-resort guard).
+   ========================================================================= */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- Sanctuary Shelf ---- */
+.sanctuary-shelf {
+  padding: 18px 22px 22px;
+}
+
+.sanctuary-shelf .modal-header {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.shelf-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.shelf-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 12px;
+  font-size: 0.9rem;
+}
+
+.shelf-tab-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.shelf-tab.active .shelf-tab-count {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.shelf-tab:focus-visible {
+  outline: 2px solid #fde68a;
+  outline-offset: 2px;
+}
+
+.shelf-panel {
+  min-height: 272px;
+}
+
+.shelf-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.decor-shelf {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.shelf-tile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px 10px;
+  padding: 12px;
+  border-radius: var(--radius-lg);
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(6, 4, 20, 0.14);
+  min-width: 0;
+}
+
+.shelf-tile .shop-emblem {
+  margin: 0;
+}
+
+.shelf-tile-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shelf-tile-text strong {
+  font-size: 0.95rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.shelf-tile-text .shop-sub {
+  font-size: 0.78rem;
+}
+
+.shelf-tile-btn,
+.shelf-tile > .owned-badge {
+  grid-column: 1 / -1;
+  justify-content: center;
+  width: 100%;
+}
+
+.shelf-tile.is-buddy {
+  border-color: rgba(253, 230, 138, 0.7);
+  box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.35), 0 0 18px rgba(251, 191, 36, 0.18);
+}
+
+.shelf-stat-tile strong {
+  font-size: 1.4rem;
+}
+
+.block-pack-tile.is-locked .shop-emblem {
+  opacity: 0.6;
+}
+
+.crown-badge-tile {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  margin-bottom: 4px;
+}
+
+.crown-badge-tile.is-worn {
+  border-color: rgba(253, 230, 138, 0.75);
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.16), rgba(192, 132, 252, 0.14));
+}
+
+.crown-badge-tile.is-locked {
+  grid-template-columns: auto minmax(0, 1fr);
+  opacity: 0.82;
+}
+
+.crown-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--hit);
+  padding: 0 16px 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(253, 230, 138, 0.45);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.crown-toggle[aria-checked='true'] {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fef3c7;
+}
+
+.shelf-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 12px 0 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--amethyst-bright);
+}
+
+.shelf-subhead > span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trophy-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.trophy-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.trophy-chip small {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.trophy-chip.earned {
+  border-color: rgba(253, 230, 138, 0.6);
+  background: rgba(251, 191, 36, 0.14);
+}
+
+/* ---- Settings & Coach: centered tab sheet ---- */
+.overlay-backdrop.is-sheet {
+  justify-content: center;
+  align-items: center;
+  padding: 14px;
+}
+
+.overlay-backdrop.is-sheet .overlay-panel {
+  max-width: 960px;
+  height: auto;
+  margin: auto 0;
+}
+
+.settings-sheet.hub-tab-sheet {
+  height: auto;
+  max-height: calc(100dvh - 28px);
+  padding: 16px 20px 18px;
+  animation: scaleInGlass 0.24s var(--spring);
+}
+
+.hub-tab-sheet .modal-header {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.hub-tab-sheet .segmented-tabs {
+  margin-bottom: 10px;
+}
+
+.hub-tab-sheet .seg-tab:focus-visible {
+  outline: 2px solid #fde68a;
+  outline-offset: 2px;
+}
+
+.settings-body.hub-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 10px;
+  padding: 0 2px 2px 0;
+}
+
+.hub-grid > .glass-subcard {
+  margin: 0;
+  min-width: 0;
+}
+
+.hub-grid .muted-note {
+  margin: 4px 0 8px;
+}
+
+.hub-span-2 {
+  grid-column: 1 / -1;
+}
+
+.hub-grid-coach .radar-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.hub-grid-coach .radar-card-header {
+  margin-bottom: 6px;
+}
+
+.hub-grid-coach .spirit-clean-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 14px;
+}
+
+.hub-grid-system {
+  grid-template-areas:
+    'gfx audio'
+    'reset audio';
+}
+
+.hub-gfx-card {
+  grid-area: gfx;
+}
+
+.hub-audio-card {
+  grid-area: audio;
+}
+
+.hub-reset-card {
+  grid-area: reset;
+}
+
+.hub-reset-card .row-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.hub-reset-card .row-actions > .pill-btn {
+  justify-content: center;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  white-space: normal;
+  text-align: center;
+  min-width: 0;
+}
+
+.hub-reset-card .reset-divider {
+  margin: 10px 0 4px;
+}
+
+.hub-grid-system .tier-btn-row {
+  gap: 6px;
+}
+
+.hub-timer-card .sheet-timer-readout {
+  font-size: 2.2rem;
+  padding: 8px;
+}
+
+/* v2.5 Wave B: Station Pins step aside while the "Mystery Vault unlocked!" card is on screen
+   (the engine hides the layer too — this is the belt-and-braces twin, applied the same frame) */
+.universe-stage.vault-reveal-open .station-pin-layer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+@media (max-width: 760px) {
+  .shelf-grid,
+  .decor-shelf {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .settings-body.hub-grid,
+  .hub-grid-coach .radar-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hub-grid-system {
+    grid-template-areas:
+      'gfx'
+      'audio'
+      'reset';
+  }
+}

@@ -12,6 +12,8 @@
  *    `data-action="close"` CTA — is live), tracked timers, and a transition-beat input lock.
  */
 
+import { icon } from '../ui/icons';
+
 const PATCH_KEY_ATTR = 'data-pk';
 const MOUNT_ATTR = 'data-mount';
 
@@ -307,6 +309,85 @@ export function createKeypadSlot<T extends { element: HTMLElement; destroy: () =
     current: () => ctrl,
     destroy,
   };
+}
+
+/** FNV-1a 32-bit hash: turns a stable text seed (e.g. `weekId:lastActiveDate`) into a shuffle seed. */
+export function hashSeed(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * v2.5 Wave B: a deterministic practice deck that never runs "straight down the source list".
+ * Seeded Fisher–Yates with the no-3-in-a-row guard (`shuffleNoTriples`), re-rolled with a salted
+ * seed until neither the item order nor the category/label sequence matches the source order.
+ * (When every item shares one group, only the item order has to differ.)
+ */
+export function shuffleDeck<T>(items: readonly T[], groupOf: (item: T) => string, seedText: string): T[] {
+  if (items.length < 2) return [...items];
+  const sourceGroups = items.map(groupOf).join('\u0001');
+  const singleGroup = new Set(items.map(groupOf)).size === 1;
+  const base = hashSeed(seedText);
+  let fallback: T[] | null = null;
+  for (let salt = 0; salt < 32; salt++) {
+    const out = shuffleNoTriples(items, groupOf, (base + Math.imul(salt, 0x9e3779b1)) >>> 0);
+    const sameItems = out.every((item, i) => item === items[i]);
+    const sameGroups = out.map(groupOf).join('\u0001') === sourceGroups;
+    if (!sameItems && (singleGroup || !sameGroups)) return out;
+    fallback ??= out;
+  }
+  // Practically unreachable: rotate by one so the deck still never matches the source order
+  const out = fallback ?? [...items];
+  return out.every((item, i) => item === items[i]) ? [...out.slice(1), out[0]] : out;
+}
+
+/** Delegated-click selector for every "Hear <word>" speaker pill. */
+export const HEAR_WORD_SELECTOR = '[data-hear-word]';
+
+/**
+ * v2.5 Wave B "Tap to Hear" speaker pill. Pair with `kit.on('click', HEAR_WORD_SELECTOR, ...)`
+ * and `voiceEngine.speak(word, { wordHint: word })` (baked manifest MP3 first, clean TTS fallback).
+ * `word` must be plain cartridge text (letters / spaces / hyphens / apostrophes only).
+ */
+export function hearWordPill(word: string, extraClass = ''): string {
+  const safe = word.replace(/[^A-Za-z' -]/g, '');
+  const cls = extraClass ? `hear-word-pill ${extraClass}` : 'hear-word-pill';
+  return `<button type="button" class="${cls}" data-hear-word="${safe}" aria-label="Hear the word ${safe}">${icon('volume', 15)}<span>Hear &ldquo;${safe}&rdquo;</span></button>`;
+}
+
+/**
+ * v2.5 Wave B: segmented deck progress bar shared by the word / clock / creature decks.
+ * The first `done` pips glow gold; the next one softly pulses while it is the live card.
+ * `countHtml` overrides the right-hand count (e.g. to keep "Mastered: n / 10" copy).
+ */
+export function deckTrack(
+  label: string,
+  done: number,
+  total: number,
+  opts: { current?: boolean; countHtml?: string } = {},
+): string {
+  const filled = Math.max(0, Math.min(total, done));
+  const pips = Array.from({ length: total }, (_, i) => {
+    const cls = i < filled ? 'is-done' : i === filled && opts.current !== false ? 'is-current' : '';
+    return `<span class="deck-pip ${cls}"></span>`;
+  }).join('');
+  return `
+    <div class="deck-track" role="progressbar" aria-label="${label} progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${filled}">
+      <span class="deck-track-label">${label}</span>
+      <span class="deck-track-pips">${pips}</span>
+      <span class="deck-track-count tabular-num">${opts.countHtml ?? `${filled}/${total}`}</span>
+    </div>
+  `;
+}
+
+/** v2.5 Wave B: CSS-only celebration particles — they burst while the parent carries `.is-solved`. */
+export function solveBurst(extraClass = ''): string {
+  const cls = extraClass ? `solve-burst ${extraClass}` : 'solve-burst';
+  return `<span class="${cls}" aria-hidden="true">${'<i></i>'.repeat(8)}</span>`;
 }
 
 /**

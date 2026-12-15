@@ -6,10 +6,29 @@ import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { MathFactCard } from '../weeks/types';
 import { expandedHints, factHints, numberLineHints, ppwHints } from './pipHints';
-import { BEAT_MS, createKeypadSlot, createStudio, replayClass } from './studioKit';
+import { BEAT_MS, createKeypadSlot, createStudio, replayClass, shuffleDeck } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
+
+/** True when no two neighbouring cards share the same sum (so the answer pattern never repeats back-to-back). */
+function hasNoTwinAnswers(deck: readonly MathFactCard[]): boolean {
+  return deck.every((c, i) => i === 0 || c.answer !== deck[i - 1].answer);
+}
+
+/**
+ * The +6 Challenger deck: a deterministic shuffle that never runs straight down the source list,
+ * never stacks 3 cards of one tier (+6 / base) in a row, and avoids back-to-back equal answers.
+ */
+export function buildFactDeck(cards: readonly MathFactCard[], seedText: string): MathFactCard[] {
+  let first: MathFactCard[] | null = null;
+  for (let salt = 0; salt < 64; salt++) {
+    const deck = shuffleDeck(cards, (c) => c.tier, salt === 0 ? seedText : `${seedText}#${salt}`);
+    if (hasNoTwinAnswers(deck)) return deck;
+    first ??= deck;
+  }
+  return first ?? [...cards];
+}
 
 interface FactQueueItem {
   card: MathFactCard;
@@ -147,12 +166,18 @@ export function mountArena3NumberQuarry(
   /** True while a solved prompt holds its calm guided beat. */
   let solved = false;
 
-  // Step 1 state
-  let factQueue: FactQueueItem[] = data.flashcards.map((c) => ({
+  // Step 1 state (shuffled deck + 2-turn Second-Chance re-queue)
+  const factDeck = buildFactDeck(
+    data.flashcards,
+    `${ctx.cartridge.weekId}:${ctx.getState().lastActiveDate}:facts`,
+  );
+  let factQueue: FactQueueItem[] = factDeck.map((c) => ({
     card: c,
     secondChance: false,
     missedThisCard: false,
   }));
+  /** Crystal Progress track: one pip per card, in deck order (never shows a sum). */
+  const factStatus = new Map<string, 'mastered' | 'retry'>();
   let factMastered = 0;
   let factStreak = 0;
   let showTenFrame = false;
@@ -286,29 +311,54 @@ export function mountArena3NumberQuarry(
       `;
     }
     const { card } = item;
+    const total = factDeck.length;
+    const heat = Math.min(3, factStreak);
     return `
-      <div class="studio-card">
+      <div class="studio-card quarry-workstation" data-pk="s1-deck">
         <div class="studio-head">
           <h2>+6 Challenger Deck</h2>
           <p>Take your time — type the sum on your keyboard or tap the keypad.</p>
         </div>
 
-        <div class="progress-strip">
-          <span class="tabular-num">Mastered: <strong>${factMastered} / ${data.flashcards.length}</strong></span>
-          <span class="tabular-num streak-pill">${icon('flame', 14, 'icon-gold')} Streak <strong>${factStreak}</strong></span>
-          <button type="button" class="pill-btn secondary" data-action="toggle-ten-frame">
-            ${icon('gem', 14)}
-            <span>${showTenFrame ? 'Hide Ten-Frame' : 'Ten-Frame Helper'}</span>
-          </button>
-        </div>
-
-        <div class="fact-layout">
+        <div class="fact-layout workstation-grid">
           <div class="fact-main-col">
-            ${item.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
             <div class="fact-card-box glide-in ${card.tier === 'plus6' ? 'tier-plus6' : ''} ${solved ? 'is-solved' : ''}" data-pk="fact-${factTurn}">
-              <span class="fact-tier-badge">${card.tag}</span>
-              <div class="fact-equation tabular-num">${card.a} + ${card.b} = <span class="eq-q">?</span></div>
+              <span class="solve-burst crystal-shards" aria-hidden="true">${'<i></i>'.repeat(8)}</span>
+              <div class="fact-card-top">
+                <span class="fact-tier-badge">${card.tag}</span>
+                ${item.secondChance ? `<span class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</span>` : ''}
+              </div>
+              <div class="fact-equation tabular-num">${card.a} + ${card.b} = <span class="eq-q ${solved ? 'is-cracked' : ''}">${solved ? card.answer : '?'}</span></div>
             </div>
+
+            <div class="crystal-track" role="progressbar" aria-label="Crystal Progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${factMastered}">
+              <div class="crystal-track-head">
+                <span class="card-tag">${icon('gem', 13)} CRYSTAL PROGRESS</span>
+                <span class="crystal-track-count tabular-num">Mastered <strong>${factMastered}/${total}</strong></span>
+                <span class="streak-flame heat-${heat} tabular-num">${icon('flame', 15)} Streak <strong>${factStreak}</strong></span>
+                <button type="button" class="pill-btn secondary crystal-tool-btn" data-action="toggle-ten-frame">
+                  ${icon('gem', 13)}
+                  <span>${showTenFrame ? 'Hide Ten-Frame' : 'Ten-Frame Helper'}</span>
+                </button>
+              </div>
+              <div class="crystal-pips">
+                ${factDeck
+                  .map((c) => {
+                    const status = factStatus.get(c.id);
+                    const cls =
+                      status === 'mastered'
+                        ? 'is-mastered'
+                        : c.id === card.id
+                          ? 'is-current'
+                          : status === 'retry'
+                            ? 'is-retry'
+                            : '';
+                    return `<span class="crystal-pip ${cls}" data-card="${c.id}"></span>`;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
             ${showTenFrame || showMakeTenBridge || pip.ladder.level >= 2 ? renderMakeTenBridge(card.a, card.b, showMakeTenBridge || pip.ladder.level >= 2) : ''}
             ${renderPipStrip({
               message: factFeedback || 'Enter the sum using 0-9 keys or the touch keypad.',
@@ -622,9 +672,11 @@ export function mountArena3NumberQuarry(
       pip.ladder.hideBubble();
       if (item.missedThisCard) {
         sfx.playSparkle();
+        factStatus.set(item.card.id, 'retry');
         factTone = 'good';
         factFeedback = `Nice fix! ${item.card.a} + ${item.card.b} = ${item.card.answer}. Returns 2 cards later.`;
       } else {
+        factStatus.set(item.card.id, 'mastered');
         factMastered++;
         factStreak++;
         sfx.playGoldenCrit();

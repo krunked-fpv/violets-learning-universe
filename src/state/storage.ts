@@ -677,7 +677,7 @@ export function getArenaStageStatus(
     case 4: {
       const missing: string[] = [];
       if (!db.arena4.grammarDone) missing.push('Grammar Block-Bridge');
-      if (!db.arena4.insectDone) missing.push('Insect Builder & Scanner');
+      if (!db.arena4.insectDone) missing.push('Insect Builder & Bouncer');
       if (!db.arena4.movementDone) missing.push('Movement Break');
       return { complete: missing.length === 0, missingStages: missing };
     }

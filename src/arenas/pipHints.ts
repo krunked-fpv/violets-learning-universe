@@ -282,9 +282,20 @@ export function pairHints(pair: WordPair): PipHints {
   };
 }
 
+/** The three insect body segments, front -> middle -> back. */
+export type InsectSegment = 'head' | 'thorax' | 'abdomen';
+export const INSECT_SEGMENTS: readonly InsectSegment[] = ['head', 'thorax', 'abdomen'];
+
+/**
+ * Entomologist Build-a-Bug (v2.5 Wave B): 5 neutral-choice decisions — the front, middle and back
+ * body slots, then where all 6 legs connect, then where both antennae go.
+ */
 export interface InsectBuildState {
+  /** Segments already snapped into the front / middle / back slots (always filled front-first). */
   parts: ReadonlySet<string>;
+  /** 0 until the legs question is solved, then 6. */
   legs: number;
+  /** 0 until the antennae question is solved, then 2. */
   antennae: number;
 }
 
@@ -296,47 +307,76 @@ export function insectNextStep(s: InsectBuildState): InsectNextStep {
   return 'antennae';
 }
 
-/** Snaps still needed (each leg pair counts as one snap). */
-export function insectStepsLeft(s: InsectBuildState): number {
-  return Math.max(0, 3 - s.parts.size) + Math.ceil(Math.max(0, 6 - s.legs) / 2) + Math.max(0, 2 - s.antennae);
+/** The segment that answers the current Build-a-Bug question (never shown to Violet). */
+export function insectExpectedSegment(s: InsectBuildState): InsectSegment {
+  const next = insectNextStep(s);
+  if (next === 'body') return INSECT_SEGMENTS[Math.min(s.parts.size, INSECT_SEGMENTS.length - 1)];
+  return next === 'legs' ? 'thorax' : 'head';
 }
 
-/** Pip never makes the winning snap: with one snap left, Violet finishes it herself. */
+/** Decisions still needed (each body slot, the legs question and the antennae question count once). */
+export function insectStepsLeft(s: InsectBuildState): number {
+  return Math.max(0, 3 - s.parts.size) + (s.legs < 6 ? 1 : 0) + (s.antennae < 2 ? 1 : 0);
+}
+
+/** Pip never makes the winning snap: with one decision left, Violet finishes it herself. */
 export function insectRescueAllowed(s: InsectBuildState): boolean {
   return insectStepsLeft(s) > 1;
 }
+
+/** Hint 1 names each part's JOB (eyes / walking / tummy), never which part answers the question. */
+const INSECT_STRATEGY =
+  'Picture a real ladybug: the front part has the eyes, the middle part is the walking motor, and the back part is the tummy. Match each job!';
 
 export function insectBuildHints(s: InsectBuildState): PipHints {
   const next = insectNextStep(s);
   if (!insectRescueAllowed(s)) {
     return {
-      strategy: 'Every true insect has 3 body parts, 6 legs on the middle part, and 2 antennae on the head.',
-      scaffold: 'Pip lit up the last group you still need. One more snap!',
+      strategy: INSECT_STRATEGY,
+      scaffold: 'Pip lit up your last question. Feelers smell and touch — which part has the eyes, too?',
       rescue: 'Just one snap left — you get to finish your insect!',
     };
   }
   return {
-    strategy: 'Every true insect has 3 body parts, 6 legs on the middle part, and 2 antennae on the head.',
+    strategy: INSECT_STRATEGY,
     scaffold:
       next === 'body'
-        ? 'Pip lit up the body-part buttons. Snap on all 3 parts first!'
+        ? 'Pip lit up the glowing slot on your bug. Think about its job: eyes, walking, or tummy?'
         : next === 'legs'
-          ? 'Pip lit up the leg buttons. Which body part holds all 6 legs?'
-          : 'Pip lit up the antenna button. Antennae go on the head!',
-    rescue:
-      next === 'body'
-        ? 'Pip snapped on the next body part for you. Keep building!'
-        : next === 'legs'
-          ? 'Pip attached the first pair of legs for you. You add the rest!'
-          : 'Pip added one antenna for you. You add the last one!',
+          ? 'Pip lit up the leg question. Which part works like the bug\'s walking motor?'
+          : 'Pip lit up the antenna question. Feelers smell and touch — which part has the eyes, too?',
+    rescue: 'Pip closed one choice that does not fit. Pick from the two left!',
   };
+}
+
+const SLOT_TIPS: Record<InsectSegment, string> = {
+  head: 'Not quite! The front slot holds the part with the eyes and the mouth.',
+  thorax: 'Not quite! The middle slot holds the strong walking motor.',
+  abdomen: 'Not quite! The back slot holds the big soft tummy.',
+};
+
+/** Gentle Pip micro-tip after a wrong Build-a-Bug pick: teaches the part's job, never names the answer. */
+export function insectMicroTip(s: InsectBuildState, picked: InsectSegment): string {
+  const next = insectNextStep(s);
+  if (next === 'body') {
+    if (s.parts.has(picked)) return 'Your bug already has that part — each part snaps on just once!';
+    return SLOT_TIPS[insectExpectedSegment(s)];
+  }
+  if (next === 'legs') {
+    return picked === 'head'
+      ? 'Legs on the front part would bump the eyes! Legs grow from the sturdy walking motor.'
+      : 'The tummy part is too soft for legs. Legs need the sturdy walking motor!';
+  }
+  return picked === 'thorax'
+    ? 'The walking motor is busy with legs! Feelers smell and touch, so they sit right by the eyes.'
+    : 'Feelers on the tummy could never smell flowers! They sit right by the eyes.';
 }
 
 export function creatureHints(cr: CreatureScan): PipHints {
   return {
-    strategy: 'Scientist rule: count the body parts, then count the legs. Insects have exactly 3 and 6.',
-    scaffold: 'Pip lit up Body Parts and Legs. Compare each number to 3 and 6.',
-    rescue: `Pip checked the first rule: ${cr.bodyParts} body part${cr.bodyParts === 1 ? '' : 's'} (insects need 3). Now you check the legs!`,
+    strategy: 'Scientist rule: count the body parts, the legs and the antennae. A true insect has exactly 3, 6 and 2.',
+    scaffold: 'Pip lit up all three stat pills. Compare each number to 3, 6 and 2.',
+    rescue: `Pip checked the first rule: ${cr.bodyParts} body part${cr.bodyParts === 1 ? '' : 's'} (insects need 3). Now you check the legs and antennae!`,
   };
 }
 

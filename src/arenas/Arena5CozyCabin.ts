@@ -388,7 +388,7 @@ export function mountArena5CozyCabin(
         </div>
 
         <div class="writing-split">
-        <div class="opinion-builder">
+        <div class="opinion-builder writing-col writing-col-opinion">
           <div class="opinion-row">
             <label>1. Topic Sentence</label>
             <select data-op="topic">
@@ -420,7 +420,7 @@ export function mountArena5CozyCabin(
           </div>
         </div>
 
-        <div class="narrative-card">
+        <div class="narrative-card writing-col writing-col-narrative">
           <div class="card-tag">MINI PERSONAL NARRATIVE</div>
           <div class="row-actions">
             ${data.narrativePrompts
