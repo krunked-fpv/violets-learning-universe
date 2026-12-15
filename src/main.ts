@@ -1,4 +1,9 @@
+// Self-hosted variable webfonts: Vite bundles the .woff2 files into dist/ (offline-safe, no CDN)
+import '@fontsource-variable/plus-jakarta-sans/wght.css';
+import '@fontsource-variable/jetbrains-mono/wght.css';
 import './styles/main.css';
+import { audioCore } from './audio/audioCore';
+import { cozyOst } from './audio/cozyOst';
 import { sfx } from './audio/sfx';
 import { voiceEngine } from './audio/voiceEngine';
 import {
@@ -79,6 +84,19 @@ function bootUniverse(): void {
   }
   voiceEngine.setCartridgeManifest(cartridge.weekId, cartridge.voiceManifest);
   sfx.setMuted(state.sfxMuted);
+  cozyOst.setMode(state.skyMode === 'aurora' ? 'aurora' : 'day');
+
+  // Web Audio may only start after a real gesture: unlock lazily on the very first tap / key press
+  const unlockAudio = () => {
+    window.removeEventListener('pointerdown', unlockAudio, true);
+    window.removeEventListener('keydown', unlockAudio, true);
+    audioCore.unlock();
+    cozyOst.start();
+  };
+  window.addEventListener('pointerdown', unlockAudio, true);
+  window.addEventListener('keydown', unlockAudio, true);
+  // Every spoken spelling word / sentence whispers the OST down, then lets it swell back
+  voiceEngine.onSpeakingChange((speaking) => cozyOst.setDuck('voice', speaking));
 
   appEl.innerHTML = `
     <main class="universe-stage">
@@ -150,6 +168,14 @@ function bootUniverse(): void {
   const setFocusUiMode = (inFocus: boolean, overlayOpen: boolean = inFocus) => {
     applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl], { focus: inFocus, overlayOpen });
     engine.setFocusMode(inFocus);
+    // 1-on-1 Focus Arenas: the OST cross-fades down to a whisper, then swells back on the Hub
+    cozyOst.setDuck('focus', inFocus);
+  };
+
+  const toggleMasterAudio = () => {
+    const nextMute = !state.sfxMuted;
+    commitState({ ...state, sfxMuted: nextMute });
+    if (!nextMute) sfx.playTap();
   };
 
   const commitState = (next: UniverseState) => {
@@ -237,11 +263,7 @@ function bootUniverse(): void {
         commitState({ ...state, blockInventory: state.blockInventory + amount });
         pendingIslandBlocksToast += amount;
       },
-      toggleSfx: () => {
-        const nextMute = !state.sfxMuted;
-        commitState({ ...state, sfxMuted: nextMute });
-        if (!nextMute) sfx.playTap();
-      },
+      toggleSfx: () => toggleMasterAudio(),
       completeReadyCheck: () => {
         const bonus = state.readyCheckDone ? 0 : 50;
         commitState({
@@ -264,10 +286,12 @@ function bootUniverse(): void {
         if (res.newlyAwarded) {
           commitState(res.state);
           pendingIslandBlocksToast += 25;
-          sfx.playStarFanfare();
           engine.triggerFireworks();
           if (res.state.completedArenas.length >= 5) {
+            sfx.playCrownFinale();
             toast('Frostcrystal Crown Ignited! Free Creative Time Unlocked!', 'gold');
+          } else {
+            sfx.playStarFanfare();
           }
         }
         return {
@@ -419,10 +443,15 @@ function bootUniverse(): void {
         engine.setQualityTier(tier);
         toast(`Graphics tier: ${engine.getTelemetry().tier}`, 'sparkle');
       },
-      onToggleSfx: () => {
-        const nextMute = !state.sfxMuted;
-        commitState({ ...state, sfxMuted: nextMute });
-        if (!nextMute) sfx.playTap();
+      onToggleSfx: () => toggleMasterAudio(),
+      getAudioPrefs: () => audioCore.getPrefs(),
+      onToggleMusic: () => {
+        const next = audioCore.setPrefs({ music: !audioCore.getPrefs().music });
+        toast(next.music ? 'Cozy music on.' : 'Music off — sound effects stay on.', 'sparkle');
+      },
+      onToggleSfxChannel: () => {
+        const next = audioCore.setPrefs({ sfx: !audioCore.getPrefs().sfx });
+        if (next.sfx) sfx.playTap();
       },
       onClearCoachRadar: () => {
         commitState({ ...state, coachRadar: createEmptyCoachRadar() });
@@ -443,6 +472,7 @@ function bootUniverse(): void {
             : migrateStateToActiveWeek(next, cartridge.weekId);
         commitState(aligned);
         engine.setSkyMode(aligned.skyMode);
+        cozyOst.setMode(aligned.skyMode === 'aurora' ? 'aurora' : 'day');
         engine.setQualityTier(aligned.qualityTier);
         toast('Sanctuary backup restored cleanly.', 'gold');
       },
@@ -474,9 +504,16 @@ function bootUniverse(): void {
     canvasHostEl,
     {
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
-      onTapPet: (_petId, petName) => {
-        sfx.playPetChirp();
+      onTapPet: (petId, petName) => {
+        sfx.playPetChirp(petId);
         toast(`${petName} chirped happily and did a snow-hop!`, 'sparkle');
+      },
+      onCabinCutaway: (open) => sfx.playCabinRoof(open),
+      onPlayToy: (kind) => {
+        if (kind === 'fountain') sfx.playFountainSplash();
+        else if (kind === 'snowmen') sfx.playSnowmanHatTip();
+        else if (kind === 'cocoa') sfx.playCocoaBubble();
+        else if (kind === 'mailbox') sfx.playMailboxDing();
       },
       onToggleBuildMode: () => toggleBuildMode(),
       onBuildSelectSlot: (slotIndex) => {
@@ -489,26 +526,26 @@ function bootUniverse(): void {
         const spec = BUILD_BLOCK_CATALOG[selectedBuildSlot] ?? BUILD_BLOCK_CATALOG[0];
         const res = placeBuildBlock(state, { ...pos, type: spec.id }, buildUndoStack);
         if (!res.ok) {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           if (res.reason) toast(res.reason, 'warn');
           return;
         }
         buildUndoStack = res.undoStack;
-        sfx.playTap();
+        sfx.playBlockPlace(spec.id);
         commitState(res.state);
       },
       onBuildMine: (pos) => {
         const res = mineBuildBlock(state, pos, buildUndoStack);
         if (!res.ok) return;
         buildUndoStack = res.undoStack;
-        sfx.playBlockShatter();
+        sfx.playBlockMine();
         commitState(res.state);
       },
       onBuildUndo: () => {
         const res = undoLastBuildAction(state, buildUndoStack);
         if (!res.ok) return;
         buildUndoStack = res.undoStack;
-        sfx.playTap();
+        sfx.playBlockUndo();
         commitState(res.state);
       },
     },
@@ -541,12 +578,9 @@ function bootUniverse(): void {
         const nextSky = state.skyMode === 'aurora' ? 'day' : 'aurora';
         commitState({ ...state, skyMode: nextSky });
         engine.setSkyMode(nextSky);
+        cozyOst.setMode(nextSky === 'aurora' ? 'aurora' : 'day');
       },
-      onToggleSfx: () => {
-        const nextMute = !state.sfxMuted;
-        commitState({ ...state, sfxMuted: nextMute });
-        if (!nextMute) sfx.playTap();
-      },
+      onToggleSfx: () => toggleMasterAudio(),
       onOpenQuests: () => openQuests(),
       onToggleBuild: () => toggleBuildMode(),
       onSelectBuildSlot: (slotIndex) => {
@@ -562,12 +596,14 @@ function bootUniverse(): void {
         const res = undoLastBuildAction(state, buildUndoStack);
         if (!res.ok) return;
         buildUndoStack = res.undoStack;
+        sfx.playBlockUndo();
         commitState(res.state);
       },
       onClearBuild: () => {
         const res = clearAllBuildBlocks(state, buildUndoStack);
         if (!res.ok) return;
         buildUndoStack = res.undoStack;
+        sfx.playBlockMine();
         commitState(res.state);
         toast('Build terrace cleared — all blocks refunded!', 'gold');
       },

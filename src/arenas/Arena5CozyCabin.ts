@@ -1,7 +1,7 @@
 import { sfx } from '../audio/sfx';
 import { MOSAIC_PALETTE } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
-import { icon, type IconName } from '../ui/icons';
+import { icon, petPortrait, type IconName } from '../ui/icons';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -257,7 +257,7 @@ export function mountArena5CozyCabin(
 
         <div class="reading-pet-bar">
           <div class="reading-pet-avatar" data-role="reading-pet" style="--pet-accent:${petSpec.accentColor};">
-            ${icon('paw', 24)}
+            ${petPortrait(petSpec.id, 36)}
           </div>
           <div class="mic-bar-info">
             <div class="mic-status-row">
@@ -317,7 +317,7 @@ export function mountArena5CozyCabin(
         <div class="feedback-banner tone-${readingTone}">${readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.'}</div>
 
         <div class="stage-footer">
-          <span class="tabular-num">Questions mastered: ${answeredQuestions.size} / 4</span>
+          <span class="tabular-num">Questions mastered: <strong>${answeredQuestions.size} / 4</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
             <span>${canAdvance ? 'Continue to Writing Studio' : 'Answer all 4 questions to unlock'}</span>
@@ -567,7 +567,7 @@ export function mountArena5CozyCabin(
             if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
           }
         } else {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           readingTone = 'warn';
           readingFeedback = `Rewind Shield: ${q.hint}`;
         }
@@ -613,7 +613,7 @@ export function mountArena5CozyCabin(
 
     container.querySelector('[data-action="save-writing"]')?.addEventListener('click', () => {
       if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         ctx.toast('Check all 3 Self-Editor boxes and write a sentence first.', 'warn');
         return;
       }

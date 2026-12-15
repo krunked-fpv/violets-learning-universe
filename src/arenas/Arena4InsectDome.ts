@@ -428,7 +428,7 @@ export function mountArena4InsectDome(
           grammarTone = 'good';
           grammarFeedback = `"${w.word}" is a ${w.category}.`;
         } else {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           grammarTone = 'warn';
           grammarFeedback = `Rewind Shield: ${w.hint}`;
         }
@@ -460,7 +460,7 @@ export function mountArena4InsectDome(
             if (starRes.newlyAwarded) ctx.toast('Arena 4 Star & +25 Bonus Blocks earned!', 'gold');
           }
         } else {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           grammarTone = 'warn';
           grammarFeedback = `Compare "${pair.left}" and "${pair.right}" — same or opposite?`;
         }
@@ -484,14 +484,14 @@ export function mountArena4InsectDome(
       btn.addEventListener('click', () => {
         const target = btn.dataset.legTarget!;
         if (!placedParts.has('thorax')) {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           insectTone = 'warn';
           insectFeedback = 'Snap on the middle Thorax first.';
           render();
           return;
         }
         if (target !== 'thorax') {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           insectTone = 'warn';
           insectFeedback = `Insect legs never attach to the ${target} — all 6 legs connect to the Thorax!`;
           render();
@@ -510,7 +510,7 @@ export function mountArena4InsectDome(
 
     container.querySelector('[data-action="add-antennae"]')?.addEventListener('click', () => {
       if (!placedParts.has('head')) {
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         insectTone = 'warn';
         insectFeedback = 'Snap on the Head first for the antennae.';
         render();
@@ -551,7 +551,7 @@ export function mountArena4InsectDome(
             if (starRes.newlyAwarded) ctx.toast('Arena 4 Star & +25 Bonus Blocks earned!', 'gold');
           }
         } else {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           insectTone = 'warn';
           insectFeedback = `${cr.name} has ${cr.bodyParts} body parts and ${cr.legs} legs. True insects have 3 parts and 6 legs.`;
         }
@@ -599,7 +599,7 @@ export function mountArena4InsectDome(
 
     container.querySelector('[data-action="claim-movement"]')?.addEventListener('click', () => {
       if (selectedBreakIdx < 0) {
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         ctx.toast('Spin the wheel first to pick your break!', 'warn');
         return;
       }

@@ -89,11 +89,11 @@ export class TopHudController {
       <div class="glass-capsule hud-utility-capsule" role="toolbar" aria-label="Sanctuary Status and Controls">
         <div class="hud-metric metric-gems" role="img" title="Permanent Voxel Gems" aria-label="${state.gems} Gems">
           ${icon('gem', 16, 'icon-amethyst')}
-          <span class="tabular-num">${state.gems}</span>
+          <span class="tabular-num num-mono">${state.gems}</span>
         </div>
         <div class="hud-metric metric-stars" role="img" title="Chapter Stars" aria-label="${stars} of 5 Chapter Stars">
           ${icon('starFilled', 16, 'icon-gold')}
-          <span class="tabular-num">${stars}/5</span>
+          <span class="tabular-num num-mono">${stars}/5</span>
         </div>
         <span class="capsule-divider" aria-hidden="true"></span>
         <button
@@ -293,7 +293,7 @@ export class TopHudController {
     this.dockEl.querySelector('[data-build-action="clear"]')?.addEventListener('click', () => {
       if (!this.clearArmed) {
         this.clearArmed = true;
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         if (this.clearArmTimer !== null) window.clearTimeout(this.clearArmTimer);
         this.clearArmTimer = window.setTimeout(() => {
           this.clearArmed = false;

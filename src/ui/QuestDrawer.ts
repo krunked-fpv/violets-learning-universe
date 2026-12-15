@@ -112,7 +112,7 @@ export function mountQuestDrawer(
           <div class="modal-header-right">
             <span class="glass-stat-pill">
               ${icon('starFilled', 14, 'icon-gold')}
-              <span class="tabular-num">${stars} / 5 Stars</span>
+              <span class="tabular-num"><strong>${stars} / 5</strong> Stars</span>
             </span>
             <button type="button" class="glass-icon-close" data-action="close" aria-label="Close">
               ${icon('close', 18)}

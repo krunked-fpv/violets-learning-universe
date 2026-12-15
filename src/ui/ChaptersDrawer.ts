@@ -68,7 +68,7 @@ export function mountChaptersDrawer(
 
                 <div class="cartridge-stars-row" aria-label="${earnedStars} of 5 stars earned">
                   <div class="cartridge-stars-icons">${starsRow}</div>
-                  <span class="tabular-num">${earnedStars}/5 Stars</span>
+                  <span class="tabular-num"><strong>${earnedStars}/5</strong> Stars</span>
                 </div>
 
                 ${

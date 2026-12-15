@@ -297,7 +297,10 @@ describe('Liquid Glass craft — Focus Mode collapse, ergonomics & contrast cont
     expect(ruleBody(':focus-visible')).toMatch(/outline:\s*2px solid var\(--focus-ring\)/);
     expect(CSS).toMatch(/@media \(prefers-reduced-motion: reduce\)/);
     expect(CSS).toMatch(/@supports not \(\(backdrop-filter: blur\(1px\)\)/);
-    expect(cssToken('--font-sans')).toMatch(/^-apple-system, BlinkMacSystemFont, 'SF Pro Display'/);
+    // Pass 3: self-hosted Plus Jakarta Sans leads the stack (no Segoe UI / Consolas fallback anywhere)
+    expect(cssToken('--font-sans')).toMatch(/^"Plus Jakarta Sans Variable"/);
+    expect(cssToken('--font-mono')).toMatch(/^"JetBrains Mono Variable"/);
+    expect(CSS).not.toMatch(/Segoe UI|Consolas/);
   });
 
   it('UI chrome source contains zero raw OS emoji', () => {

@@ -20,7 +20,12 @@ export interface ParentHubCallbacks {
   getResolvedTier: () => ResolvedQualityTier;
   onToggleSignOff: (day: SignOffDay) => void;
   onChangeQualityTier: (tier: QualityTierSetting) => void;
+  /** Master audio (same as the top-right Speaker icon) */
   onToggleSfx?: () => void;
+  /** Per-device Music / SFX channel mix (persisted in localStorage) */
+  getAudioPrefs?: () => { music: boolean; sfx: boolean };
+  onToggleMusic?: () => void;
+  onToggleSfxChannel?: () => void;
   onClearCoachRadar: () => void;
   onResetDaily?: () => void;
   onFullWeeklyReset: () => void;
@@ -153,7 +158,7 @@ export function mountParentHub(
               <span class="radar-badge">${escapeHtml(row.badge)}</span>
               <span class="radar-detail">${escapeHtml(row.detail)}</span>
             </div>
-            <p class="radar-tip"><em>Tomorrow Script:</em> ${escapeHtml(row.tip)}</p>
+            <p class="radar-tip"><strong class="radar-tip-label">Tomorrow Script:</strong> ${escapeHtml(row.tip)}</p>
           </div>
         `,
           )
@@ -165,6 +170,7 @@ export function mountParentHub(
   const render = () => {
     const state = cb.getState();
     const resolvedTier = cb.getResolvedTier();
+    const audioPrefs = cb.getAudioPrefs?.() ?? { music: true, sfx: true };
     const days: SignOffDay[] = ['Mon', 'Tue', 'Wed', 'Thu'];
     const cartridge = cb.cartridge;
 
@@ -234,7 +240,7 @@ export function mountParentHub(
                   ${cartridge.spiritWeek
                     .map(
                       (d) =>
-                        `<li><strong>${escapeHtml(d.day)}:</strong> ${escapeHtml(d.theme)}${d.note ? ` <em>(${escapeHtml(d.note)})</em>` : ''}</li>`,
+                        `<li><strong>${escapeHtml(d.day)}:</strong> ${escapeHtml(d.theme)}${d.note ? ` <span class="spirit-note">(${escapeHtml(d.note)})</span>` : ''}</li>`,
                     )
                     .join('')}
                 </ul>
@@ -303,13 +309,32 @@ export function mountParentHub(
               </div>
             </section>
 
-            <section class="glass-subcard">
-              <div class="card-tag">AUDIO</div>
+            <section class="glass-subcard audio-mix-card">
+              <div class="card-tag">${icon('volume', 14)} AUDIO</div>
+              <p class="muted-note">The Speaker icon is the master switch. Music and sound effects can be tuned separately on this device. Music softens to a whisper during Focus Studios and spoken words.</p>
               <div class="row-actions">
-                <button type="button" class="pill-btn ${state.sfxMuted ? 'secondary' : 'primary'}" data-action="toggle-audio">
+                <button type="button" class="pill-btn ${state.sfxMuted ? 'secondary' : 'primary'}" data-action="toggle-audio" aria-pressed="${!state.sfxMuted}">
                   ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 16)}
-                  <span>${state.sfxMuted ? 'Sound Effects Muted' : 'Sound Effects Enabled'}</span>
+                  <span>${state.sfxMuted ? 'All Sound Muted' : 'All Sound On'}</span>
                 </button>
+              </div>
+              <div class="audio-channel-list" ${state.sfxMuted ? 'data-master-muted="true"' : ''}>
+                ${[
+                  { id: 'music', label: 'Cozy Music', hint: 'Felt-piano snow days & music-box aurora nights', on: audioPrefs.music },
+                  { id: 'sfx', label: 'Sound Effects', hint: 'Blocks, pets, coins, chimes & fanfares', on: audioPrefs.sfx },
+                ]
+                  .map(
+                    (ch) => `
+                  <button type="button" class="audio-channel-row" role="switch" aria-checked="${ch.on}" data-audio-channel="${ch.id}">
+                    <span class="audio-channel-text">
+                      <strong>${ch.label}</strong>
+                      <small>${ch.hint}</small>
+                    </span>
+                    <span class="toggle-switch ${ch.on ? 'is-on' : ''}" aria-hidden="true"><span class="toggle-knob"></span></span>
+                  </button>
+                `,
+                  )
+                  .join('')}
               </div>
             </section>
 
@@ -395,6 +420,14 @@ export function mountParentHub(
       render();
     });
 
+    container.querySelectorAll<HTMLButtonElement>('[data-audio-channel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.audioChannel === 'music') cb.onToggleMusic?.();
+        else cb.onToggleSfxChannel?.();
+        render();
+      });
+    });
+
     container.querySelector('[data-action="clear-radar"]')?.addEventListener('click', () => {
       sfx.playTap();
       cb.onClearCoachRadar();
@@ -457,7 +490,7 @@ export function mountParentHub(
     container.querySelector('[data-action="full-weekly-reset"]')?.addEventListener('click', () => {
       if (!fullResetArm) {
         fullResetArm = true;
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         render();
         return;
       }
@@ -492,7 +525,7 @@ export function mountParentHub(
         const text = await file.text();
         const res = importStateJson(text);
         if (!res.ok) {
-          sfx.playRewindWobble();
+          sfx.playRewindShield();
           backupTone = 'warn';
           backupNotice = res.error;
           render();

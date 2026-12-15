@@ -110,3 +110,218 @@ export function icon(name: IconName, size = 18, className = ''): string {
   const cls = className ? `svg-icon ${className}` : 'svg-icon';
   return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
 }
+
+/* =========================================================================
+   CUSTOM VOXEL PET HEAD-PORTRAITS
+   Each companion is a 16x16 voxel map (2x2 units per cell in a 32x32 viewBox) drawn in the exact
+   palette of its 3D voxel model in src/world/voxelPets.ts. Pure inline SVG: no PNGs, no OS emoji.
+   ========================================================================= */
+
+export type PetPortraitId = 'pip' | 'mochi' | 'luna' | 'waddles' | 'clover' | 'sparkle';
+
+export interface PetPortraitSpec {
+  /** Accessible description of the portrait */
+  readonly label: string;
+  /** Palette letter -> colour. '.' is always transparent. */
+  readonly palette: Readonly<Record<string, string>>;
+  /** Exactly 16 rows of exactly 16 palette letters */
+  readonly rows: readonly string[];
+}
+
+export const PET_PORTRAITS: Readonly<Record<PetPortraitId, PetPortraitSpec>> = {
+  // Snow-Fox: crisp white/ice face, lavender-tipped ears with pink inners, rosy cheeks, lavender blaze
+  pip: {
+    label: 'Pip the Snow-Fox',
+    palette: {
+      W: '#faf7ff', S: '#dbe9ff', L: '#b89bf0', l: '#cbbdf2', P: '#ffb3cf',
+      C: '#ff9cc0', E: '#1e1033', w: '#ffffff', M: '#fff5f9', N: '#3b1f5c',
+    },
+    rows: [
+      '.L............L.',
+      '.LL..........LL.',
+      '.WPW........WPW.',
+      '.WPPW......WPPW.',
+      'WWPWWWWllWWWWPWW',
+      'WWWWWWWllWWWWWWW',
+      'WWWWWWWWWWWWWWWW',
+      'WWWwEWWWWWWwEWWW',
+      'WWWEEWWWWWWEEWWW',
+      'WCCWWWMMMMWWWCCW',
+      'SWWWWMMNNMMWWWWS',
+      'SSWWWMMMMMMWWWSS',
+      '.SSWWWMCCMWWWSS.',
+      '..SSWWWWWWWWSS..',
+      '...SSSWWWWSSS...',
+      '.....SSSSSS.....',
+    ],
+  },
+  // Lavender Axolotl: soft purple round face, pink frilly side-gills, blush and a happy U smile
+  mochi: {
+    label: 'Mochi the Lavender Axolotl',
+    palette: {
+      K: '#ddc9fb', k: '#cdb4f6', D: '#b99be9', G: '#ff7eb6', g: '#ffb3d1',
+      F: '#efe4ff', E: '#1e1033', w: '#ffffff', C: '#ff8fc0', m: '#b0508a',
+    },
+    rows: [
+      '................',
+      '................',
+      'g..............g',
+      '.gG..KKKKKK..Gg.',
+      '..GKKKKFFKKKKG..',
+      '..KKKKKKKKKKKK..',
+      'gGKKKKKKKKKKKKGg',
+      '.GKKwEKKKKwEKKG.',
+      '..KKEEKKKKEEKK..',
+      '.KCCKKKKKKKKCCK.',
+      'gGkKKKmKKmKKKkGg',
+      '.GkkKKKmmKKKkkG.',
+      '..kkkKKKKKKkkk..',
+      '...kkkkkkkkkk...',
+      '.....DDDDDD.....',
+      '................',
+    ],
+  },
+  // Amethyst Owl: violet plumes, ear tufts, pale facial disc, golden spectacle-ring eyes, gold beak
+  luna: {
+    label: 'Luna the Amethyst Owl',
+    palette: {
+      V: '#8f63e6', v: '#7c4ddb', T: '#5b34b8', t: '#d9c8ff', D: '#e6dcff',
+      Y: '#fbbf24', E: '#1e1033', w: '#fff4c2', B: '#f5a524', b: '#d97706', C: '#ffa8cf',
+    },
+    rows: [
+      '.t............t.',
+      '.TT..........TT.',
+      '.TTV........VTT.',
+      '.TVVVVVTTVVVVVT.',
+      'VVVVVVVTTVVVVVVV',
+      'VVDDDDVVVVDDDDVV',
+      'VDYYYYDVVDYYYYDV',
+      'VDYwEYDDDDYwEYDV',
+      'VDYEEYDDDDYEEYDV',
+      'VDYYYYDBBDYYYYDV',
+      'VDCCDDDbbDDDCCDV',
+      'vVDDDDDDDDDDDDVv',
+      '.vvVDDDDDDDDVvv.',
+      '..vvVVDDDDVVvv..',
+      '...vvvVVVVvvv...',
+      '.....vvvvvv.....',
+    ],
+  },
+  // Glitter Penguin: tuxedo face, orange beak, rosy cheeks, cosy rose-pink knit beanie + pom-pom,
+  // and the sparkly rose-pink scarf (glitter checker + tail) exactly like his 3D model
+  waddles: {
+    label: 'Waddles the Glitter Penguin in his rose-pink scarf and beanie',
+    palette: {
+      X: '#2b2a4a', W: '#fdfdff', O: '#ff9f2e', C: '#ff9cc0', R: '#ff6fa8',
+      r: '#ff8fbd', Q: '#ffd9ea', w: '#ffffff', E: '#0f172a', h: '#ffffff',
+    },
+    rows: [
+      '......wwww......',
+      '.....rwwwwr.....',
+      '...RRRRrrRRRR...',
+      '..RRRRRRRRRRRR..',
+      '.QQQQQQQQQQQQQQ.',
+      '.XXXXXXXXXXXXXX.',
+      'XXXWWWWXXWWWWXXX',
+      'XXWWhEWWWWhEWWXX',
+      'XXWWEEWWWWEEWWXX',
+      'XXCCWWWOOWWWCCXX',
+      'XXCWWWOOOOWWWCXX',
+      '.XXWWWWOOWWWWXX.',
+      '.RRQRRRQQRRRQRR.',
+      'RRRRRQRRRRQRRRRR',
+      '..RRR.XXXX......',
+      '..RQR...........',
+    ],
+  },
+  // Starlight Bunny: snow-cream face, tall pink-lined ears, lucky clover, blush, gold star charm
+  clover: {
+    label: 'Clover the Starlight Bunny',
+    palette: {
+      K: '#fff6ea', k: '#f6dcc0', P: '#ffb3cf', N: '#ff8fb8', C: '#ffa3c6',
+      E: '#1e1033', h: '#ffffff', Y: '#fbbf24', y: '#fde68a', G: '#4ade80', g: '#22c55e', m: '#d9a3b4',
+    },
+    rows: [
+      '...kKk....kKk...',
+      '...KPK....KPK...',
+      '...KPK....KPK...',
+      '...KPK.GG.KPK...',
+      '...KPKGggGKPK...',
+      '..KKKKKKKKKKKK..',
+      '.KKKKKKKKKKKKKK.',
+      'KKKhEKKKKKKhEKKK',
+      'KKKEEKKKKKKEEKKK',
+      'KCCKKKKNNKKKKCCK',
+      'KKKKKKmKKmKKKKKK',
+      'kKKKKKKmmKKKKKKk',
+      '.kKKKKKKKKKKKKk.',
+      '..kkKKKyyKKKkk..',
+      '....kkYYYYkk....',
+      '......Y..Y......',
+    ],
+  },
+  // Baby Frost Dragon: iridescent crystal-violet scales, tiny ice horns on a gold tiara with a
+  // rose gem, ice glints, rosy cheeks and a soft pink snout
+  sparkle: {
+    label: 'Sparkle the Baby Frost Dragon',
+    palette: {
+      A: '#9b7bf0', B: '#b49cf7', I: '#9fd8ff', i: '#e0f4ff', Y: '#ffd45e', R: '#ff7eb6',
+      S: '#ffc9de', s: '#c9b6fb', C: '#ff8fc0', E: '#2e1065', h: '#ffffff', n: '#b0508a',
+    },
+    rows: [
+      '..i....ii....i..',
+      '..I...iIIi...I..',
+      '..IY..YRRY..YI..',
+      '..AAYAAYYAAYAA..',
+      '.ABAABAIIABAABA.',
+      'ABAABAABBAABAABA',
+      'BAIAABAABAABAIAB',
+      'AAAhEABAABAhEAAA',
+      'BAAEEABAABAEEAAB',
+      'ACCAAsSSSSsAACCA',
+      'AABAsSnSSnSsABAA',
+      '.ABAsSSSSSSsABA.',
+      '..BAAsSSSSsAAB..',
+      '...BAAssssAAB...',
+      '....BAAAAAAB....',
+      '......IBBI......',
+    ],
+  },
+};
+
+export function hasPetPortrait(petId: string): petId is PetPortraitId {
+  return Object.prototype.hasOwnProperty.call(PET_PORTRAITS, petId);
+}
+
+const portraitBodyCache = new Map<PetPortraitId, string>();
+
+/** Run-length merges each voxel row into crisp <rect> strips (about 6-9 rects per row). */
+function portraitBody(id: PetPortraitId): string {
+  const cached = portraitBodyCache.get(id);
+  if (cached) return cached;
+  const spec = PET_PORTRAITS[id];
+  let out = '';
+  spec.rows.forEach((row, y) => {
+    let x = 0;
+    while (x < row.length) {
+      const ch = row[x];
+      let run = 1;
+      while (x + run < row.length && row[x + run] === ch) run++;
+      const fill = ch === '.' ? null : spec.palette[ch];
+      if (fill) out += `<rect x="${x * 2}" y="${y * 2}" width="${run * 2}" height="2" fill="${fill}"/>`;
+      x += run;
+    }
+  });
+  portraitBodyCache.set(id, out);
+  return out;
+}
+
+/**
+ * Inline SVG voxel head-portrait for a companion pet. Unknown pet ids (future cartridges)
+ * gracefully fall back to the paw glyph so the UI never renders an empty badge.
+ */
+export function petPortrait(petId: string, size = 32, className = ''): string {
+  if (!hasPetPortrait(petId)) return icon('paw', Math.round(size * 0.6), className);
+  const cls = className ? `pet-portrait ${className}` : 'pet-portrait';
+  return `<svg class="${cls}" data-pet-portrait="${petId}" width="${size}" height="${size}" viewBox="0 0 32 32" shape-rendering="crispEdges" aria-hidden="true">${portraitBody(petId)}</svg>`;
+}

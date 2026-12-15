@@ -4,8 +4,18 @@
    ========================================================================= */
 
 :root {
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', system-ui, sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  /* Self-hosted variable webfonts (bundled by Vite from @fontsource-variable) render identically on
+     Windows, Mac, phones and Fire tablets: no OS-default fallback faces, zero CDN flicker. */
+  --font-sans: "Plus Jakarta Sans Variable", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace;
+
+  /* Calm Apple hierarchy: contrast + weight only (never italics). AA-verified on the worst-case
+     modal card (white snow behind the backdrop): primary 10:1, secondary 5.7:1. */
+  --ink-primary: rgba(255, 255, 255, 0.95);
+  --ink-secondary: rgba(226, 224, 255, 0.76);
+  --tracking-display: -0.025em;
+  --surface-specular: inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+  --shadow-elev: 0 1px 2px rgba(6, 4, 20, 0.22), 0 12px 28px rgba(6, 4, 20, 0.3), 0 32px 72px rgba(6, 4, 20, 0.34);
 
   --bg-void: #0e0a22;
   --glass-bg: rgba(18, 16, 36, 0.78);
@@ -65,10 +75,37 @@ body {
   height: 100%;
   overflow: hidden;
   font-family: var(--font-sans);
+  font-optical-sizing: auto;
+  font-feature-settings: 'kern' 1, 'calt' 1;
+  /* Plus Jakarta's word-space is narrow by design; a touch more helps young readers track words */
+  word-spacing: 0.05em;
   background: var(--bg-void);
   color: var(--text-primary);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Zero faux italics anywhere: emphasis is carried by weight, never by a slanted synthetic face */
+em,
+i,
+cite,
+address,
+dfn {
+  font-style: normal;
+}
+
+em {
+  font-weight: 650;
+  color: var(--ink-primary);
+}
+
+h1,
+h2,
+h3 {
+  letter-spacing: var(--tracking-display);
+  text-wrap: balance;
 }
 
 #app {
@@ -85,6 +122,7 @@ select,
 textarea,
 input {
   font-family: inherit;
+  word-spacing: inherit;
   color: inherit;
 }
 
@@ -122,9 +160,31 @@ code {
   outline: none;
 }
 
+/* Counters / timers / equations: tabular figures everywhere so digits never jitter.
+   Labels ("Mastered:", "Blocks", "Stars") stay in warm Plus Jakarta Sans; JetBrains Mono is reserved
+   strictly for the numerals themselves: equations, clock digits, gem/star counts and keycaps. */
 .tabular-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.num-mono,
+.tabular-num strong,
+.head-count,
+.fact-equation,
+.expanded-equation-banner,
+.split-equation-tag,
+.ore-num,
+.ampm-time-badge,
+.mv-clock,
+.sheet-timer-readout,
+.price-pill {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1, 'zero' 0;
+  letter-spacing: -0.01em;
 }
 
 /* =========================================================================
@@ -664,9 +724,10 @@ code {
   backdrop-filter: var(--glass-blur);
   -webkit-backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
-  box-shadow: var(--glass-specular), var(--shadow-glass);
+  border-top-color: rgba(255, 255, 255, 0.26);
+  box-shadow: var(--surface-specular), var(--shadow-elev);
   border-radius: var(--radius-xl);
-  padding: 22px 24px 24px;
+  padding: 24px 26px 26px;
   color: var(--text-primary);
   width: 100%;
   animation: scaleInGlass 0.24s var(--spring);
@@ -711,11 +772,12 @@ code {
 }
 
 .modal-header h2 {
-  margin: 3px 0 0;
-  font-size: 1.42rem;
+  margin: 4px 0 0;
+  font-size: 1.46rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
-  color: var(--text-primary);
+  line-height: 1.18;
+  letter-spacing: var(--tracking-display);
+  color: var(--ink-primary);
 }
 
 .modal-header-right {
@@ -761,9 +823,9 @@ code {
 .studio-card {
   background: var(--glass-card);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(6, 4, 20, 0.14);
   border-radius: var(--radius-lg);
-  padding: 18px;
+  padding: 18px 20px;
 }
 
 .glass-subcard + .glass-subcard {
@@ -782,9 +844,10 @@ code {
 }
 
 .muted-note {
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-size: 0.88rem;
-  line-height: 1.48;
+  font-weight: 500;
+  line-height: 1.5;
   margin: 4px 0 10px;
 }
 
@@ -894,6 +957,89 @@ code {
   align-items: center;
   gap: 10px;
   margin-top: 10px;
+}
+
+/* Settings -> System: independent Music / SFX channel switches (iOS-style) */
+.audio-channel-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  transition: opacity 0.18s ease;
+}
+
+.audio-channel-list[data-master-muted='true'] {
+  opacity: 0.6;
+}
+
+.audio-channel-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  min-height: var(--hit);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.audio-channel-row:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.audio-channel-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.audio-channel-text strong {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.audio-channel-text small {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.toggle-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 46px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 2px rgba(6, 4, 20, 0.35);
+  transition: background 0.2s var(--spring);
+}
+
+.toggle-switch.is-on {
+  background: var(--primary-gradient);
+}
+
+.toggle-knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(6, 4, 20, 0.35);
+  transition: transform 0.22s var(--spring);
+}
+
+.toggle-switch.is-on .toggle-knob {
+  transform: translateX(18px);
 }
 
 .center-actions {
@@ -1185,22 +1331,30 @@ code {
   border-radius: 50%;
 }
 
+.focus-pet-badge .pet-portrait {
+  margin-left: -6px;
+  filter: drop-shadow(0 1px 2px rgba(6, 4, 20, 0.35));
+}
+
 .studio-head {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .studio-head h2 {
-  margin: 0 0 4px;
-  font-size: 1.24rem;
+  margin: 0 0 5px;
+  font-size: 1.28rem;
   font-weight: 700;
-  letter-spacing: -0.015em;
+  line-height: 1.2;
+  letter-spacing: var(--tracking-display);
+  color: var(--ink-primary);
 }
 
 .studio-head p {
   margin: 0;
-  color: var(--text-secondary);
+  color: var(--ink-secondary);
   font-size: 0.92rem;
-  line-height: 1.45;
+  font-weight: 500;
+  line-height: 1.5;
 }
 
 .head-count {
@@ -1452,6 +1606,8 @@ code {
   margin: 0 0 3px;
   font-size: 1.12rem;
   font-weight: 700;
+  letter-spacing: var(--tracking-display);
+  color: var(--ink-primary);
 }
 
 .cartridge-trophy-row {
@@ -1459,7 +1615,8 @@ code {
   align-items: center;
   gap: 5px;
   font-size: 0.78rem;
-  color: var(--text-secondary);
+  font-weight: 600;
+  color: var(--ink-secondary);
 }
 
 .cartridge-stars-row {
@@ -1591,8 +1748,9 @@ code {
 .shop-item-card {
   background: var(--glass-card);
   border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 6px 18px rgba(6, 4, 20, 0.14);
   border-radius: var(--radius-lg);
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1619,12 +1777,36 @@ code {
   justify-content: center;
   background: color-mix(in srgb, var(--emblem-color, #a855f7) 24%, transparent);
   border: 1px solid color-mix(in srgb, var(--emblem-color, #a855f7) 52%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
   color: #ffffff;
   flex-shrink: 0;
 }
 
+/* Custom voxel pet head-portrait: a soft radial glow tile tinted by each pet's accent */
+.shop-emblem.pet-emblem {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background:
+    radial-gradient(120% 90% at 50% 18%, rgba(255, 255, 255, 0.2), transparent 62%),
+    color-mix(in srgb, var(--emblem-color, #a855f7) 26%, rgba(18, 16, 36, 0.6));
+}
+
+.pet-portrait {
+  display: block;
+  flex-shrink: 0;
+  shape-rendering: geometricPrecision;
+}
+
+.shop-item-top strong {
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink-primary);
+}
+
 .shop-sub {
   font-size: 0.78rem;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -1638,10 +1820,11 @@ code {
 }
 
 .shop-bio {
-  font-size: 0.82rem;
-  color: var(--text-secondary);
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
   margin: 0;
-  line-height: 1.42;
+  line-height: 1.48;
 }
 
 .owned-badge {
@@ -1772,9 +1955,20 @@ code {
 
 .radar-tip {
   margin: 0;
-  font-size: 0.84rem;
-  color: var(--text-secondary);
-  line-height: 1.42;
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.spirit-note {
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.radar-tip .radar-tip-label {
+  font-weight: 700;
+  color: var(--ink-primary);
 }
 
 .signoff-grid {
@@ -3727,7 +3921,7 @@ code {
     display: block !important;
   }
   .print-sheet {
-    font-family: -apple-system, 'Segoe UI', Arial, sans-serif;
+    font-family: var(--font-sans);
     color: #111111;
     padding: 8px;
   }
@@ -3741,7 +3935,6 @@ code {
     margin: 0 0 4px;
   }
   .print-affirmation {
-    font-style: italic;
     font-weight: 700;
     margin-top: 4px;
   }

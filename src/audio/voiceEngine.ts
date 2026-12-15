@@ -25,12 +25,18 @@ class VoiceEngine {
   private audioFallbackReady = false;
   private activeWeekId = '';
   private voiceManifest = new Set<string>();
+  // Speaking-state broadcast (drives the cozy OST voice-ducking)
+  private speakingListeners = new Set<(speaking: boolean) => void>();
+  private speaking = false;
+  private speakingSafetyTimer: number | null = null;
+  private speakingSince = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       try {
         this.sharedAudio = new Audio();
         this.sharedAudio.preload = 'auto';
+        this.sharedAudio.addEventListener?.('ended', () => this.setSpeaking(false));
         this.audioFallbackReady = true;
       } catch {
         this.sharedAudio = null;
@@ -70,6 +76,64 @@ class VoiceEngine {
     return this.audioFallbackReady;
   }
 
+  /** Subscribe to speaking start/stop (used to duck the OST under every spoken word). */
+  public onSpeakingChange(fn: (speaking: boolean) => void): () => void {
+    this.speakingListeners.add(fn);
+    return () => {
+      this.speakingListeners.delete(fn);
+    };
+  }
+
+  public isSpeaking(): boolean {
+    return this.speaking;
+  }
+
+  private setSpeaking(on: boolean, text = ''): void {
+    if (this.speakingSafetyTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.speakingSafetyTimer);
+      this.speakingSafetyTimer = null;
+    }
+    if (on) {
+      this.speakingSince = Date.now();
+      // Generous estimate of the utterance length; the safety net re-arms while audio is still playing
+      this.armSpeakingSafety(Math.min(12000, 1600 + text.length * 90));
+    }
+    if (this.speaking === on) return;
+    this.speaking = on;
+    for (const fn of this.speakingListeners) {
+      try {
+        fn(on);
+      } catch {
+        // Never let a listener break speech
+      }
+    }
+  }
+
+  /** Safety release so the OST can never stay stuck at a whisper if a browser drops onend. */
+  private armSpeakingSafety(ms: number): void {
+    if (typeof window === 'undefined') return;
+    this.speakingSafetyTimer = window.setTimeout(() => {
+      this.speakingSafetyTimer = null;
+      let stillTalking = false;
+      try {
+        stillTalking =
+          ('speechSynthesis' in window && window.speechSynthesis.speaking) ||
+          Boolean(this.sharedAudio && !this.sharedAudio.paused && !this.sharedAudio.ended);
+      } catch {
+        stillTalking = false;
+      }
+      if (stillTalking && Date.now() - this.speakingSince < 20000) {
+        this.armSpeakingSafety(1000);
+        return;
+      }
+      this.setSpeaking(false);
+    }, ms);
+  }
+
+  private releaseUnless(played: boolean): void {
+    if (!played) this.setSpeaking(false);
+  }
+
   public isAndroidOrFire(): boolean {
     if (typeof navigator === 'undefined') return false;
     const ua = navigator.userAgent || '';
@@ -80,6 +144,14 @@ class VoiceEngine {
     if (typeof navigator === 'undefined') return false;
     const ua = navigator.userAgent || '';
     return /Silk|KF[A-Z0-9]+|Fire OS/i.test(ua);
+  }
+
+  private hasSynthesis(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined'
+    );
   }
 
   private refreshVoices(): void {
@@ -109,6 +181,11 @@ class VoiceEngine {
   }
 
   public stop(): void {
+    this.haltPlayback();
+    this.setSpeaking(false);
+  }
+
+  private haltPlayback(): void {
     if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -217,7 +294,9 @@ class VoiceEngine {
 
   public speak(text: string, opts: SpeakOptions = {}): void {
     if (typeof window === 'undefined' || !text.trim()) return;
-    this.stop();
+    // Halt any previous clip without releasing the duck (no swell-then-duck flicker between words)
+    this.haltPlayback();
+    this.setSpeaking(true, text);
 
     const singleWord = this.extractSingleWord(text, opts.wordHint);
 
@@ -247,6 +326,10 @@ class VoiceEngine {
       });
       return;
     }
+    if (!this.sharedAudio && !this.hasSynthesis()) {
+      this.setSpeaking(false);
+      return;
+    }
 
     this.speakViaSynthesis(text, opts, singleWord);
   }
@@ -256,14 +339,11 @@ class VoiceEngine {
     opts: SpeakOptions,
     fallbackWord: string | null,
   ): void {
-    const hasSynth =
-      typeof window !== 'undefined' &&
-      'speechSynthesis' in window &&
-      typeof SpeechSynthesisUtterance !== 'undefined';
-
-    if (!hasSynth) {
+    if (!this.hasSynthesis()) {
       if (fallbackWord) {
-        void this.playDictionaryWord(fallbackWord);
+        void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
+      } else {
+        this.setSpeaking(false);
       }
       return;
     }
@@ -287,9 +367,12 @@ class VoiceEngine {
             this.watchdogTimer = null;
           }
         };
+        utter.onend = () => this.setSpeaking(false);
         utter.onerror = () => {
           if (!started && fallbackWord) {
-            void this.playDictionaryWord(fallbackWord);
+            void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
+          } else {
+            this.setSpeaking(false);
           }
         };
 
@@ -302,7 +385,7 @@ class VoiceEngine {
               } catch {
                 // Ignore
               }
-              void this.playDictionaryWord(fallbackWord);
+              void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
             }
           }, 300);
         }
@@ -310,7 +393,9 @@ class VoiceEngine {
         window.speechSynthesis.speak(utter);
       } catch {
         if (fallbackWord) {
-          void this.playDictionaryWord(fallbackWord);
+          void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
+        } else {
+          this.setSpeaking(false);
         }
       }
     };

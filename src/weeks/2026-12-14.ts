@@ -559,7 +559,7 @@ export const CARTRIDGE_2026_12_14: WeeklyCartridge = {
       emoji: '🐧',
       cost: 120,
       accentColor: '#38bdf8',
-      bio: 'Wears a rose-gold bow tie and slides across frozen village coins!',
+      bio: 'Bundled in a sparkly rose-pink scarf and a cozy knit beanie, he slides across frozen village coins!',
     },
     {
       id: 'clover',

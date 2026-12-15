@@ -2,7 +2,7 @@ import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import { CHAPTER_REGISTRY } from '../weeks/registry';
 import type { WeeklyCartridge } from '../weeks/types';
-import { icon, type IconName } from './icons';
+import { icon, petPortrait, type IconName } from './icons';
 
 export const BLOCK_PACK_COST = 25;
 export const BLOCK_PACK_AMOUNT = 20;
@@ -42,11 +42,11 @@ export function mountSanctuaryShop(
           <div class="modal-header-right">
             <span class="glass-stat-pill">
               ${icon('gem', 15, 'icon-amethyst')}
-              <span class="tabular-num">${state.gems}</span>
+              <span class="tabular-num num-mono">${state.gems}</span>
             </span>
             <span class="glass-stat-pill">
               ${icon('cube', 15, 'icon-gold')}
-              <span class="tabular-num">${state.blockInventory} Blocks</span>
+              <span class="tabular-num"><strong>${state.blockInventory}</strong> Blocks</span>
             </span>
             <button type="button" class="glass-icon-close" data-action="close" aria-label="Close">
               ${icon('close', 18)}
@@ -57,7 +57,7 @@ export function mountSanctuaryShop(
         <section class="shop-section">
           <div class="section-head">
             <h3>${icon('cube', 17, 'icon-amethyst')} 3D Build Blocks</h3>
-            <span class="section-meta tabular-num">${state.placedBlocks.length} placed &middot; ${state.blockInventory} in pouch</span>
+            <span class="section-meta tabular-num"><strong>${state.placedBlocks.length}</strong> placed &middot; <strong>${state.blockInventory}</strong> in pouch</span>
           </div>
           <div class="block-pack-banner">
             <div class="block-pack-info">
@@ -82,7 +82,7 @@ export function mountSanctuaryShop(
         <section class="shop-section">
           <div class="section-head">
             <h3>${icon('paw', 17, 'icon-rose')} Companion Pets</h3>
-            <span class="section-meta tabular-num">${state.unlockedPets.length} / ${cb.cartridge.pets.length}</span>
+            <span class="section-meta tabular-num num-mono">${state.unlockedPets.length} / ${cb.cartridge.pets.length}</span>
           </div>
           <div class="shop-grid">
             ${cb.cartridge.pets
@@ -93,8 +93,8 @@ export function mountSanctuaryShop(
                 return `
                 <div class="shop-item-card ${owned ? 'owned' : ''}">
                   <div class="shop-item-top">
-                    <span class="shop-emblem" style="--emblem-color:${pet.accentColor};">
-                      ${icon('paw', 19)}
+                    <span class="shop-emblem pet-emblem" style="--emblem-color:${pet.accentColor};">
+                      ${petPortrait(pet.id, 40)}
                     </span>
                     <div>
                       <strong>${pet.name}</strong>
@@ -123,7 +123,7 @@ export function mountSanctuaryShop(
         <section class="shop-section">
           <div class="section-head">
             <h3>${icon('sparkle', 17, 'icon-gold')} Island Decor</h3>
-            <span class="section-meta tabular-num">${state.unlockedDecor.length} / ${cb.cartridge.decor.length}</span>
+            <span class="section-meta tabular-num num-mono">${state.unlockedDecor.length} / ${cb.cartridge.decor.length}</span>
           </div>
           <div class="shop-grid">
             ${cb.cartridge.decor
@@ -161,7 +161,7 @@ export function mountSanctuaryShop(
         <section class="shop-section">
           <div class="section-head">
             <h3>${icon('trophy', 17, 'icon-gold')} Chapter Trophies</h3>
-            <span class="section-meta tabular-num">${state.chapterTrophies.length} Earned</span>
+            <span class="section-meta tabular-num"><strong>${state.chapterTrophies.length}</strong> Earned</span>
           </div>
           <div class="trophy-grid">
             ${CHAPTER_REGISTRY.map((ch) => {
@@ -205,7 +205,7 @@ export function mountSanctuaryShop(
 
     container.querySelectorAll<HTMLButtonElement>('[data-buddy]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        sfx.playPetChirp();
+        sfx.playPetChirp(btn.dataset.buddy);
         cb.onSelectActivePet(btn.dataset.buddy!);
         render();
       });

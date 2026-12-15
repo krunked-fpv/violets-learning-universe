@@ -12,6 +12,8 @@
     "snap": "node scripts/snap-universe.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "three": "^0.174.0"
   },
   "devDependencies": {

@@ -185,7 +185,7 @@ export function mountArena1AnvilForge(
     }
 
     // Wrong hopper -> zero-spoiler Rewind Shield + Coach Radar log
-    sfx.playRewindWobble();
+    sfx.playRewindShield();
     card.missedThisCard = true;
     sorterWobble = true;
     sorterTone = 'warn';
@@ -199,7 +199,7 @@ export function mountArena1AnvilForge(
     if (!card) return;
     const attempt = typedLetters.trim().toLowerCase();
     if (!attempt) {
-      sfx.playRewindWobble();
+      sfx.playRewindShield();
       forgeTone = 'warn';
       forgeFeedback = 'Type the mystery word on your keyboard first.';
       render();
@@ -214,12 +214,14 @@ export function mountArena1AnvilForge(
 
       if (card.missedThisCard) {
         requeueTwoLater(forgeQueue, card.word);
-        sfx.playAnvilForge();
+        sfx.playAnvilStrike();
         forgeTone = 'good';
         forgeFeedback = 'Forged cleanly! It returns 2 turns later for a hint-free star.';
       } else {
         forgeDoneCount++;
-        sfx.playGoldenCrit();
+        // Bell-anvil ping as the word is forged, then the golden shimmer for clean mastery
+        sfx.playAnvilStrike();
+        window.setTimeout(() => sfx.playGoldenCrit(), 220);
         ctx.awardGems(15, `Boss-forged ${target}`);
         forgeTone = 'good';
         forgeFeedback = `Clean mastery forge (+15 Gems)!`;
@@ -254,7 +256,7 @@ export function mountArena1AnvilForge(
     }
 
     // Wrong spelling -> zero-spoiler coaching + c-vs-k detection + Coach Radar + mandatory 2-turn re-queue
-    sfx.playRewindWobble();
+    sfx.playRewindShield();
     card.missedThisCard = true;
     forgeWobble = true;
     forgeTone = 'warn';
@@ -375,7 +377,7 @@ export function mountArena1AnvilForge(
         </div>
 
         <div class="stage-footer">
-          <span class="tabular-num">Explored ${tappedWords.size} / ${words.length}</span>
+          <span class="tabular-num">Explored <strong>${tappedWords.size} / ${words.length}</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
             <span>${canAdvance ? 'Continue to Ore Sorter' : 'Tap all 10 words to unlock'}</span>

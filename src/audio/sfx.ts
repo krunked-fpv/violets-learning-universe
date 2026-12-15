@@ -1,130 +1,494 @@
 /**
- * Starter Web Audio Synthesizer SFX Engine
- * (Structured cleanly for Wave 3 sound-design elevation)
+ * Chunky, Zero-Harshness Tactile SFX (pure Web Audio, zero audio files)
+ *
+ * Every cue is built from soft sines/triangles, damped bell partials and filtered noise, routed
+ * through the shared audio core (master DynamicsCompressor + soft gain ceiling => never clips).
+ * Design rules: no raw square/saw waves, nothing above ~2.6 kHz fundamental, a slip is a playful
+ * rubber boing (never a buzzer), and a success always resolves on a warm major interval.
  */
-class SfxEngine {
-  private ctx: AudioContext | null = null;
-  private muted = false;
+import { audioCore } from './audioCore';
+import type { PetId } from '../world/voxelPets';
+import type { BuildBlockType } from '../state/storage';
 
+interface ToneOpts {
+  type?: OscillatorType;
+  peak?: number;
+  delay?: number;
+  endFreq?: number;
+  attack?: number;
+  /** Low-pass cutoff (Hz) for extra warmth */
+  lowpass?: number;
+  /** 0..1 reverb send */
+  wet?: number;
+  /** Vibrato depth (Hz) and rate (Hz) */
+  vibrato?: { depth: number; rate: number };
+}
+
+interface NoiseOpts {
+  peak?: number;
+  delay?: number;
+  filter?: BiquadFilterType;
+  freq?: number;
+  endFreq?: number;
+  q?: number;
+  attack?: number;
+  wet?: number;
+}
+
+/** Bell partial: [frequency ratio, relative gain, relative decay] */
+type Partial3 = readonly [number, number, number];
+
+const BELL_PARTIALS: readonly Partial3[] = [
+  [1, 1, 1],
+  [2.76, 0.32, 0.5],
+  [5.4, 0.12, 0.28],
+];
+
+/** Mellow, slightly inharmonic anvil/bell partials (struck metal, but rounded). */
+const ANVIL_PARTIALS: readonly Partial3[] = [
+  [1, 1, 1],
+  [2.32, 0.42, 0.62],
+  [4.25, 0.18, 0.36],
+  [6.1, 0.07, 0.22],
+];
+
+const XYLO_PARTIALS: readonly Partial3[] = [
+  [1, 1, 1],
+  [3.93, 0.16, 0.22],
+];
+
+const COIN_PARTIALS: readonly Partial3[] = [
+  [1, 1, 1],
+  [2.42, 0.34, 0.6],
+  [3.87, 0.12, 0.35],
+];
+
+/** Cents value -> coin "clink" pitch: bigger coins ring lower and richer, like real change. */
+export function coinPitchForCents(cents: number): number {
+  if (cents >= 25) return 1396.9; // quarter: F6 — big, round
+  if (cents >= 10) return 2093.0; // dime: C7 — small, bright
+  if (cents >= 5) return 1661.2; // nickel: G#6 — chunky
+  return 1760.0; // penny: A6 — soft copper (played damped)
+}
+
+/** Per-pet chirp voice. Pitch-distinct so each buddy is recognisable with eyes closed. */
+export const PET_CHIRP_BASE_HZ: Readonly<Record<PetId, number>> = {
+  pip: 880, // fox yip
+  mochi: 560, // bubbly axolotl squeak
+  luna: 392, // soft hoot
+  waddles: 523.25, // little penguin honk-squeak
+  clover: 1318.5, // tiny bunny squeaks
+  sparkle: 698.5, // dragon trill + shimmer
+};
+
+class SfxEngine {
+  private noiseBuffer: AudioBuffer | null = null;
+
+  /** Master mute (the top-right Speaker icon). Kept for every existing caller. */
   public setMuted(muted: boolean): void {
-    this.muted = muted;
+    audioCore.setMasterMuted(muted);
   }
 
   public isMuted(): boolean {
-    return this.muted;
+    return audioCore.isMasterMuted();
   }
 
-  private getContext(): AudioContext | null {
-    if (this.muted || typeof window === 'undefined') return null;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!this.ctx) {
-      try {
-        this.ctx = new AudioCtx();
-      } catch {
-        return null;
-      }
-    }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
-    }
-    return this.ctx;
+  /** True when SFX would actually be heard (master on AND the SFX channel on). */
+  public isAudible(): boolean {
+    return audioCore.isSfxAudible();
   }
 
-  private tone(
-    freq: number,
-    duration: number,
-    type: OscillatorType = 'triangle',
-    gainPeak = 0.14,
-    delay = 0,
-    endFreq?: number,
-  ): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
-    const now = ctx.currentTime + delay;
+  private buses() {
+    if (!audioCore.isSfxAudible()) return null;
+    return audioCore.sfxBuses();
+  }
+
+  private connectOut(node: AudioNode, wet: number, b: { dry: GainNode; wet: GainNode; ctx: AudioContext }): void {
+    node.connect(b.dry);
+    if (wet > 0) {
+      const send = b.ctx.createGain();
+      send.gain.value = wet;
+      node.connect(send);
+      send.connect(b.wet);
+    }
+  }
+
+  private tone(freq: number, duration: number, opts: ToneOpts = {}): void {
+    const b = this.buses();
+    if (!b) return;
+    const { ctx } = b;
+    const now = ctx.currentTime + (opts.delay ?? 0);
+    const peak = Math.min(0.2, opts.peak ?? 0.1);
+    const attack = opts.attack ?? 0.008;
     const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = type;
+    const amp = ctx.createGain();
+    osc.type = opts.type ?? 'sine';
     osc.frequency.setValueAtTime(freq, now);
-    if (endFreq !== undefined) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), now + duration);
+    if (opts.endFreq !== undefined) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(30, opts.endFreq), now + duration);
     }
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
+    let vib: OscillatorNode | null = null;
+    if (opts.vibrato) {
+      vib = ctx.createOscillator();
+      const vibGain = ctx.createGain();
+      vib.frequency.value = opts.vibrato.rate;
+      vibGain.gain.value = opts.vibrato.depth;
+      vib.connect(vibGain);
+      vibGain.connect(osc.frequency);
+      vib.start(now);
+      vib.stop(now + duration + 0.05);
+    }
+    amp.gain.setValueAtTime(0.0001, now);
+    amp.gain.exponentialRampToValueAtTime(peak, now + attack);
+    amp.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    osc.connect(amp);
+    let out: AudioNode = amp;
+    if (opts.lowpass) {
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = opts.lowpass;
+      lp.Q.value = 0.5;
+      amp.connect(lp);
+      out = lp;
+    }
+    this.connectOut(out, opts.wet ?? 0.18, b);
     osc.start(now);
-    osc.stop(now + duration + 0.02);
+    osc.stop(now + duration + 0.05);
   }
+
+  /** Struck bell / tine / bar: a fundamental plus damped partials, each with its own decay. */
+  private bell(freq: number, duration: number, peak: number, delay = 0, partials: readonly Partial3[] = BELL_PARTIALS, wet = 0.3): void {
+    for (const [ratio, gain, decay] of partials) {
+      const f = freq * ratio;
+      if (f > 9000) continue;
+      this.tone(f, Math.max(0.06, duration * decay), {
+        peak: peak * gain,
+        delay,
+        attack: 0.003,
+        wet,
+      });
+    }
+  }
+
+  private getNoise(ctx: AudioContext): AudioBuffer {
+    if (this.noiseBuffer && this.noiseBuffer.sampleRate === ctx.sampleRate) return this.noiseBuffer;
+    const len = Math.floor(ctx.sampleRate * 1.2);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    this.noiseBuffer = buf;
+    return buf;
+  }
+
+  private noise(duration: number, opts: NoiseOpts = {}): void {
+    const b = this.buses();
+    if (!b) return;
+    const { ctx } = b;
+    const now = ctx.currentTime + (opts.delay ?? 0);
+    const src = ctx.createBufferSource();
+    src.buffer = this.getNoise(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = opts.filter ?? 'bandpass';
+    filter.frequency.setValueAtTime(opts.freq ?? 1200, now);
+    if (opts.endFreq !== undefined) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(40, opts.endFreq), now + duration);
+    }
+    filter.Q.value = opts.q ?? 0.9;
+    const amp = ctx.createGain();
+    const peak = Math.min(0.16, opts.peak ?? 0.05);
+    amp.gain.setValueAtTime(0.0001, now);
+    amp.gain.exponentialRampToValueAtTime(peak, now + (opts.attack ?? 0.004));
+    amp.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    src.connect(filter);
+    filter.connect(amp);
+    this.connectOut(amp, opts.wet ?? 0.12, b);
+    const offset = Math.random() * 0.5;
+    src.start(now, offset, duration + 0.05);
+  }
+
+  /** The chunky, satisfying body every block shares (a soft felt "thock"). */
+  private thock(delay = 0, pitch = 150): void {
+    this.tone(pitch, 0.11, { peak: 0.15, delay, endFreq: pitch * 0.58, attack: 0.002, lowpass: 900, wet: 0.08 });
+    this.noise(0.045, { peak: 0.05, delay, filter: 'lowpass', freq: 700, wet: 0.05 });
+  }
+
+  // =========================================================================
+  // UI basics
+  // =========================================================================
 
   public playTap(): void {
-    this.tone(587.33, 0.08, 'sine', 0.09, 0, 740);
+    this.tone(640, 0.07, { peak: 0.07, endFreq: 860, wet: 0.1 });
+    this.noise(0.012, { peak: 0.018, filter: 'bandpass', freq: 3000, q: 2, wet: 0 });
   }
 
   public playSparkle(): void {
-    this.tone(783.99, 0.12, 'triangle', 0.11, 0);
-    this.tone(1046.5, 0.15, 'triangle', 0.11, 0.06);
-    this.tone(1318.5, 0.22, 'sine', 0.1, 0.12);
+    const notes = [1046.5, 1318.5, 1568.0];
+    notes.forEach((n, i) => this.bell(n, 0.55, 0.06, i * 0.06));
   }
 
-  public playGoldenCrit(): void {
-    this.tone(880, 0.11, 'triangle', 0.13, 0);
-    this.tone(1108.7, 0.13, 'triangle', 0.13, 0.06);
-    this.tone(1318.5, 0.16, 'triangle', 0.13, 0.12);
-    this.tone(1760, 0.28, 'sine', 0.12, 0.18);
+  // =========================================================================
+  // Minecraft Build Terrace
+  // =========================================================================
+
+  /** Warm pitch-tailored placement voice per block material. */
+  public playBlockPlace(type: BuildBlockType | string = 'amethyst'): void {
+    switch (type) {
+      case 'amethyst':
+        // Crystalline ring over the chunky body
+        this.thock(0, 160);
+        this.bell(1046.5, 0.9, 0.07, 0.02);
+        this.bell(1568.0, 0.6, 0.035, 0.05);
+        break;
+      case 'rose_glow':
+        this.thock(0, 150);
+        this.bell(880, 0.75, 0.065, 0.02);
+        break;
+      case 'snow_pine':
+        // Timber: a warm hollow wooden knock
+        this.tone(210, 0.09, { type: 'triangle', peak: 0.14, endFreq: 150, attack: 0.002, lowpass: 1400, wet: 0.08 });
+        this.noise(0.04, { peak: 0.06, filter: 'bandpass', freq: 950, q: 3, wet: 0.05 });
+        this.tone(440, 0.06, { peak: 0.05, delay: 0.012, endFreq: 380, lowpass: 1800, wet: 0.06 });
+        break;
+      case 'starlight_gold':
+        // Bright gold clink
+        this.thock(0, 170);
+        this.bell(1568.0, 0.45, 0.07, 0.015, COIN_PARTIALS);
+        this.bell(2093.0, 0.35, 0.04, 0.06, COIN_PARTIALS);
+        break;
+      case 'crystal_glass':
+        this.thock(0, 165);
+        this.bell(1318.5, 0.55, 0.06, 0.015, [[1, 1, 1], [3.9, 0.14, 0.3]]);
+        break;
+      case 'fairy_lantern':
+        // Lantern: a soft little chime pair
+        this.thock(0, 140);
+        this.bell(784.0, 1.1, 0.05, 0.03);
+        this.bell(1174.7, 1.0, 0.04, 0.1);
+        break;
+      case 'pink_heart':
+        this.thock(0, 150);
+        this.tone(520, 0.16, { peak: 0.07, endFreq: 790, attack: 0.02, wet: 0.2 });
+        this.bell(1046.5, 0.5, 0.035, 0.08);
+        break;
+      default:
+        this.thock(0, 150);
+        this.bell(987.8, 0.6, 0.05, 0.02);
+    }
   }
 
-  public playRewindWobble(): void {
-    this.tone(330, 0.16, 'sine', 0.1, 0, 240);
-    this.tone(250, 0.18, 'triangle', 0.08, 0.12, 290);
+  /** Crisp crumble-pop when a block is mined. */
+  public playBlockMine(): void {
+    for (let i = 0; i < 3; i++) {
+      this.noise(0.09, { peak: 0.06 - i * 0.012, delay: i * 0.028, filter: 'lowpass', freq: 2600 - i * 500, endFreq: 500, wet: 0.08 });
+    }
+    this.tone(180, 0.08, { peak: 0.1, endFreq: 110, lowpass: 800, wet: 0.05 });
+    this.tone(360, 0.06, { peak: 0.06, delay: 0.09, endFreq: 560, wet: 0.12 });
   }
 
+  /** Soft reverse-whoosh for undo. */
+  public playBlockUndo(): void {
+    this.noise(0.24, { peak: 0.045, filter: 'bandpass', freq: 1900, endFreq: 480, q: 1.2, attack: 0.08, wet: 0.2 });
+    this.tone(523.25, 0.2, { peak: 0.05, endFreq: 392, attack: 0.04, wet: 0.2 });
+  }
+
+  // =========================================================================
+  // Living world & pets
+  // =========================================================================
+
+  /** Six tiny, pitch-distinct buddy voices (falls back to a generic chirp). */
+  public playPetChirp(petId?: PetId | string): void {
+    switch (petId) {
+      case 'pip':
+        this.tone(880, 0.07, { peak: 0.08, endFreq: 1320, wet: 0.15 });
+        this.tone(1100, 0.09, { peak: 0.07, delay: 0.085, endFreq: 1480, wet: 0.15 });
+        break;
+      case 'mochi':
+        this.tone(560, 0.1, { peak: 0.08, endFreq: 840, attack: 0.015, wet: 0.2 });
+        this.tone(660, 0.12, { peak: 0.07, delay: 0.11, endFreq: 960, attack: 0.015, wet: 0.2 });
+        break;
+      case 'luna':
+        this.tone(392, 0.24, { peak: 0.09, endFreq: 370, attack: 0.07, lowpass: 1200, wet: 0.3 });
+        this.tone(349.2, 0.32, { peak: 0.08, delay: 0.28, endFreq: 330, attack: 0.08, lowpass: 1200, wet: 0.3 });
+        break;
+      case 'waddles':
+        this.tone(523.25, 0.12, { type: 'triangle', peak: 0.08, endFreq: 690, lowpass: 1500, wet: 0.12 });
+        this.tone(690, 0.1, { type: 'triangle', peak: 0.06, delay: 0.13, endFreq: 600, lowpass: 1500, wet: 0.12 });
+        break;
+      case 'clover':
+        for (let i = 0; i < 3; i++) {
+          this.tone(1318.5 + i * 90, 0.05, { peak: 0.055, delay: i * 0.06, endFreq: 1760 + i * 90, wet: 0.12 });
+        }
+        break;
+      case 'sparkle':
+        this.tone(698.5, 0.16, { peak: 0.08, endFreq: 1396.9, vibrato: { depth: 40, rate: 18 }, wet: 0.2 });
+        this.bell(1760, 0.5, 0.035, 0.14);
+        break;
+      default:
+        this.tone(720, 0.08, { peak: 0.08, endFreq: 1080, wet: 0.15 });
+        this.tone(960, 0.1, { peak: 0.08, delay: 0.085, endFreq: 1340, wet: 0.15 });
+    }
+  }
+
+  /** Cabin Roof Cutaway: a soft wooden slide, plus a gentle hearth crackle when it opens. */
+  public playCabinRoof(open: boolean): void {
+    this.noise(0.9, { peak: 0.04, filter: 'bandpass', freq: open ? 420 : 680, endFreq: open ? 700 : 400, q: 1.6, attack: 0.12, wet: 0.15 });
+    this.tone(open ? 110 : 130, 0.9, { type: 'triangle', peak: 0.03, endFreq: open ? 140 : 100, attack: 0.15, lowpass: 400, wet: 0.1 });
+    if (open) {
+      for (let i = 0; i < 11; i++) {
+        this.noise(0.012 + Math.random() * 0.012, {
+          peak: 0.015 + Math.random() * 0.03,
+          delay: 0.55 + Math.random() * 1.3,
+          filter: 'highpass',
+          freq: 1800 + Math.random() * 1600,
+          wet: 0.2,
+        });
+      }
+      this.noise(1.6, { peak: 0.018, delay: 0.5, filter: 'lowpass', freq: 380, attack: 0.3, wet: 0.1 });
+    } else {
+      this.thock(0.88, 120);
+    }
+  }
+
+  /** Wishing Fountain: a sparkling water-harp glissando over a soft splash. */
+  public playFountainSplash(): void {
+    this.noise(0.45, { peak: 0.05, filter: 'highpass', freq: 1400, attack: 0.01, wet: 0.35 });
+    const harp = [523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.7, 1318.5];
+    harp.forEach((n, i) => {
+      this.tone(n, 0.7, { type: 'triangle', peak: 0.045, delay: 0.04 + i * 0.045, attack: 0.003, lowpass: 3200, wet: 0.45 });
+    });
+  }
+
+  /** Snowman Hat Tip: a playful two-bar xylophone + rubbery boing. */
+  public playSnowmanHatTip(): void {
+    this.bell(783.99, 0.35, 0.08, 0, XYLO_PARTIALS, 0.2);
+    this.bell(1046.5, 0.4, 0.08, 0.1, XYLO_PARTIALS, 0.2);
+    this.tone(262, 0.42, { peak: 0.08, delay: 0.2, endFreq: 392, attack: 0.01, vibrato: { depth: 26, rate: 11 }, lowpass: 1400, wet: 0.15 });
+  }
+
+  /** Cocoa cart: little warm bubble blips. */
+  public playCocoaBubble(): void {
+    for (let i = 0; i < 4; i++) {
+      const f = 300 + Math.random() * 160;
+      this.tone(f, 0.08, { peak: 0.05, delay: i * 0.09 + Math.random() * 0.03, endFreq: f * 1.8, attack: 0.01, wet: 0.2 });
+    }
+  }
+
+  /** Mailbox: a small brass ding. */
+  public playMailboxDing(): void {
+    this.bell(1174.7, 0.7, 0.06);
+    this.bell(1568.0, 0.6, 0.04, 0.09);
+  }
+
+  // =========================================================================
+  // Learning arenas (encouraging, anti-stress)
+  // =========================================================================
+
+  /** Resonant bell-anvil ping on forging a spelling word. */
+  public playAnvilStrike(): void {
+    this.tone(150, 0.12, { peak: 0.14, endFreq: 70, attack: 0.002, lowpass: 700, wet: 0.05 });
+    this.noise(0.018, { peak: 0.05, filter: 'bandpass', freq: 3000, q: 1.5, wet: 0.1 });
+    this.bell(1318.5, 1.4, 0.085, 0.004, ANVIL_PARTIALS, 0.4);
+  }
+
+  /** @deprecated alias kept for older call sites — prefer playAnvilStrike(). */
   public playAnvilForge(): void {
-    this.tone(440, 0.18, 'triangle', 0.15, 0, 220);
-    this.tone(1174.6, 0.24, 'sine', 0.11, 0.02, 880);
+    this.playAnvilStrike();
   }
 
-  public playCoinClink(): void {
-    this.tone(1567.98, 0.09, 'sine', 0.1, 0);
-    this.tone(2093.0, 0.16, 'sine', 0.09, 0.055);
+  /** Shimmering ascending arpeggio for calm, un-rushed accuracy. */
+  public playGoldenCrit(): void {
+    const notes = [659.25, 880.0, 1108.7, 1318.5, 1760.0];
+    notes.forEach((n, i) => this.bell(n, i === notes.length - 1 ? 1.1 : 0.55, 0.06, i * 0.055));
   }
 
+  /** Gentle, playful rubber-boing wobble on a slip. NEVER a harsh buzzer. */
+  public playRewindShield(): void {
+    this.tone(330, 0.46, { peak: 0.085, endFreq: 262, attack: 0.02, vibrato: { depth: 34, rate: 9 }, lowpass: 1200, wet: 0.18 });
+    this.tone(196, 0.3, { type: 'triangle', peak: 0.04, delay: 0.05, endFreq: 220, attack: 0.03, lowpass: 700, wet: 0.1 });
+  }
+
+  /** @deprecated alias kept for older call sites — prefer playRewindShield(). */
+  public playRewindWobble(): void {
+    this.playRewindShield();
+  }
+
+  /** Satisfying crystalline crunch when splitting a 2-digit number into Tens & Ones. */
   public playBlockShatter(): void {
-    this.tone(340, 0.07, 'square', 0.07, 0, 180);
-    this.tone(520, 0.08, 'triangle', 0.09, 0.04, 680);
-    this.tone(780, 0.1, 'sine', 0.08, 0.08, 980);
+    this.tone(210, 0.09, { peak: 0.12, endFreq: 120, attack: 0.002, lowpass: 900, wet: 0.05 });
+    this.noise(0.14, { peak: 0.06, filter: 'highpass', freq: 2200, attack: 0.002, wet: 0.2 });
+    const glints = [1760, 2093, 1975.5, 2349.3];
+    glints.forEach((g, i) => this.bell(g, 0.3, 0.025, 0.02 + i * 0.03 + Math.random() * 0.015, XYLO_PARTIALS, 0.35));
   }
 
-  public playPetChirp(): void {
-    this.tone(720, 0.08, 'sine', 0.1, 0, 1080);
-    this.tone(960, 0.1, 'sine', 0.1, 0.085, 1340);
+  /** Triumphant harmonic power-up chime on bundling 10 Ones -> 1 Ten. */
+  public playBundleTen(): void {
+    this.noise(0.32, { peak: 0.03, filter: 'bandpass', freq: 500, endFreq: 2600, q: 1.1, attack: 0.15, wet: 0.25 });
+    const run = [523.25, 659.25, 783.99, 1046.5];
+    run.forEach((n, i) => this.bell(n, 0.5, 0.06, 0.06 + i * 0.05));
+    for (const n of [523.25, 783.99, 1318.5]) this.bell(n, 1.3, 0.045, 0.3);
+  }
+
+  /** Metallic coin clink, pitch scaled by coin value (quarter / dime / nickel / penny). */
+  public playCoinClink(cents = 10): void {
+    const f = coinPitchForCents(cents);
+    const penny = cents < 5;
+    const dur = penny ? 0.22 : 0.4;
+    this.bell(f, dur, penny ? 0.05 : 0.065, 0, COIN_PARTIALS, 0.18);
+    this.bell(f * 1.06, dur * 0.7, penny ? 0.025 : 0.035, 0.055, COIN_PARTIALS, 0.18);
+  }
+
+  /** Crisp wooden clockwork tick-tock on a 5-minute turn. */
+  public playClockTick(): void {
+    this.noise(0.014, { peak: 0.05, filter: 'bandpass', freq: 2400, q: 4, wet: 0.05 });
+    this.tone(1250, 0.03, { type: 'triangle', peak: 0.045, endFreq: 950, attack: 0.001, lowpass: 2600, wet: 0.08 });
+    this.noise(0.014, { peak: 0.035, delay: 0.11, filter: 'bandpass', freq: 1700, q: 4, wet: 0.05 });
+    this.tone(930, 0.035, { type: 'triangle', peak: 0.035, delay: 0.11, endFreq: 760, attack: 0.001, lowpass: 2200, wet: 0.08 });
   }
 
   public playBeaconIgnite(): void {
     const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
-    notes.forEach((n, i) => this.tone(n, 0.28, 'triangle', 0.12, i * 0.075));
+    notes.forEach((n, i) => this.bell(n, 0.8, 0.055, i * 0.075));
   }
 
+  /** Rich, warm harmonic victory fanfare (Arena Star). */
   public playStarFanfare(): void {
-    const melody = [
-      { f: 523.25, d: 0.14, t: 0 },
-      { f: 659.25, d: 0.14, t: 0.11 },
-      { f: 783.99, d: 0.14, t: 0.22 },
-      { f: 1046.5, d: 0.38, t: 0.34 },
-      { f: 783.99, d: 0.12, t: 0.56 },
-      { f: 1046.5, d: 0.45, t: 0.68 },
-    ];
-    for (const m of melody) {
-      this.tone(m.f, m.d, 'triangle', 0.13, m.t);
+    const brass = (f: number, d: number, t: number, peak = 0.07) => {
+      this.tone(f, d, { type: 'triangle', peak, delay: t, attack: 0.025, lowpass: 2400, wet: 0.3 });
+      this.tone(f * 2, d * 0.8, { peak: peak * 0.25, delay: t, attack: 0.03, lowpass: 3000, wet: 0.3 });
+    };
+    brass(523.25, 0.18, 0);
+    brass(659.25, 0.18, 0.12);
+    brass(783.99, 0.2, 0.24);
+    brass(1046.5, 0.9, 0.38, 0.08);
+    // Warm C major pad underneath the held top note
+    for (const n of [261.63, 329.63, 392.0]) {
+      this.tone(n, 1.1, { type: 'triangle', peak: 0.035, delay: 0.38, attack: 0.08, lowpass: 1500, wet: 0.35 });
     }
+    this.bell(1568.0, 0.9, 0.04, 0.62);
+    this.bell(2093.0, 0.8, 0.028, 0.72);
+  }
+
+  /** The 5/5 Frostcrystal Crown: a bigger, glowing finale with a falling-star cascade. */
+  public playCrownFinale(): void {
+    const climb = [349.23, 440.0, 523.25, 698.46, 880.0, 1046.5, 1396.9];
+    climb.forEach((n, i) => {
+      this.tone(n, 0.3, { type: 'triangle', peak: 0.06, delay: i * 0.07, attack: 0.02, lowpass: 2600, wet: 0.35 });
+    });
+    const t = climb.length * 0.07 + 0.05;
+    // F major add9 bloom
+    for (const n of [174.61, 349.23, 440.0, 523.25, 783.99]) {
+      this.tone(n, 2.2, { type: 'triangle', peak: 0.035, delay: t, attack: 0.12, lowpass: 1800, wet: 0.45 });
+    }
+    this.bell(1396.9, 1.6, 0.06, t);
+    // Falling-star cascade
+    const fall = [2093.0, 1760.0, 1568.0, 1396.9, 1174.7, 1046.5];
+    fall.forEach((n, i) => this.bell(n, 0.7, 0.035, t + 0.35 + i * 0.11, BELL_PARTIALS, 0.5));
   }
 
   public playFireworkPop(): void {
-    this.tone(420, 0.09, 'sine', 0.09, 0, 960);
-    this.tone(1240, 0.16, 'triangle', 0.08, 0.08, 620);
+    this.noise(0.05, { peak: 0.05, filter: 'lowpass', freq: 1400, wet: 0.2 });
+    this.tone(420, 0.09, { peak: 0.07, endFreq: 960, wet: 0.2 });
+    this.bell(1318.5, 0.5, 0.035, 0.08);
   }
 }
 

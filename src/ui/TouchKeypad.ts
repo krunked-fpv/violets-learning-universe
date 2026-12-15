@@ -87,7 +87,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     }
     if (key === 'submit') {
       if (!current.trim()) {
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         setFeedback('Tap the numbers on the keypad first!', 'warn');
         return;
       }

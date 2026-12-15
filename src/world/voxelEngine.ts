@@ -27,6 +27,10 @@ export interface VoxelEngineCallbacks {
   onBuildMine?: (pos: { x: number; y: number; z: number }) => void;
   onBuildSelectSlot?: (slotIndex: number) => void;
   onBuildUndo?: () => void;
+  /** Cabin Roof Cutaway slid open (true) or closed (false) — drives the wooden-slide / hearth SFX */
+  onCabinCutaway?: (open: boolean) => void;
+  /** An island toy was played (fountain, snowmen hat-tip, cocoa cart, mailbox) */
+  onPlayToy?: (kind: IslandToySpec['kind'], toyId: string) => void;
 }
 
 export interface VoxelEngineTelemetry {
@@ -440,7 +444,9 @@ export class VoxelEngine {
   /** Slides the cabin roof open/closed in one pure-translation motion (the Dollhouse Cutaway). */
   public toggleCabinCutaway(open = !this.cutawayOpen): void {
     if (!this.island || this.activeTier === '2d-safe') return;
+    const changed = this.cutawayOpen !== open;
     this.cutawayOpen = open;
+    if (changed) this.callbacks.onCabinCutaway?.(open);
     if (open) {
       const cut = this.island.cabinCutaway;
       this.glideCamera(cut.cameraPos, cut.cameraTarget);
@@ -1793,6 +1799,7 @@ export class VoxelEngine {
 
   private playToy(toy: IslandToySpec): void {
     this.toyTimers.set(toy.id, 1.6);
+    this.callbacks.onPlayToy?.(toy.kind, toy.id);
     const a = toy.anchor;
     const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
     if (toy.kind === 'fountain') {
@@ -2023,13 +2030,13 @@ export class VoxelEngine {
       ctx.stroke();
 
       ctx.fillStyle = done ? '#1a0d2e' : '#ffffff';
-      ctx.font = `800 ${Math.round(20 * scale)}px -apple-system, system-ui, sans-serif`;
+      ctx.font = `800 ${Math.round(20 * scale)}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(n.icon, nx, ny);
 
       ctx.fillStyle = isDay ? '#2e1065' : '#ffffff';
-      ctx.font = `700 ${Math.max(11, Math.round(13 * scale))}px -apple-system, system-ui, sans-serif`;
+      ctx.font = `700 ${Math.max(11, Math.round(13 * scale))}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.fillText(done ? `${n.label} *` : n.label, nx, ny + r + 14 * scale);
     }
 
@@ -2055,7 +2062,7 @@ export class VoxelEngine {
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.fillStyle = '#1a0d2e';
-      ctx.font = `800 ${Math.round(11 * scale)}px -apple-system, system-ui, sans-serif`;
+      ctx.font = `800 ${Math.round(11 * scale)}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.fillText(pid.slice(0, 1).toUpperCase(), px, py + 1);
     });
 

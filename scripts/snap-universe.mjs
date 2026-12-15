@@ -17,6 +17,8 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.mp3': 'audio/mpeg',
   '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
 };
 
 function findChromiumExecutable() {
@@ -177,6 +179,35 @@ async function assertNoOverflow(page, label) {
   }
 }
 
+/**
+ * Typography audit: the self-hosted faces must actually be loaded and in use, no element may
+ * fall back to an OS face as its primary family, and nothing may render in (faux) italics.
+ */
+async function auditTypography(page, label) {
+  const report = await page.evaluate(async () => {
+    await document.fonts.ready;
+    const loaded = [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/["']/g, ''));
+    const italic = [];
+    const offStack = [];
+    for (const el of document.querySelectorAll('body *')) {
+      if (!(el instanceof HTMLElement) || !el.offsetParent || !el.textContent?.trim()) continue;
+      const cs = getComputedStyle(el);
+      if (cs.fontStyle !== 'normal') italic.push(`${el.tagName}.${el.className}`);
+      const first = cs.fontFamily.split(',')[0].replace(/["']/g, '').trim();
+      if (first !== 'Plus Jakarta Sans Variable' && first !== 'JetBrains Mono Variable') {
+        offStack.push(`${el.tagName}.${el.className}: ${first}`);
+      }
+    }
+    return { loaded: [...new Set(loaded)], italic: italic.slice(0, 5), offStack: offStack.slice(0, 5) };
+  });
+  if (!report.loaded.includes('Plus Jakarta Sans Variable')) {
+    throw new Error(`[${label}] Plus Jakarta Sans Variable not loaded: ${JSON.stringify(report.loaded)}`);
+  }
+  if (report.italic.length > 0) throw new Error(`[${label}] italic text found: ${JSON.stringify(report.italic)}`);
+  if (report.offStack.length > 0) throw new Error(`[${label}] off-stack fonts: ${JSON.stringify(report.offStack)}`);
+  return report.loaded;
+}
+
 function cleanStalePngs(dir) {
   fs.mkdirSync(dir, { recursive: true });
   for (const name of fs.readdirSync(dir)) {
@@ -281,12 +312,16 @@ async function captureScene(browser, url, shot, sink) {
     await page.waitForTimeout(2400);
     if (shot.act) await shot.act(page);
     await assertNoOverflow(page, shot.file);
+    const fontsLoaded = await auditTypography(page, shot.file);
 
     const outPath = path.join(OUT_DIR, shot.file);
     await page.screenshot({ path: outPath });
+    const extras = shot.after ? await shot.after(page, OUT_DIR) : [];
     const s = await page.evaluate(() => window.__VIOLET_QA__.getState());
     return {
       file: outPath,
+      extras,
+      fontsLoaded,
       viewport: `${shot.width}x${shot.height}`,
       tier: s.tier,
       skyMode: s.skyMode,
@@ -397,6 +432,49 @@ async function run() {
       act: async (page) => {
         await page.click('[data-action="open-shop"]');
         await page.waitForTimeout(450);
+      },
+      after: async (page, outDir) => {
+        // Close-up of the six custom voxel pet portraits (incl. Waddles' scarf & beanie copy)
+        const section = page.locator('.shop-section').nth(1);
+        await section.scrollIntoViewIfNeeded();
+        await page.waitForTimeout(250);
+        const ids = await section.locator('[data-pet-portrait]').evaluateAll((els) =>
+          els.map((el) => el.getAttribute('data-pet-portrait')),
+        );
+        if (ids.join(',') !== 'pip,mochi,luna,waddles,clover,sparkle') {
+          throw new Error(`Unexpected pet portraits: ${ids.join(',')}`);
+        }
+        const text = await section.innerText();
+        if (!/rose-pink scarf/.test(text) || /bow tie/i.test(text)) {
+          throw new Error('Waddles copy does not match his 3D scarf & beanie');
+        }
+        const out = path.join(outDir, '06c-sanctuary-pet-portraits.png');
+        await section.screenshot({ path: out });
+        return [out];
+      },
+    },
+    {
+      file: '07b-settings-system-audio-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: { skyMode: 'day', qualityTier: 'ultra-4k', ...sanctuary },
+      act: async (page) => {
+        await page.click('[data-action="open-settings"]');
+        await page.waitForTimeout(350);
+        await page.click('[data-tab="system"]');
+        await page.waitForTimeout(250);
+        await page.locator('.audio-mix-card').scrollIntoViewIfNeeded();
+        await page.waitForTimeout(200);
+      },
+    },
+    {
+      file: '10-focus-arena5-reading-pet-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: { skyMode: 'day', qualityTier: 'ultra-4k', ...sanctuary, activePetId: 'waddles' },
+      act: async (page) => {
+        await page.keyboard.press('5');
+        await page.waitForTimeout(600);
       },
     },
     {

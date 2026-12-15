@@ -1,4 +1,4 @@
-import { icon } from './icons';
+import { icon, petPortrait } from './icons';
 import type { ArenaHostContext } from '../arenas/types';
 
 export interface FocusStepSpec {
@@ -89,7 +89,7 @@ export function renderFocusBar(opts: FocusBarOptions): string {
         </button>
         <div class="focus-pet-badge" title="Active Companion: ${pet?.name ?? 'Pip'}">
           <span class="focus-pet-dot" style="background:${pet?.accentColor ?? '#f9a8d4'}"></span>
-          ${icon('paw', 14)}
+          ${petPortrait(pet?.id ?? 'pip', 24)}
           <span>${pet?.name ?? 'Pip'}</span>
         </div>
       </div>

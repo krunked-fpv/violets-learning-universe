@@ -594,7 +594,7 @@ export function mountArena3NumberQuarry(
             }
             render();
           } else {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             item.missedThisCard = true;
             factStreak = 0;
             showMakeTenBridge = true;
@@ -707,7 +707,7 @@ export function mountArena3NumberQuarry(
             }
             render();
           } else {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             expTone = 'warn';
             ctx.updateState((s) => logExpandedFormSlip(s));
             if (expStep === 'split-a-tens' || expStep === 'split-b-tens') {
@@ -756,7 +756,7 @@ export function mountArena3NumberQuarry(
             }
             render();
           } else {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             nlTone = 'warn';
             nlFeedback = `Rewind Shield: ${st.hint}`;
             render();
@@ -830,7 +830,7 @@ export function mountArena3NumberQuarry(
 
     container.querySelector('[data-action="bundle-ten"]')?.addEventListener('click', () => {
       if (expStep !== 'bundle') return;
-      sfx.playGoldenCrit();
+      sfx.playBundleTen();
       bundled = true;
       expStep = 'final-sum';
       expTone = 'good';
@@ -866,7 +866,7 @@ export function mountArena3NumberQuarry(
         nlTone = 'good';
         nlFeedback = `Spot-on map! Retell your plan aloud to Coach to unlock the bridge.`;
       } else {
-        sfx.playRewindWobble();
+        sfx.playRewindShield();
         ppwVerified = false;
         nlTone = 'warn';
         nlFeedback =

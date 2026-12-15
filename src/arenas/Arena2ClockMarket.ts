@@ -159,7 +159,7 @@ export function mountArena2ClockMarket(
       ctx.awardGems(12, `Set clock ${formatTime(ch.targetHour, ch.targetMinute)}`);
       advanceClockPhase();
     } else {
-      sfx.playRewindWobble();
+      sfx.playRewindShield();
       clockTone = 'warn';
       clockFeedback = `Your clock shows ${formatTime(userHour, userMinute)}. Match ${formatTime(ch.targetHour, ch.targetMinute)}.`;
       ctx.updateState((s) => logClockSlip(s, formatTime(ch.targetHour, ch.targetMinute), 'set'));
@@ -175,7 +175,7 @@ export function mountArena2ClockMarket(
       ctx.awardGems(10, `AM/PM ${st.displayTime} ${st.answer}`);
       advanceClockPhase();
     } else {
-      sfx.playRewindWobble();
+      sfx.playRewindShield();
       clockTone = 'warn';
       clockFeedback = `Rewind Shield: ${st.hint}`;
       ctx.updateState((s) => logClockSlip(s, `${st.displayTime} ${st.answer}`, 'ampm'));
@@ -192,7 +192,7 @@ export function mountArena2ClockMarket(
 
     const largestFitting = COIN_DEFS.find((c) => c.value <= remaining)?.value ?? 0;
     if (largestFitting > coinVal && remaining > 0) {
-      sfx.playRewindWobble();
+      sfx.playRewindShield();
       coinOrderWarn = true;
       coinTone = 'warn';
       coinFeedback = 'Count biggest coins first! Pick the largest coin that fits before smaller ones.';
@@ -202,14 +202,14 @@ export function mountArena2ClockMarket(
     }
 
     if (currentSum + coinVal > 100) {
-      sfx.playRewindWobble();
+      sfx.playRewindShield();
       coinTone = 'warn';
       coinFeedback = 'Past $1.00 (100¢) — tap a coin on the mat to remove it.';
       render();
       return;
     }
 
-    sfx.playCoinClink();
+    sfx.playCoinClink(coinVal);
     coinOrderWarn = false;
     trayCoins.push(cid);
     coinTone = 'neutral';
@@ -417,7 +417,7 @@ export function mountArena2ClockMarket(
       const snappedMin = (Math.round(norm / 30) * 5) % 60;
       if (snappedMin !== userMinute) {
         userMinute = snappedMin;
-        sfx.playTap();
+        sfx.playClockTick();
         render();
       }
     };
@@ -481,7 +481,7 @@ export function mountArena2ClockMarket(
             ctx.awardGems(12, `Read clock ${expected}`);
             advanceClockPhase();
           } else {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             clockTone = 'warn';
             clockFeedback = `Check the short Hour hand first, then count by 5s around the rose minutes.`;
             ctx.updateState((s) => logClockSlip(s, expected, 'read'));
@@ -515,7 +515,7 @@ export function mountArena2ClockMarket(
             ctx.awardGems(15, `Time story ${expected}`);
             advanceClockPhase();
           } else {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             clockTone = 'warn';
             clockFeedback = `Rewind Shield: ${puzzle.hint}`;
             ctx.updateState((s) => logClockSlip(s, expected, 'story'));
@@ -539,7 +539,7 @@ export function mountArena2ClockMarket(
           const entered = parseInt(val, 10);
           const actual = getTraySum();
           if (actual !== ch.targetCents) {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             coinTone = 'warn';
             coinFeedback =
               actual < ch.targetCents
@@ -550,7 +550,7 @@ export function mountArena2ClockMarket(
             return;
           }
           if (entered !== ch.targetCents) {
-            sfx.playRewindWobble();
+            sfx.playRewindShield();
             coinTone = 'warn';
             coinFeedback = `Your coins match! Recount 25s, 10s, 5s, 1s and enter the total.`;
             ctx.updateState((s) => logCoinSlip(s, 'total'));
@@ -617,7 +617,8 @@ export function mountArena2ClockMarket(
       btn.addEventListener('click', () => {
         const [unit, raw] = (btn.dataset.clockDelta || '').split(':');
         const delta = Number(raw);
-        sfx.playTap();
+        // Wooden clockwork tick-tock on every 5-minute (and hour) turn
+        sfx.playClockTick();
         if (unit === 'h') {
           userHour = ((userHour - 1 + delta + 12) % 12) + 1;
         } else {
