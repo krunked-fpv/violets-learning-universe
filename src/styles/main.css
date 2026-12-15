@@ -6955,6 +6955,13 @@ mark.pip-clue-sentence {
   padding: 8px;
 }
 
+/* v2.5 Wave B: Station Pins step aside while the "Mystery Vault unlocked!" card is on screen
+   (the engine hides the layer too — this is the belt-and-braces twin, applied the same frame) */
+.universe-stage.vault-reveal-open .station-pin-layer {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 @media (max-width: 760px) {
   .shelf-grid,
   .decor-shelf {

@@ -452,7 +452,10 @@ export function computeProgressionState(
   };
 }
 
-/** Station Pins belong to the calm Hub only: never over Build Mode, Focus Arenas, Drawers or the Cabin Cutaway. */
+/**
+ * Station Pins belong to the calm Hub only: never over Build Mode, Focus Arenas, Drawers, the Cabin Cutaway,
+ * a Star lock-in, or (v2.5 Wave B) the "Mystery Vault unlocked!" reveal card.
+ */
 export function shouldShowStationPins(s: {
   tier: ResolvedQualityTier;
   focusMode: boolean;
@@ -460,8 +463,17 @@ export function shouldShowStationPins(s: {
   overlayOpen: boolean;
   cutawayOpen: boolean;
   celebrating: boolean;
+  revealOpen?: boolean;
 }): boolean {
-  return s.tier !== '2d-safe' && !s.focusMode && !s.buildMode && !s.overlayOpen && !s.cutawayOpen && !s.celebrating;
+  return (
+    s.tier !== '2d-safe' &&
+    !s.focusMode &&
+    !s.buildMode &&
+    !s.overlayOpen &&
+    !s.cutawayOpen &&
+    !s.celebrating &&
+    !s.revealOpen
+  );
 }
 
 export interface StationPinAnchor {
@@ -1466,6 +1478,9 @@ export class VoxelEngine {
   private toyTimers = new Map<string, number>();
 
   private engineDisposables: { dispose: () => void }[] = [];
+
+  /** v2.5 Wave B: the "Mystery Vault unlocked!" reveal card is on screen (Station Pins step aside). */
+  private vaultRevealOpen = false;
 
   // Dollhouse cabin cutaway
   private cutawayOpen = false;
@@ -3325,8 +3340,20 @@ export class VoxelEngine {
       overlayOpen: this.loop.isPaused(),
       cutawayOpen: this.cutawayOpen,
       celebrating: this.isCelebrating(),
+      revealOpen: this.vaultRevealOpen,
     });
     this.pinLayer.setHidden(!show || this.gear !== 'gods-eye' || !!this.ignition);
+  }
+
+  /** v2.5 Wave B: hide Station Pins while the Vault reveal card is visible (idempotent; applies immediately). */
+  public setVaultRevealOpen(open: boolean): void {
+    if (this.vaultRevealOpen === open) return;
+    this.vaultRevealOpen = open;
+    this.refreshPinVisibility();
+  }
+
+  public isVaultRevealOpen(): boolean {
+    return this.vaultRevealOpen;
   }
 
   private updateStationPins(camera: THREE.PerspectiveCamera, island: FrostcrystalIslandSpec): void {
