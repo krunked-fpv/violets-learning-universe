@@ -39,6 +39,8 @@ export function stepTimeInput(current: string, key: string): string {
   }
   if (/^[0-9]$/.test(key)) {
     if (!current.includes(':')) {
+      // Clock hours never start with 0: drop a leading zero so `0930` reads as `9:30`.
+      if (current === '0') return key;
       if (current.length === 0 || current.length === 1) return current + key;
       if (current.length === 2) return `${current[0]}:${current[1]}${key}`;
       return current;

@@ -191,8 +191,9 @@ export class Walker {
         const canCross = (nextH: number, curH: number): boolean => {
           if (nextH < -100) return false; // Hard rim clamp: never enter the void!
           if (Math.abs(nextH - curH) <= 1) return true;
-          // Airborne leap/glide: allow soaring off upper terraces onto lower valid ground
-          return this.lift > 0.05 && nextH <= absYBefore + 0.35;
+          // Airborne leap/glide: allow soaring off upper terraces onto LOWER valid ground only.
+          // Climbing up stays bound by the 1-block step rule so jumps never scale walls/roofs.
+          return this.lift > 0.05 && nextH < curH;
         };
         if (canCross(hx, h)) p.x = x;
         const curH = this.map.height(p.x, p.z);

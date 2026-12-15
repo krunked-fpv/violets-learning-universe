@@ -396,6 +396,27 @@ describe('v3.0 Pillar 1 — Spatial Chunks, 88° 1st-Person Body & Crystal-Wing 
       }
     }
   });
+
+  it('airborne leaps can drop onto lower ledges but never climb a ledge taller than the 1-block step rule', () => {
+    const ledge = (high: 'east' | 'west') =>
+      new WalkMap((x, z) =>
+        Math.abs(x) < 20 && Math.abs(z) < 20 ? ((high === 'east' ? x >= 0 : x < 0) ? 1.2 : 0) : -999,
+      );
+    const run = (map: WalkMap, startX: number): Walker => {
+      const w = new Walker(map, new THREE.Vector3(startX, map.height(startX, 0.1), 0.1));
+      for (let i = 0; i < 240; i++) {
+        if (w.lift === 0) w.jump();
+        w.step(0.016, 1, 0, w.lift > 0.05 && w.velocity <= 1.2);
+      }
+      return w;
+    };
+    // 1.2u rise: jumping + gliding east must stay below the ledge (no wall/roof scaling)
+    const up = run(ledge('east'), -1.5);
+    expect(up.position.x).toBeLessThan(0);
+    // 1.2u drop: leaping off the upper ledge lands on the lower ground
+    const down = run(ledge('west'), -1.5);
+    expect(down.position.x).toBeGreaterThan(0);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -423,6 +444,9 @@ describe('v3.0 Pillar 1 — Arena 2 Automatic Colon', () => {
     expect(formatAutoColon('9::30')).toBe('9:30');
     expect(formatAutoColon('12:15')).toBe('12:15');
     expect(formatAutoColon('1005')).toBe('10:05');
+    // Leading-zero hours are dropped so 0930 reads as 9:30 (not 0:93)
+    expect(formatAutoColon('0930')).toBe('9:30');
+    expect(formatAutoColon('0415')).toBe('4:15');
 
     // Step-by-step typing 9, 3, 0
     let v = '';
