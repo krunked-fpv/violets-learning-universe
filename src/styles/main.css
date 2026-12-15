@@ -344,6 +344,7 @@ code {
   left: 50%;
   transform: translateX(-50%);
   z-index: 25;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
   transition: opacity 0.24s ease;
 }
@@ -362,7 +363,10 @@ code {
   font-size: 0.84rem;
   font-weight: 600;
   color: #fef3c7;
+  max-width: 100%;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Subtle glass Cabin Cutaway pill */
@@ -686,7 +690,7 @@ code {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: 20px 16px 28px;
+  padding: 20px 16px 64px;
   overflow-y: auto;
   overflow-x: hidden;
   animation: fadeInBackdrop 0.2s var(--spring);
@@ -703,7 +707,7 @@ code {
 }
 
 .overlay-backdrop.is-focus {
-  padding: 16px 16px 28px;
+  padding: 16px 16px 64px;
 }
 
 .overlay-panel {
@@ -746,6 +750,7 @@ code {
   flex: 1 1 auto;
   overflow-y: auto;
   padding-right: 4px;
+  padding-bottom: 52px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3647,9 +3652,43 @@ code {
   z-index: 80;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 8px;
   max-width: min(340px, calc(100vw - 32px));
   pointer-events: none;
+}
+
+/* Overlays & 1-on-1 Focus Studios keep toasts in a calm bottom-center pill, clear of Focus Bar pet badges and close buttons */
+#app.overlay-open .toast-host {
+  top: auto;
+  right: auto;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  align-items: center;
+  max-width: min(400px, calc(100vw - 32px));
+}
+
+#app.overlay-open .toast-item {
+  padding: 9px 16px;
+  border-radius: 999px;
+  font-size: 0.84rem;
+  text-align: center;
+}
+
+/* Right-docked Settings sheet places toasts on the calm bottom-left backdrop */
+#app.sheet-open .toast-host {
+  top: auto;
+  right: auto;
+  bottom: 16px;
+  left: 16px;
+  transform: none;
+  align-items: flex-start;
+  max-width: min(340px, calc(100vw - 32px));
+}
+
+#app.sheet-open .toast-item {
+  text-align: left;
 }
 
 .toast-item {
@@ -3745,6 +3784,14 @@ code {
   .toast-host {
     top: 74px;
   }
+  #app.overlay-open .toast-host {
+    top: auto;
+    bottom: 12px;
+  }
+  #app.sheet-open .toast-host {
+    top: auto;
+    bottom: 14px;
+  }
   .floating-dock {
     bottom: 12px;
   }
@@ -3761,6 +3808,9 @@ code {
 }
 
 @media (max-width: 760px) {
+  #app.has-crown-banner:not(.overlay-open) .toast-host {
+    top: 114px;
+  }
   .brand-chapter,
   .capsule-sep {
     display: none;

@@ -1,42 +1,95 @@
 /**
- * Warm Voice Manifest + 3-Part Amazon Fire Kids Spoken-Word Audio Engine
+ * Warm Voice Manifest + Offline-Safe Amazon Fire Kids Spoken-Word Audio Engine
  *
  * 1) Checks cartridge.voiceManifest first to play local `./audio/<weekId>/<slug>.mp3`
  *    via HTML5 <audio> ONLY when listed in the manifest (zero 404 console errors!).
- * 2) Cleanly falls back to the 3-part Fire-safe chain:
+ * 2) Cleanly falls back to offline-safe Web Speech API (`window.speechSynthesis`):
  *    (a) 60ms debounce between speechSynthesis.cancel() and speechSynthesis.speak() on Android/Fire OS
  *    (b) Flexible en-US / en_US voice matching without forcing broken voices when getVoices() is empty
- *    (c) 300ms onstart watchdog + immediate Fire/Silk fallback streaming dictionary pronunciation MP3s
+ *    (c) Generation-guarded utterance lifecycle + watchdog that always releases OST voice ducking
+ *        without firing external network probes (zero ERR_NAME_NOT_RESOLVED / 404 console errors).
+ * 3) Failures are never silent: missing synthesis, synthesis errors, start timeouts and thrown
+ *    speak() calls are classified, counted in read-only diagnostics, and broadcast to
+ *    `onVoiceFailure` subscribers so the UI can tell the child / grown-up the voice did not play.
  */
 
 export interface SpeakOptions {
   rate?: number;
   pitch?: number;
-  /** Single spelling word hint for manifest clip / dictionary MP3 playback */
+  /** Single spelling word hint for manifest clip playback */
   wordHint?: string;
 }
 
+export type VoiceFailureReason = 'no-synthesis' | 'synthesis-error' | 'start-timeout' | 'speak-threw';
+
+export interface VoiceFailure {
+  readonly reason: VoiceFailureReason;
+  /** SpeechSynthesisErrorEvent.error code (or a short engine code) */
+  readonly errorCode: string;
+  readonly text: string;
+  readonly at: number;
+}
+
+export type VoiceOutcome = 'idle' | 'speaking' | 'spoken' | 'cancelled' | 'failed';
+
+export interface VoiceDiagnostics {
+  readonly lastOutcome: VoiceOutcome;
+  readonly lastFailureReason: VoiceFailureReason | null;
+  readonly lastErrorCode: string;
+  readonly failureCount: number;
+  readonly spokenCount: number;
+  readonly synthesisAvailable: boolean;
+  readonly manifestClipCount: number;
+}
+
+/** Error codes Chromium / WebKit raise when WE cancel or replace an utterance — not real failures. */
+const BENIGN_SYNTH_ERROR_CODES = new Set(['canceled', 'interrupted']);
+
+/** Calm, spoiler-free copy for a voice failure (never repeats the spelling word itself). */
+export function describeVoiceFailure(reason: VoiceFailureReason): string {
+  if (reason === 'no-synthesis') {
+    return "Spoken words aren't available on this device. A grown-up can read the word aloud.";
+  }
+  return "The voice didn't play. Tap Hear Again, or a grown-up can read the word aloud.";
+}
+
+const SYNTH_START_WATCHDOG_MS = 450;
+
 class VoiceEngine {
   private sharedAudio: HTMLAudioElement | null = null;
-  private dictionaryCache = new Map<string, string>();
   private debounceTimer: number | null = null;
   private watchdogTimer: number | null = null;
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private audioFallbackReady = false;
   private activeWeekId = '';
   private voiceManifest = new Set<string>();
+  private speakGen = 0;
+  private activeAudioGen = 0;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
   // Speaking-state broadcast (drives the cozy OST voice-ducking)
   private speakingListeners = new Set<(speaking: boolean) => void>();
   private speaking = false;
   private speakingSafetyTimer: number | null = null;
   private speakingSince = 0;
+  // Observable failure handling (never silently swallow a voice that did not play)
+  private failureListeners = new Set<(failure: VoiceFailure) => void>();
+  private lastOutcome: VoiceOutcome = 'idle';
+  private lastFailureReason: VoiceFailureReason | null = null;
+  private lastErrorCode = '';
+  private failureCount = 0;
+  private spokenCount = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
       try {
         this.sharedAudio = new Audio();
         this.sharedAudio.preload = 'auto';
-        this.sharedAudio.addEventListener?.('ended', () => this.setSpeaking(false));
+        this.sharedAudio.addEventListener?.('ended', () => {
+          if (this.activeAudioGen === this.speakGen) {
+            this.markSpoken();
+            this.setSpeaking(false);
+          }
+        });
         this.audioFallbackReady = true;
       } catch {
         this.sharedAudio = null;
@@ -88,6 +141,47 @@ class VoiceEngine {
     return this.speaking;
   }
 
+  /** Subscribe to voice failures (missing synthesis, synthesis errors, start timeouts). */
+  public onVoiceFailure(fn: (failure: VoiceFailure) => void): () => void {
+    this.failureListeners.add(fn);
+    return () => {
+      this.failureListeners.delete(fn);
+    };
+  }
+
+  /** Read-only snapshot for QA telemetry and the Settings drawer. */
+  public getDiagnostics(): VoiceDiagnostics {
+    return Object.freeze({
+      lastOutcome: this.lastOutcome,
+      lastFailureReason: this.lastFailureReason,
+      lastErrorCode: this.lastErrorCode,
+      failureCount: this.failureCount,
+      spokenCount: this.spokenCount,
+      synthesisAvailable: this.hasSynthesis(),
+      manifestClipCount: this.voiceManifest.size,
+    });
+  }
+
+  private markSpoken(): void {
+    this.spokenCount++;
+    this.lastOutcome = 'spoken';
+  }
+
+  /**
+   * Records + broadcasts a failure. Callers release speaking state BEFORE calling this so a
+   * throwing listener surfaces as a real (observable) error without leaving the OST ducked.
+   */
+  private reportFailure(reason: VoiceFailureReason, errorCode: string, text: string): void {
+    this.failureCount++;
+    this.lastOutcome = 'failed';
+    this.lastFailureReason = reason;
+    this.lastErrorCode = errorCode;
+    const failure: VoiceFailure = Object.freeze({ reason, errorCode, text, at: Date.now() });
+    for (const fn of [...this.failureListeners]) {
+      fn(failure);
+    }
+  }
+
   private setSpeaking(on: boolean, text = ''): void {
     if (this.speakingSafetyTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(this.speakingSafetyTimer);
@@ -128,10 +222,6 @@ class VoiceEngine {
       }
       this.setSpeaking(false);
     }, ms);
-  }
-
-  private releaseUnless(played: boolean): void {
-    if (!played) this.setSpeaking(false);
   }
 
   public isAndroidOrFire(): boolean {
@@ -182,10 +272,23 @@ class VoiceEngine {
 
   public stop(): void {
     this.haltPlayback();
+    if (this.lastOutcome === 'speaking') this.lastOutcome = 'cancelled';
     this.setSpeaking(false);
   }
 
+  private clearActiveUtterance(): void {
+    if (this.activeUtterance) {
+      this.activeUtterance.onstart = null;
+      this.activeUtterance.onend = null;
+      this.activeUtterance.onerror = null;
+      this.activeUtterance = null;
+    }
+  }
+
   private haltPlayback(): void {
+    // Advance generation before cancelling so stale async callbacks / events become no-ops
+    this.speakGen++;
+    this.activeAudioGen = 0;
     if (this.debounceTimer !== null) {
       window.clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -194,6 +297,7 @@ class VoiceEngine {
       window.clearTimeout(this.watchdogTimer);
       this.watchdogTimer = null;
     }
+    this.clearActiveUtterance();
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -201,12 +305,17 @@ class VoiceEngine {
         // Ignore
       }
     }
-    if (this.sharedAudio && !this.sharedAudio.paused) {
-      try {
-        this.sharedAudio.pause();
-        this.sharedAudio.currentTime = 0;
-      } catch {
-        // Ignore
+    if (this.sharedAudio) {
+      this.sharedAudio.onended = null;
+      this.sharedAudio.onerror = null;
+      this.sharedAudio.onplaying = null;
+      if (!this.sharedAudio.paused) {
+        try {
+          this.sharedAudio.pause();
+          this.sharedAudio.currentTime = 0;
+        } catch {
+          // Ignore
+        }
       }
     }
   }
@@ -222,13 +331,14 @@ class VoiceEngine {
     return null;
   }
 
-  private playUrl(url: string): Promise<boolean> {
+  private playUrl(url: string, gen: number): Promise<boolean> {
     return new Promise((resolve) => {
-      if (!this.sharedAudio) {
+      if (!this.sharedAudio || gen !== this.speakGen) {
         resolve(false);
         return;
       }
       const audio = this.sharedAudio;
+      this.activeAudioGen = gen;
       let settled = false;
       const finish = (ok: boolean) => {
         if (settled) return;
@@ -236,7 +346,10 @@ class VoiceEngine {
         audio.onended = null;
         audio.onerror = null;
         audio.onplaying = null;
-        resolve(ok);
+        if (!ok && this.activeAudioGen === gen) {
+          this.activeAudioGen = 0;
+        }
+        resolve(ok && gen === this.speakGen);
       };
       audio.onerror = () => finish(false);
       audio.onplaying = () => finish(true);
@@ -252,50 +365,12 @@ class VoiceEngine {
     });
   }
 
-  private async playDictionaryWord(word: string): Promise<boolean> {
-    if (!this.sharedAudio) return false;
-    const lower = word.toLowerCase();
-    const gstaticUrl = `https://ssl.gstatic.com/dictionary/static/sounds/20200429/${encodeURIComponent(lower)}--_us_1.mp3`;
-
-    const cached = this.dictionaryCache.get(lower);
-    if (cached) {
-      const ok = await this.playUrl(cached);
-      if (ok) return true;
-    }
-
-    if (await this.playUrl(gstaticUrl)) {
-      this.dictionaryCache.set(lower, gstaticUrl);
-      return true;
-    }
-
-    try {
-      const res = await fetch(
-        `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`,
-      );
-      if (res.ok) {
-        const data = (await res.json()) as Array<{
-          phonetics?: Array<{ audio?: string }>;
-        }>;
-        const audioUrl = data?.[0]?.phonetics?.find((p) => p.audio && p.audio.length > 0)?.audio;
-        if (audioUrl) {
-          const normalized = audioUrl.startsWith('//') ? `https:${audioUrl}` : audioUrl;
-          if (await this.playUrl(normalized)) {
-            this.dictionaryCache.set(lower, normalized);
-            return true;
-          }
-        }
-      }
-    } catch {
-      // Network unavailable or offline mode
-    }
-
-    return false;
-  }
-
   public speak(text: string, opts: SpeakOptions = {}): void {
     if (typeof window === 'undefined' || !text.trim()) return;
     // Halt any previous clip without releasing the duck (no swell-then-duck flicker between words)
     this.haltPlayback();
+    const gen = this.speakGen;
+    this.lastOutcome = 'speaking';
     this.setSpeaking(true, text);
 
     const singleWord = this.extractSingleWord(text, opts.wordHint);
@@ -304,51 +379,30 @@ class VoiceEngine {
     if (singleWord && this.sharedAudio) {
       const localUrl = this.getLocalClipUrl(singleWord);
       if (localUrl) {
-        void this.playUrl(localUrl).then((played) => {
+        void this.playUrl(localUrl, gen).then((played) => {
+          if (gen !== this.speakGen) return;
           if (!played) {
-            this.speakFallbackChain(text, opts, singleWord);
+            this.speakViaSynthesis(text, opts, gen);
           }
         });
         return;
       }
     }
 
-    this.speakFallbackChain(text, opts, singleWord);
+    // 2) Offline-safe Web Speech synthesis (never fires external network fetches)
+    this.speakViaSynthesis(text, opts, gen);
   }
 
-  private speakFallbackChain(text: string, opts: SpeakOptions, singleWord: string | null): void {
-    // Immediate Fire/Silk dictionary MP3 channel for single spelling words
-    if (singleWord && this.isFireOrSilk() && this.sharedAudio) {
-      void this.playDictionaryWord(singleWord).then((played) => {
-        if (!played) {
-          this.speakViaSynthesis(text, opts, null);
-        }
-      });
-      return;
-    }
-    if (!this.sharedAudio && !this.hasSynthesis()) {
-      this.setSpeaking(false);
-      return;
-    }
-
-    this.speakViaSynthesis(text, opts, singleWord);
-  }
-
-  private speakViaSynthesis(
-    text: string,
-    opts: SpeakOptions,
-    fallbackWord: string | null,
-  ): void {
+  private speakViaSynthesis(text: string, opts: SpeakOptions, gen: number): void {
+    if (gen !== this.speakGen) return;
     if (!this.hasSynthesis()) {
-      if (fallbackWord) {
-        void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
-      } else {
-        this.setSpeaking(false);
-      }
+      this.setSpeaking(false);
+      this.reportFailure('no-synthesis', 'speech-synthesis-unsupported', text);
       return;
     }
 
     const doSpeak = () => {
+      if (gen !== this.speakGen) return;
       try {
         const utter = new SpeechSynthesisUtterance(text);
         utter.lang = 'en-US';
@@ -358,45 +412,79 @@ class VoiceEngine {
         if (voice) {
           utter.voice = voice;
         }
+        this.activeUtterance = utter;
 
         let started = false;
-        utter.onstart = () => {
-          started = true;
+        const clearWatchdog = () => {
           if (this.watchdogTimer !== null) {
             window.clearTimeout(this.watchdogTimer);
             this.watchdogTimer = null;
           }
         };
-        utter.onend = () => this.setSpeaking(false);
-        utter.onerror = () => {
-          if (!started && fallbackWord) {
-            void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
-          } else {
-            this.setSpeaking(false);
+
+        utter.onstart = () => {
+          if (gen !== this.speakGen) return;
+          started = true;
+          clearWatchdog();
+        };
+        utter.onend = () => {
+          if (gen !== this.speakGen) return;
+          clearWatchdog();
+          this.clearActiveUtterance();
+          this.markSpoken();
+          this.setSpeaking(false);
+        };
+        utter.onerror = (event?: { error?: string }) => {
+          if (gen !== this.speakGen) return;
+          clearWatchdog();
+          this.clearActiveUtterance();
+          this.setSpeaking(false);
+          const code = typeof event?.error === 'string' && event.error ? event.error : 'unknown';
+          if (BENIGN_SYNTH_ERROR_CODES.has(code)) {
+            this.lastOutcome = 'cancelled';
+            return;
           }
+          this.reportFailure('synthesis-error', code, text);
         };
 
-        if (fallbackWord) {
-          this.watchdogTimer = window.setTimeout(() => {
-            this.watchdogTimer = null;
-            if (!started) {
-              try {
-                window.speechSynthesis.cancel();
-              } catch {
-                // Ignore
-              }
-              void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
-            }
-          }, 300);
-        }
+        // Headless / voiceless browsers may never fire onstart: release OST ducking AND report it
+        this.watchdogTimer = window.setTimeout(() => {
+          this.watchdogTimer = null;
+          if (gen !== this.speakGen || started) return;
+          let audiblyPending = false;
+          try {
+            audiblyPending = window.speechSynthesis.speaking;
+          } catch {
+            audiblyPending = false;
+          }
+          if (audiblyPending) {
+            // Engine is talking but dropped onstart: keep the duck; onend / the speaking safety
+            // net (re-arms while speechSynthesis.speaking) releases it when speech finishes.
+            started = true;
+            return;
+          }
+          this.clearActiveUtterance();
+          try {
+            window.speechSynthesis.cancel();
+          } catch {
+            // cancel() on a dead engine has nothing left to stop
+          }
+          this.setSpeaking(false);
+          this.reportFailure('start-timeout', 'onstart-timeout', text);
+        }, SYNTH_START_WATCHDOG_MS);
 
         window.speechSynthesis.speak(utter);
-      } catch {
-        if (fallbackWord) {
-          void this.playDictionaryWord(fallbackWord).then((p) => this.releaseUnless(p));
-        } else {
-          this.setSpeaking(false);
+      } catch (err) {
+        if (gen !== this.speakGen) return;
+        // Disarm the start watchdog so a thrown speak() is reported exactly once
+        if (this.watchdogTimer !== null) {
+          window.clearTimeout(this.watchdogTimer);
+          this.watchdogTimer = null;
         }
+        this.clearActiveUtterance();
+        this.setSpeaking(false);
+        const code = err instanceof Error && err.name ? err.name : 'speak-threw';
+        this.reportFailure('speak-threw', code, text);
       }
     };
 

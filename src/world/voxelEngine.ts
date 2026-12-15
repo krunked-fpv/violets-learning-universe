@@ -8,6 +8,7 @@ import {
   BUILD_CAMERA_POS,
   BUILD_CAMERA_TARGET,
   BuildTerrace3D,
+  TERRACE_CENTER,
 } from './buildTerrace';
 import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
 import { buildFrostcrystalIsland } from './frostcrystalIsland';
@@ -43,6 +44,50 @@ export interface VoxelEngineTelemetry {
   pointLightCount: number;
   patrolVerified: boolean;
   cutawayOpen: boolean;
+}
+
+export interface QaProjectedPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly onScreen: boolean;
+}
+
+export interface VoxelEngineQaSceneSnapshot {
+  readonly landmarks: readonly (QaProjectedPoint & { readonly id: string; readonly arenaIndex: number })[];
+  readonly pets: readonly (QaProjectedPoint & {
+    readonly id: string;
+    readonly name: string;
+    readonly visible: boolean;
+    readonly chirping: boolean;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+  })[];
+  readonly toys: readonly (QaProjectedPoint & {
+    readonly id: string;
+    readonly kind: string;
+    readonly unlocked: boolean;
+    readonly active: boolean;
+  })[];
+  readonly cabinRoof: QaProjectedPoint & { readonly cutawayOpen: boolean; readonly cutawayT: number };
+  readonly terracePadCells: readonly (QaProjectedPoint & { readonly gx: number; readonly gz: number })[];
+  readonly terraceBlocks: readonly (QaProjectedPoint & {
+    readonly gx: number;
+    readonly gy: number;
+    readonly gz: number;
+    readonly type: string;
+  })[];
+  readonly emotes: { readonly hearts: number; readonly stars: number; readonly particles: number };
+  readonly crownVisible: boolean;
+  readonly mosaicPixels: string;
+  readonly camera: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly tx: number;
+    readonly ty: number;
+    readonly tz: number;
+  };
 }
 
 interface Canvas2DFirework {
@@ -201,6 +246,215 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
 }
 
+export interface PeekPillPlacement {
+  readonly visible: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+/**
+ * Projects and clamps the Cabin Cutaway "Peek Inside" pill into the visible viewport safe zone,
+ * accounting for its `translate(-50%, -100%)` anchor so it never clips off the left/right edges
+ * on portrait viewports (600x1024) or collides with the Top HUD / Bottom Dock.
+ */
+export function computePeekPillPosition(params: {
+  ndcX: number;
+  ndcY: number;
+  ndcZ: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  pillWidth: number;
+  pillHeight: number;
+}): PeekPillPlacement {
+  const { ndcX, ndcY, ndcZ, viewportWidth: w, viewportHeight: h, pillWidth, pillHeight } = params;
+  const onScreen = ndcZ >= -1 && ndcZ <= 1 && Math.abs(ndcX) < 0.98 && Math.abs(ndcY) < 0.98;
+  if (!onScreen || w <= 0 || h <= 0) {
+    return { visible: false, x: 0, y: 0, left: 0, right: 0, top: 0, bottom: 0 };
+  }
+  const marginX = 12;
+  const topSafe = w <= 1040 ? 74 : 82;
+  const bottomSafe = 96;
+  const halfW = pillWidth / 2;
+  const minX = halfW + marginX;
+  const maxX = Math.max(minX, w - halfW - marginX);
+  const rawX = (ndcX * 0.5 + 0.5) * w;
+  const x = Math.max(minX, Math.min(maxX, rawX));
+
+  const minY = topSafe + pillHeight;
+  const maxY = Math.max(minY, h - bottomSafe);
+  const rawY = (-ndcY * 0.5 + 0.5) * h;
+  const y = Math.max(minY, Math.min(maxY, rawY));
+
+  return {
+    visible: true,
+    x,
+    y,
+    left: x - halfW,
+    right: x + halfW,
+    top: y - pillHeight,
+    bottom: y,
+  };
+}
+
+export interface Rect2D {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+export interface Safe2DLandmarkNode {
+  readonly arenaIndex: number;
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  readonly label: string;
+  readonly icon: string;
+  readonly color: string;
+  readonly circleRect: Rect2D;
+  readonly labelCenterY: number;
+  readonly labelRect: Rect2D;
+}
+
+export interface Safe2DPetNode {
+  readonly index: number;
+  readonly x: number;
+  readonly y: number;
+  readonly r: number;
+  readonly rect: Rect2D;
+}
+
+export interface Safe2DLayout {
+  readonly cx: number;
+  readonly iy: number;
+  readonly scale: number;
+  readonly meadowRx: number;
+  readonly meadowRy: number;
+  readonly meadowCy: number;
+  readonly easelX: number;
+  readonly easelY: number;
+  readonly easelSize: number;
+  readonly easelFrameRect: Rect2D;
+  readonly landmarks: readonly Safe2DLandmarkNode[];
+  readonly pets: readonly Safe2DPetNode[];
+  readonly crownCenterY: number;
+  readonly crownRect: Rect2D;
+}
+
+const SAFE_2D_LANDMARKS = [
+  { arenaIndex: 0, dx: 0, dy: -56, label: 'Beacon', icon: 'B', color: '#f472b6' },
+  { arenaIndex: 1, dx: -184, dy: -48, label: '1. Forge', icon: '1', color: '#c084fc' },
+  { arenaIndex: 2, dx: 156, dy: -58, label: '2. Clock', icon: '2', color: '#fbbf24' },
+  { arenaIndex: 3, dx: 242, dy: 26, label: '3. Quarry', icon: '3', color: '#38bdf8' },
+  { arenaIndex: 4, dx: 132, dy: 68, label: '4. Dome', icon: '4', color: '#34d399' },
+  { arenaIndex: 5, dx: -134, dy: 62, label: '5. Cabin', icon: '5', color: '#f472b6' },
+] as const;
+
+/**
+ * Pure non-overlapping geometry layout for the 2D Safe illustrated island across desktop,
+ * landscape tablet (1024x600), and portrait tablet (600x1024) viewports.
+ */
+export function compute2DSafeLayout(
+  width: number,
+  height: number,
+  petCount: number,
+  bobOffset = 0,
+  petHops?: readonly number[],
+): Safe2DLayout {
+  const cx = width * 0.5;
+  const cy = height * 0.53;
+  const scale = Math.min(1.45, Math.min((width - 36) / 660, (height - 200) / 400));
+  const safeScale = Math.max(0.45, scale);
+  const iy = cy + bobOffset;
+
+  const meadowRx = 315 * safeScale;
+  const meadowRy = 112 * safeScale;
+  const meadowCy = iy + 12 * safeScale;
+
+  const easelSize = 46 * safeScale;
+  const easelX = cx - 262 * safeScale;
+  const easelY = iy + 20 * safeScale;
+  const framePad = Math.max(3, 4 * safeScale);
+  const easelFrameRect: Rect2D = {
+    left: easelX - framePad,
+    top: easelY - framePad,
+    right: easelX + easelSize + framePad,
+    bottom: easelY + easelSize + framePad,
+  };
+
+  const labelFontPx = Math.max(11, Math.round(12.5 * safeScale));
+  const labelPillH = Math.max(18, Math.round(labelFontPx + 7));
+  const landmarks: Safe2DLandmarkNode[] = SAFE_2D_LANDMARKS.map((n) => {
+    const x = cx + n.dx * safeScale;
+    const y = iy + n.dy * safeScale;
+    const r = 27 * safeScale;
+    const labelW = Math.max(58, Math.round((n.label.length + 2) * (labelFontPx * 0.6) + 14));
+    const labelCenterY = y + r + Math.max(13, Math.round(15 * safeScale));
+    return {
+      arenaIndex: n.arenaIndex,
+      x,
+      y,
+      r,
+      label: n.label,
+      icon: n.icon,
+      color: n.color,
+      circleRect: { left: x - r, top: y - r, right: x + r, bottom: y + r },
+      labelCenterY,
+      labelRect: {
+        left: x - labelW / 2,
+        top: labelCenterY - labelPillH / 2,
+        right: x + labelW / 2,
+        bottom: labelCenterY + labelPillH / 2,
+      },
+    };
+  });
+
+  const petR = 11.5 * safeScale;
+  const petSpacing = 28 * safeScale;
+  const clampedPets = Math.max(0, petCount);
+  const pets: Safe2DPetNode[] = Array.from({ length: clampedPets }, (_, idx) => {
+    const px = cx + (idx - (clampedPets - 1) / 2) * petSpacing;
+    const hop = Math.min(7.5 * safeScale, Math.max(0, petHops?.[idx] ?? 0));
+    const py = iy + 42 * safeScale - hop;
+    return {
+      index: idx,
+      x: px,
+      y: py,
+      r: petR,
+      rect: { left: px - petR, top: py - petR, right: px + petR, bottom: py + petR },
+    };
+  });
+
+  const crownCenterY = iy - 114 * safeScale;
+  const crownRect: Rect2D = {
+    left: cx - 22 * safeScale,
+    top: crownCenterY - 16 * safeScale,
+    right: cx + 22 * safeScale,
+    bottom: crownCenterY + 12 * safeScale,
+  };
+
+  return {
+    cx,
+    iy,
+    scale: safeScale,
+    meadowRx,
+    meadowRy,
+    meadowCy,
+    easelX,
+    easelY,
+    easelSize,
+    easelFrameRect,
+    landmarks,
+    pets,
+    crownCenterY,
+    crownRect,
+  };
+}
+
 export function detectAutoQualityTier(): ResolvedQualityTier {
   if (typeof navigator === 'undefined') return 'ultra-4k';
   const ua = navigator.userAgent || '';
@@ -281,6 +535,7 @@ export class VoxelEngine {
   private cutawayOpen = false;
   private cutawayT = 0;
   private peekPill: HTMLButtonElement | null = null;
+  private peekPillSize = { w: 136, h: 48 };
 
   // 2D Safe Fallback Canvas state
   private fallbackCanvas: HTMLCanvasElement | null = null;
@@ -359,6 +614,143 @@ export class VoxelEngine {
       pointLightCount: t?.pointLightCount ?? 0,
       patrolVerified: this.island?.patrolGraph.verified ?? false,
       cutawayOpen: this.cutawayOpen,
+    };
+  }
+
+  /** Strictly read-only viewport projections & live scene metrics for QA observation. */
+  public getQaSceneSnapshot(): VoxelEngineQaSceneSnapshot {
+    const emptyCam = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 };
+    const offScreen: QaProjectedPoint = { x: -1, y: -1, onScreen: false };
+
+    if (this.activeTier === '2d-safe' && this.fallbackCanvas) {
+      const rect = this.fallbackCanvas.getBoundingClientRect();
+      const sx = rect.width / Math.max(1, this.fallbackCanvas.width);
+      const sy = rect.height / Math.max(1, this.fallbackCanvas.height);
+      const landmarks = this.fallbackHotspots.map((spot) => ({
+        id: `arena-${spot.arenaIndex}`,
+        arenaIndex: spot.arenaIndex,
+        x: Math.round((rect.left + spot.x * sx) * 10) / 10,
+        y: Math.round((rect.top + spot.y * sy) * 10) / 10,
+        onScreen: true,
+      }));
+      return {
+        landmarks,
+        pets: [],
+        toys: [],
+        cabinRoof: { ...offScreen, cutawayOpen: false, cutawayT: 0 },
+        terracePadCells: [],
+        terraceBlocks: [],
+        emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
+        crownVisible: this.completedArenas.size >= 5,
+        mosaicPixels: this.mosaicPixels,
+        camera: emptyCam,
+      };
+    }
+
+    if (!this.renderer || !this.camera || !this.island) {
+      return {
+        landmarks: [],
+        pets: [],
+        toys: [],
+        cabinRoof: { ...offScreen, cutawayOpen: this.cutawayOpen, cutawayT: this.cutawayT },
+        terracePadCells: [],
+        terraceBlocks: [],
+        emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
+        crownVisible: false,
+        mosaicPixels: this.mosaicPixels,
+        camera: emptyCam,
+      };
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const cam = this.camera;
+    const projectWorld = (worldPos: THREE.Vector3): QaProjectedPoint => {
+      const v = this.tmpVec.copy(worldPos).project(cam);
+      const x = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+      const y = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+      const onScreen = v.z >= -1 && v.z <= 1 && x >= rect.left + 2 && x <= rect.right - 2 && y >= rect.top + 2 && y <= rect.bottom - 2;
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, onScreen };
+    };
+    const worldCenter = new THREE.Vector3();
+
+    const landmarks = this.island.landmarks.map((lm) => {
+      lm.hitCollider.updateWorldMatrix(true, false);
+      lm.hitCollider.getWorldPosition(worldCenter);
+      return { id: lm.id, arenaIndex: lm.arenaIndex, ...projectWorld(worldCenter) };
+    });
+
+    const pets = this.pets.map((p) => {
+      p.hitCollider.updateWorldMatrix(true, false);
+      p.hitCollider.getWorldPosition(worldCenter);
+      return {
+        id: p.id,
+        name: p.name,
+        visible: p.root.visible,
+        chirping: p.chirpTimer > 0,
+        worldX: Math.round(p.root.position.x * 100) / 100,
+        worldY: Math.round(p.root.position.y * 100) / 100,
+        worldZ: Math.round(p.root.position.z * 100) / 100,
+        ...projectWorld(worldCenter),
+      };
+    });
+
+    const toys = this.island.toys.map((t) => {
+      t.hitCollider.updateWorldMatrix(true, false);
+      t.hitCollider.getWorldPosition(worldCenter);
+      const unlocked = !t.decorId || this.unlockedDecor.has(t.decorId);
+      const active = (this.toyTimers.get(t.id) ?? 0) > 0;
+      return { id: t.id, kind: t.kind, unlocked, active, ...projectWorld(worldCenter) };
+    });
+
+    this.island.cabinCutaway.hitCollider.updateWorldMatrix(true, false);
+    this.island.cabinCutaway.hitCollider.getWorldPosition(worldCenter);
+    const cabinRoof = {
+      ...projectWorld(worldCenter),
+      cutawayOpen: this.cutawayOpen,
+      cutawayT: Math.round(this.cutawayT * 100) / 100,
+    };
+
+    const sampleCoords: [number, number][] = [
+      [2, 2], [4, 4], [5, 5], [6, 5], [7, 5], [5, 6], [6, 6], [7, 6], [8, 7], [9, 8],
+    ];
+    const terracePadCells = this.buildTerrace
+      ? sampleCoords.map(([gx, gz]) => {
+          this.buildTerrace!.cellToWorld(gx, 0, gz, worldCenter);
+          worldCenter.y = TERRACE_CENTER.y + 0.01;
+          return { gx, gz, ...projectWorld(worldCenter) };
+        })
+      : [];
+
+    const terraceBlocks = this.buildTerrace
+      ? this.placedBlocks.slice(0, 32).map((b) => {
+          this.buildTerrace!.cellToWorld(b.x, b.y, b.z, worldCenter);
+          return { gx: b.x, gy: b.y, gz: b.z, type: b.type, ...projectWorld(worldCenter) };
+        })
+      : [];
+
+    const tgt = this.controls?.target;
+    return {
+      landmarks,
+      pets,
+      toys,
+      cabinRoof,
+      terracePadCells,
+      terraceBlocks,
+      emotes: {
+        hearts: this.hearts.length,
+        stars: this.stars.length,
+        particles: this.particles.length,
+      },
+      crownVisible: this.island.crownGroup.visible,
+      mosaicPixels: this.mosaicPixels,
+      camera: {
+        x: Math.round(cam.position.x * 100) / 100,
+        y: Math.round(cam.position.y * 100) / 100,
+        z: Math.round(cam.position.z * 100) / 100,
+        tx: Math.round((tgt?.x ?? 0) * 100) / 100,
+        ty: Math.round((tgt?.y ?? 0) * 100) / 100,
+        tz: Math.round((tgt?.z ?? 0) * 100) / 100,
+      },
     };
   }
 
@@ -568,6 +960,7 @@ export class VoxelEngine {
     this.cutawayOpen = false;
     this.cutawayT = 0;
     this.peekPill = null;
+    this.peekPillSize = { w: 136, h: 48 };
     this.camLerpPos = null;
     this.camLerpTarget = null;
     this.zoomGoal = null;
@@ -1492,6 +1885,21 @@ export class VoxelEngine {
     this.container.appendChild(pill);
     this.peekPill = pill;
     this.refreshPeekPill();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!this.disposed) this.measurePeekPill();
+      });
+    }
+  }
+
+  private measurePeekPill(): void {
+    const pill = this.peekPill;
+    if (!pill || pill.style.display === 'none') return;
+    const w = pill.offsetWidth;
+    const h = pill.offsetHeight;
+    if (w > 0 && h > 0) {
+      this.peekPillSize = { w, h };
+    }
   }
 
   private refreshPeekPill(): void {
@@ -1500,6 +1908,7 @@ export class VoxelEngine {
       ? `${icon('home', 14)}<span>Close Roof</span>`
       : `${icon('eye', 14)}<span>Peek Inside</span>`;
     this.peekPill.setAttribute('aria-pressed', this.cutawayOpen ? 'true' : 'false');
+    this.measurePeekPill();
   }
 
   private applySkyAppearance(): void {
@@ -1861,6 +2270,7 @@ export class VoxelEngine {
           this.controls.target.copy(hero.target);
         }
       }
+      this.measurePeekPill();
     }
     if (this.fallbackCanvas) {
       this.fallbackCanvas.width = width;
@@ -1904,10 +2314,14 @@ export class VoxelEngine {
     if (!ctx || !canvas) return;
     const w = canvas.width;
     const h = canvas.height;
-    const cx = w * 0.5;
-    const cy = h * 0.54;
-    const scale = Math.min(w / 920, h / 600);
     const isDay = this.skyMode === 'day';
+
+    const petsArr = Array.from(this.unlockedPets);
+    const baseScale = Math.max(0.45, Math.min(1.45, Math.min((w - 36) / 660, (h - 200) / 400)));
+    const bob = Math.sin(this.elapsed * 1.4) * 5 * baseScale;
+    const petHops = petsArr.map((_, idx) => Math.abs(Math.sin(this.elapsed * 3.5 + idx)) * 7.5 * baseScale);
+    const layout = compute2DSafeLayout(w, h, petsArr.length, bob, petHops);
+    const { cx, iy, scale } = layout;
 
     // Sky gradient
     const grad = ctx.createLinearGradient(0, 0, 0, h);
@@ -1956,38 +2370,34 @@ export class VoxelEngine {
     }
 
     // Island rock underside polygon
-    const bob = Math.sin(this.elapsed * 1.4) * 5 * scale;
-    const iy = cy + bob;
     ctx.fillStyle = '#4c2c7a';
     ctx.beginPath();
-    ctx.moveTo(cx - 290 * scale, iy + 18 * scale);
-    ctx.lineTo(cx + 290 * scale, iy + 18 * scale);
-    ctx.lineTo(cx + 125 * scale, iy + 145 * scale);
-    ctx.lineTo(cx, iy + 195 * scale);
-    ctx.lineTo(cx - 125 * scale, iy + 145 * scale);
+    ctx.moveTo(cx - 300 * scale, iy + 22 * scale);
+    ctx.lineTo(cx + 300 * scale, iy + 22 * scale);
+    ctx.lineTo(cx + 130 * scale, iy + 152 * scale);
+    ctx.lineTo(cx, iy + 202 * scale);
+    ctx.lineTo(cx - 130 * scale, iy + 152 * scale);
     ctx.closePath();
     ctx.fill();
 
     // Cascading waterfall ribbons
     ctx.fillStyle = 'rgba(125, 211, 252, 0.75)';
-    ctx.fillRect(cx + 215 * scale, iy + 22 * scale, 22 * scale, 150 * scale);
-    ctx.fillRect(cx - 245 * scale, iy + 22 * scale, 18 * scale, 135 * scale);
+    ctx.fillRect(cx + 225 * scale, iy + 24 * scale, 22 * scale, 150 * scale);
+    ctx.fillRect(cx - 255 * scale, iy + 24 * scale, 18 * scale, 135 * scale);
 
     // Snow meadow top ellipse
     ctx.fillStyle = '#f4f1ff';
     ctx.beginPath();
-    ctx.ellipse(cx, iy + 12 * scale, 300 * scale, 95 * scale, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, layout.meadowCy, layout.meadowRx, layout.meadowRy, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#c4b5fd';
     ctx.lineWidth = 4 * scale;
     ctx.stroke();
 
-    // Mini 16x16 mosaic easel preview on left side
-    const ex = cx - 195 * scale;
-    const ey = iy + 10 * scale;
-    const es = 48 * scale;
+    // Mini 16x16 mosaic easel preview on western terrace (clear of Forge & Cabin)
+    const { easelX: ex, easelY: ey, easelSize: es, easelFrameRect: ef } = layout;
     ctx.fillStyle = '#fbbf24';
-    ctx.fillRect(ex - 4, ey - 4, es + 8, es + 8);
+    ctx.fillRect(ef.left, ef.top, ef.right - ef.left, ef.bottom - ef.top);
     const cell = es / 16;
     for (let i = 0; i < 256; i++) {
       const pi = parseInt(this.mosaicPixels.charAt(i) || '0', 10);
@@ -1995,27 +2405,17 @@ export class VoxelEngine {
       ctx.fillRect(ex + (i % 16) * cell, ey + Math.floor(i / 16) * cell, cell + 0.5, cell + 0.5);
     }
 
-    // Clickable landmarks
-    const nodes = [
-      { arenaIndex: 0, dx: 0, dy: -22, label: 'Beacon', icon: 'B', color: '#f472b6' },
-      { arenaIndex: 1, dx: -170, dy: -46, label: '1. Forge', icon: '1', color: '#c084fc' },
-      { arenaIndex: 2, dx: 145, dy: -60, label: '2. Clock', icon: '2', color: '#fbbf24' },
-      { arenaIndex: 3, dx: 205, dy: 12, label: '3. Quarry', icon: '3', color: '#38bdf8' },
-      { arenaIndex: 4, dx: 95, dy: 55, label: '4. Dome', icon: '4', color: '#34d399' },
-      { arenaIndex: 5, dx: -125, dy: 45, label: '5. Cabin', icon: '5', color: '#f472b6' },
-    ];
+    // Clickable landmarks with frosted dark label pills (AA/AAA legible in Day & Aurora)
     this.fallbackHotspots = [];
-    for (const n of nodes) {
-      const nx = cx + n.dx * scale;
-      const ny = iy + n.dy * scale;
+    const labelFontPx = Math.max(11, Math.round(12.5 * scale));
+    for (const n of layout.landmarks) {
       const done =
         n.arenaIndex === 0 ? this.readyCheckDone : this.completedArenas.has(n.arenaIndex);
-      const r = 30 * scale;
       this.fallbackHotspots.push({
         arenaIndex: n.arenaIndex,
-        x: nx,
-        y: ny,
-        r,
+        x: n.x,
+        y: n.y,
+        r: n.r,
         label: n.label,
         icon: n.icon,
         color: n.color,
@@ -2023,24 +2423,45 @@ export class VoxelEngine {
 
       ctx.fillStyle = done ? '#fbbf24' : n.color;
       ctx.beginPath();
-      ctx.arc(nx, ny, r, 0, Math.PI * 2);
+      ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 3;
       ctx.stroke();
 
       ctx.fillStyle = done ? '#1a0d2e' : '#ffffff';
-      ctx.font = `800 ${Math.round(20 * scale)}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.font = `800 ${Math.round(19 * scale)}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(n.icon, nx, ny);
+      ctx.fillText(n.icon, n.x, n.y);
 
-      ctx.fillStyle = isDay ? '#2e1065' : '#ffffff';
-      ctx.font = `700 ${Math.max(11, Math.round(13 * scale))}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.fillText(done ? `${n.label} *` : n.label, nx, ny + r + 14 * scale);
+      const text = done ? `${n.label} *` : n.label;
+      ctx.font = `700 ${labelFontPx}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
+      const pillW = Math.min(
+        n.labelRect.right - n.labelRect.left,
+        Math.max(48, Math.ceil(ctx.measureText(text).width) + 14),
+      );
+      const pillH = n.labelRect.bottom - n.labelRect.top;
+      const pillX = n.x - pillW / 2;
+      const pillY = n.labelCenterY - pillH / 2;
+      const rad = pillH / 2;
+      ctx.fillStyle = 'rgba(18, 16, 36, 0.86)';
+      ctx.beginPath();
+      ctx.moveTo(pillX + rad, pillY);
+      ctx.lineTo(pillX + pillW - rad, pillY);
+      ctx.arcTo(pillX + pillW, pillY, pillX + pillW, pillY + rad, rad);
+      ctx.arcTo(pillX + pillW, pillY + pillH, pillX + pillW - rad, pillY + pillH, rad);
+      ctx.lineTo(pillX + rad, pillY + pillH);
+      ctx.arcTo(pillX, pillY + pillH, pillX, pillY + rad, rad);
+      ctx.arcTo(pillX, pillY, pillX + rad, pillY, rad);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = done ? '#fde68a' : '#f8f7ff';
+      ctx.fillText(text, n.x, n.labelCenterY + 0.5);
     }
 
-    // Hopping unlocked pets (clean colored companion medallions)
+    // Hopping unlocked pets on the central snow promenade (clear of Beacon, Cabin & Dome)
     const petColors: Record<string, string> = {
       pip: '#f9a8d4',
       mochi: '#c084fc',
@@ -2049,26 +2470,25 @@ export class VoxelEngine {
       clover: '#f472b6',
       sparkle: '#fbbf24',
     };
-    const petsArr = Array.from(this.unlockedPets);
-    petsArr.forEach((pid, idx) => {
-      const px = cx - 90 * scale + idx * 38 * scale;
-      const hop = Math.abs(Math.sin(this.elapsed * 3.5 + idx)) * 10 * scale;
-      const py = iy + 20 * scale - hop;
+    layout.pets.forEach((pNode, idx) => {
+      const pid = petsArr[idx] ?? 'pip';
       ctx.fillStyle = petColors[pid] ?? '#c084fc';
       ctx.beginPath();
-      ctx.arc(px, py, 12 * scale, 0, Math.PI * 2);
+      ctx.arc(pNode.x, pNode.y, pNode.r, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.fillStyle = '#1a0d2e';
-      ctx.font = `800 ${Math.round(11 * scale)}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.fillText(pid.slice(0, 1).toUpperCase(), px, py + 1);
+      ctx.font = `800 ${Math.max(10, Math.round(11 * scale))}px "Plus Jakarta Sans Variable", -apple-system, BlinkMacSystemFont, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(pid.slice(0, 1).toUpperCase(), pNode.x, pNode.y + 0.5);
     });
 
     // Frostcrystal Crown badge at 5/5 stars
     if (this.completedArenas.size >= 5) {
-      const cyCrown = iy - 108 * scale + Math.sin(this.elapsed * 3) * 6;
+      const cyCrown = layout.crownCenterY + Math.sin(this.elapsed * 3) * 4 * scale;
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath();
       ctx.moveTo(cx - 22 * scale, cyCrown + 12 * scale);
@@ -2280,15 +2700,34 @@ export class VoxelEngine {
     const v = this.tmpVec.copy(island.cabinCutaway.pillAnchor).project(camera);
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
-    const onScreen = v.z < 1 && Math.abs(v.x) < 0.96 && Math.abs(v.y) < 0.96;
-    if (!onScreen) {
+    const pre = computePeekPillPosition({
+      ndcX: v.x,
+      ndcY: v.y,
+      ndcZ: v.z,
+      viewportWidth: w,
+      viewportHeight: h,
+      pillWidth: this.peekPillSize.w,
+      pillHeight: this.peekPillSize.h,
+    });
+    if (!pre.visible) {
       if (pill.style.display !== 'none') pill.style.display = 'none';
       return;
     }
-    if (pill.style.display === 'none') pill.style.display = 'inline-flex';
-    const x = (v.x * 0.5 + 0.5) * w;
-    const y = Math.max(10, Math.min(h - 128, (-v.y * 0.5 + 0.5) * h));
-    pill.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+    let placement = pre;
+    if (pill.style.display === 'none') {
+      pill.style.display = 'inline-flex';
+      this.measurePeekPill();
+      placement = computePeekPillPosition({
+        ndcX: v.x,
+        ndcY: v.y,
+        ndcZ: v.z,
+        viewportWidth: w,
+        viewportHeight: h,
+        pillWidth: this.peekPillSize.w,
+        pillHeight: this.peekPillSize.h,
+      });
+    }
+    pill.style.transform = `translate(-50%, -100%) translate(${placement.x.toFixed(1)}px, ${placement.y.toFixed(1)}px)`;
   }
 
   private updateToys(dt: number, island: IslandSpec): void {

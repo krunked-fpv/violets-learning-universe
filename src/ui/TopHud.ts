@@ -127,16 +127,19 @@ export class TopHudController {
     `;
 
     // 2) Subtle 5/5 Crown Celebration Toast-Capsule (only when 5/5 earned, never crowds top-center)
+    const appRoot = this.bannerEl.closest('#app');
     if (stars >= 5) {
       this.bannerEl.hidden = false;
+      appRoot?.classList.add('has-crown-banner');
       this.bannerEl.innerHTML = `
         <div class="crown-glass-pill">
           ${icon('crown', 15, 'icon-gold')}
-          <span>Frostcrystal Crown Ignited &middot; Free Creative Time Unlocked</span>
+          <span>Frostcrystal Crown Ignited &middot; 30+ Min Free Creative Time Unlocked</span>
         </div>
       `;
     } else {
       this.bannerEl.hidden = true;
+      appRoot?.classList.remove('has-crown-banner');
       this.bannerEl.innerHTML = '';
     }
 
