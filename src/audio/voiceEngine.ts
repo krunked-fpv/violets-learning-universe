@@ -8,6 +8,9 @@
  *    (b) Flexible en-US / en_US voice matching without forcing broken voices when getVoices() is empty
  *    (c) Generation-guarded utterance lifecycle + watchdog that always releases OST voice ducking
  *        without firing external network probes (zero ERR_NAME_NOT_RESOLVED / 404 console errors).
+ * 3) Failures are never silent: missing synthesis, synthesis errors, start timeouts and thrown
+ *    speak() calls are classified, counted in read-only diagnostics, and broadcast to
+ *    `onVoiceFailure` subscribers so the UI can tell the child / grown-up the voice did not play.
  */
 
 export interface SpeakOptions {
@@ -15,6 +18,39 @@ export interface SpeakOptions {
   pitch?: number;
   /** Single spelling word hint for manifest clip playback */
   wordHint?: string;
+}
+
+export type VoiceFailureReason = 'no-synthesis' | 'synthesis-error' | 'start-timeout' | 'speak-threw';
+
+export interface VoiceFailure {
+  readonly reason: VoiceFailureReason;
+  /** SpeechSynthesisErrorEvent.error code (or a short engine code) */
+  readonly errorCode: string;
+  readonly text: string;
+  readonly at: number;
+}
+
+export type VoiceOutcome = 'idle' | 'speaking' | 'spoken' | 'cancelled' | 'failed';
+
+export interface VoiceDiagnostics {
+  readonly lastOutcome: VoiceOutcome;
+  readonly lastFailureReason: VoiceFailureReason | null;
+  readonly lastErrorCode: string;
+  readonly failureCount: number;
+  readonly spokenCount: number;
+  readonly synthesisAvailable: boolean;
+  readonly manifestClipCount: number;
+}
+
+/** Error codes Chromium / WebKit raise when WE cancel or replace an utterance — not real failures. */
+const BENIGN_SYNTH_ERROR_CODES = new Set(['canceled', 'interrupted']);
+
+/** Calm, spoiler-free copy for a voice failure (never repeats the spelling word itself). */
+export function describeVoiceFailure(reason: VoiceFailureReason): string {
+  if (reason === 'no-synthesis') {
+    return "Spoken words aren't available on this device. A grown-up can read the word aloud.";
+  }
+  return "The voice didn't play. Tap Hear Again, or a grown-up can read the word aloud.";
 }
 
 const SYNTH_START_WATCHDOG_MS = 450;
@@ -35,6 +71,13 @@ class VoiceEngine {
   private speaking = false;
   private speakingSafetyTimer: number | null = null;
   private speakingSince = 0;
+  // Observable failure handling (never silently swallow a voice that did not play)
+  private failureListeners = new Set<(failure: VoiceFailure) => void>();
+  private lastOutcome: VoiceOutcome = 'idle';
+  private lastFailureReason: VoiceFailureReason | null = null;
+  private lastErrorCode = '';
+  private failureCount = 0;
+  private spokenCount = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
@@ -43,6 +86,7 @@ class VoiceEngine {
         this.sharedAudio.preload = 'auto';
         this.sharedAudio.addEventListener?.('ended', () => {
           if (this.activeAudioGen === this.speakGen) {
+            this.markSpoken();
             this.setSpeaking(false);
           }
         });
@@ -95,6 +139,47 @@ class VoiceEngine {
 
   public isSpeaking(): boolean {
     return this.speaking;
+  }
+
+  /** Subscribe to voice failures (missing synthesis, synthesis errors, start timeouts). */
+  public onVoiceFailure(fn: (failure: VoiceFailure) => void): () => void {
+    this.failureListeners.add(fn);
+    return () => {
+      this.failureListeners.delete(fn);
+    };
+  }
+
+  /** Read-only snapshot for QA telemetry and the Settings drawer. */
+  public getDiagnostics(): VoiceDiagnostics {
+    return Object.freeze({
+      lastOutcome: this.lastOutcome,
+      lastFailureReason: this.lastFailureReason,
+      lastErrorCode: this.lastErrorCode,
+      failureCount: this.failureCount,
+      spokenCount: this.spokenCount,
+      synthesisAvailable: this.hasSynthesis(),
+      manifestClipCount: this.voiceManifest.size,
+    });
+  }
+
+  private markSpoken(): void {
+    this.spokenCount++;
+    this.lastOutcome = 'spoken';
+  }
+
+  /**
+   * Records + broadcasts a failure. Callers release speaking state BEFORE calling this so a
+   * throwing listener surfaces as a real (observable) error without leaving the OST ducked.
+   */
+  private reportFailure(reason: VoiceFailureReason, errorCode: string, text: string): void {
+    this.failureCount++;
+    this.lastOutcome = 'failed';
+    this.lastFailureReason = reason;
+    this.lastErrorCode = errorCode;
+    const failure: VoiceFailure = Object.freeze({ reason, errorCode, text, at: Date.now() });
+    for (const fn of [...this.failureListeners]) {
+      fn(failure);
+    }
   }
 
   private setSpeaking(on: boolean, text = ''): void {
@@ -187,6 +272,7 @@ class VoiceEngine {
 
   public stop(): void {
     this.haltPlayback();
+    if (this.lastOutcome === 'speaking') this.lastOutcome = 'cancelled';
     this.setSpeaking(false);
   }
 
@@ -284,6 +370,7 @@ class VoiceEngine {
     // Halt any previous clip without releasing the duck (no swell-then-duck flicker between words)
     this.haltPlayback();
     const gen = this.speakGen;
+    this.lastOutcome = 'speaking';
     this.setSpeaking(true, text);
 
     const singleWord = this.extractSingleWord(text, opts.wordHint);
@@ -310,6 +397,7 @@ class VoiceEngine {
     if (gen !== this.speakGen) return;
     if (!this.hasSynthesis()) {
       this.setSpeaking(false);
+      this.reportFailure('no-synthesis', 'speech-synthesis-unsupported', text);
       return;
     }
 
@@ -343,35 +431,60 @@ class VoiceEngine {
           if (gen !== this.speakGen) return;
           clearWatchdog();
           this.clearActiveUtterance();
+          this.markSpoken();
           this.setSpeaking(false);
         };
-        utter.onerror = () => {
+        utter.onerror = (event?: { error?: string }) => {
           if (gen !== this.speakGen) return;
           clearWatchdog();
           this.clearActiveUtterance();
           this.setSpeaking(false);
+          const code = typeof event?.error === 'string' && event.error ? event.error : 'unknown';
+          if (BENIGN_SYNTH_ERROR_CODES.has(code)) {
+            this.lastOutcome = 'cancelled';
+            return;
+          }
+          this.reportFailure('synthesis-error', code, text);
         };
 
-        // Release OST ducking cleanly if headless / silent browsers never fire onstart
+        // Headless / voiceless browsers may never fire onstart: release OST ducking AND report it
         this.watchdogTimer = window.setTimeout(() => {
           this.watchdogTimer = null;
           if (gen !== this.speakGen || started) return;
+          let audiblyPending = false;
+          try {
+            audiblyPending = window.speechSynthesis.speaking;
+          } catch {
+            audiblyPending = false;
+          }
+          if (audiblyPending) {
+            // Engine is talking but dropped onstart: keep the duck; onend / the speaking safety
+            // net (re-arms while speechSynthesis.speaking) releases it when speech finishes.
+            started = true;
+            return;
+          }
           this.clearActiveUtterance();
           try {
-            if (!window.speechSynthesis.speaking) {
-              window.speechSynthesis.cancel();
-            }
+            window.speechSynthesis.cancel();
           } catch {
-            // Ignore
+            // cancel() on a dead engine has nothing left to stop
           }
           this.setSpeaking(false);
+          this.reportFailure('start-timeout', 'onstart-timeout', text);
         }, SYNTH_START_WATCHDOG_MS);
 
         window.speechSynthesis.speak(utter);
-      } catch {
+      } catch (err) {
         if (gen !== this.speakGen) return;
+        // Disarm the start watchdog so a thrown speak() is reported exactly once
+        if (this.watchdogTimer !== null) {
+          window.clearTimeout(this.watchdogTimer);
+          this.watchdogTimer = null;
+        }
         this.clearActiveUtterance();
         this.setSpeaking(false);
+        const code = err instanceof Error && err.name ? err.name : 'speak-threw';
+        this.reportFailure('speak-threw', code, text);
       }
     };
 

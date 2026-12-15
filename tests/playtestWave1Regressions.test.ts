@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sfx } from '../src/audio/sfx';
-import { voiceEngine } from '../src/audio/voiceEngine';
+import { describeVoiceFailure, voiceEngine } from '../src/audio/voiceEngine';
 import { mountArena3NumberQuarry } from '../src/arenas/Arena3NumberQuarry';
 import { createDefaultState, tryAwardArenaStar, type UniverseState } from '../src/state/storage';
 import { applyHubChromeState } from '../src/ui/focusChrome';
@@ -112,6 +112,110 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
     } finally {
       (window as unknown as { speechSynthesis?: unknown }).speechSynthesis = prevSynth;
       (window as unknown as { SpeechSynthesisUtterance?: unknown }).SpeechSynthesisUtterance = prevUtter;
+    }
+  });
+
+  it('voiceEngine never fails silently: timeouts, synthesis errors and missing synthesis are reported', () => {
+    class FakeUtterance {
+      lang = '';
+      rate = 1;
+      pitch = 1;
+      voice: SpeechSynthesisVoice | null = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev?: { error?: string }) => void) | null = null;
+      constructor(public text: string) {}
+    }
+    const spoken: FakeUtterance[] = [];
+    const fakeSynth = {
+      speaking: false,
+      getVoices: () => [],
+      cancel: vi.fn(),
+      speak: vi.fn((u: FakeUtterance) => {
+        spoken.push(u);
+      }),
+    };
+    const win = window as unknown as Record<string, unknown>;
+    const hadSynth = 'speechSynthesis' in win;
+    const prevSynth = win.speechSynthesis;
+    const prevUtter = win.SpeechSynthesisUtterance;
+    win.speechSynthesis = fakeSynth;
+    win.SpeechSynthesisUtterance = FakeUtterance;
+
+    const failures: Array<{ reason: string; errorCode: string; text: string }> = [];
+    const off = voiceEngine.onVoiceFailure((f) => failures.push(f));
+    const base = voiceEngine.getDiagnostics();
+
+    try {
+      // (1) Headless engine never fires onstart -> duck released AND failure reported exactly once
+      voiceEngine.speak('cause', { wordHint: 'cause', rate: 0.85 });
+      expect(voiceEngine.isSpeaking()).toBe(true);
+      vi.advanceTimersByTime(600);
+      expect(voiceEngine.isSpeaking()).toBe(false);
+      expect(failures).toEqual([expect.objectContaining({ reason: 'start-timeout', text: 'cause' })]);
+      expect(voiceEngine.getDiagnostics()).toMatchObject({
+        lastOutcome: 'failed',
+        lastFailureReason: 'start-timeout',
+        failureCount: base.failureCount + 1,
+      });
+
+      // (2) Real synthesis error code is surfaced with its code
+      voiceEngine.speak('sauce', { wordHint: 'sauce' });
+      spoken[spoken.length - 1].onerror?.({ error: 'synthesis-failed' });
+      expect(voiceEngine.isSpeaking()).toBe(false);
+      expect(failures[1]).toMatchObject({ reason: 'synthesis-error', errorCode: 'synthesis-failed' });
+      vi.advanceTimersByTime(600);
+      expect(failures).toHaveLength(2); // watchdog disarmed: no duplicate report
+
+      // (3) Our own interruption is benign and NOT reported as a failure
+      voiceEngine.speak('haunt', { wordHint: 'haunt' });
+      spoken[spoken.length - 1].onerror?.({ error: 'interrupted' });
+      expect(failures).toHaveLength(2);
+      expect(voiceEngine.getDiagnostics().lastOutcome).toBe('cancelled');
+
+      // (4) Successful speech counts as spoken, with no failure
+      voiceEngine.speak('straw', { wordHint: 'straw' });
+      const ok = spoken[spoken.length - 1];
+      ok.onstart?.();
+      vi.advanceTimersByTime(600);
+      ok.onend?.();
+      expect(failures).toHaveLength(2);
+      expect(voiceEngine.getDiagnostics()).toMatchObject({
+        lastOutcome: 'spoken',
+        spokenCount: base.spokenCount + 1,
+      });
+
+      // (5) Engine audibly speaking but onstart dropped: keep duck, no false failure
+      fakeSynth.speaking = true;
+      voiceEngine.speak('crawl', { wordHint: 'crawl' });
+      vi.advanceTimersByTime(600);
+      expect(voiceEngine.isSpeaking()).toBe(true);
+      expect(failures).toHaveLength(2);
+      spoken[spoken.length - 1].onend?.();
+      expect(voiceEngine.isSpeaking()).toBe(false);
+      fakeSynth.speaking = false;
+
+      // (6) No speech synthesis at all -> explicit 'no-synthesis' failure, duck released
+      delete win.speechSynthesis;
+      voiceEngine.speak('hawk', { wordHint: 'hawk' });
+      expect(voiceEngine.isSpeaking()).toBe(false);
+      expect(failures[2]).toMatchObject({ reason: 'no-synthesis' });
+      expect(voiceEngine.getDiagnostics().synthesisAvailable).toBe(false);
+
+      // Failure copy is calm and spoiler-free (never repeats the spelling word)
+      for (const reason of ['no-synthesis', 'synthesis-error', 'start-timeout', 'speak-threw'] as const) {
+        const msg = describeVoiceFailure(reason);
+        expect(msg.length).toBeGreaterThan(10);
+        for (const item of CARTRIDGE_2026_12_14.spellingWords) {
+          expect(msg.toLowerCase()).not.toMatch(new RegExp(`\\b${item.word}\\b`));
+        }
+        expect(msg).not.toMatch(/[\u{1F000}-\u{1FAFF}\u{FE0F}]/u);
+      }
+    } finally {
+      off();
+      if (hadSynth) win.speechSynthesis = prevSynth;
+      else delete win.speechSynthesis;
+      win.SpeechSynthesisUtterance = prevUtter;
     }
   });
 

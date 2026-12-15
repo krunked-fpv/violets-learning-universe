@@ -5,7 +5,7 @@ import './styles/main.css';
 import { audioCore } from './audio/audioCore';
 import { cozyOst } from './audio/cozyOst';
 import { sfx } from './audio/sfx';
-import { voiceEngine } from './audio/voiceEngine';
+import { describeVoiceFailure, voiceEngine, type VoiceDiagnostics } from './audio/voiceEngine';
 import {
   applyFullWeeklyReset,
   applyResetDaily,
@@ -43,6 +43,8 @@ import { mountArena3NumberQuarry } from './arenas/Arena3NumberQuarry';
 import { mountArena4InsectDome } from './arenas/Arena4InsectDome';
 import { mountArena5CozyCabin } from './arenas/Arena5CozyCabin';
 import type { ArenaHostContext, MountedArena } from './arenas/types';
+
+const VOICE_FAILURE_TOAST_THROTTLE_MS = 15_000;
 
 export interface VioletQaSnapshot {
   readonly tier: 'ultra-4k' | 'tablet-cozy' | '2d-safe';
@@ -97,6 +99,7 @@ export interface KrunkedQaSnapshot extends VioletQaSnapshot {
     readonly ostLevel: number;
     readonly ostScheduling: boolean;
   };
+  readonly voice: VoiceDiagnostics;
   readonly coachRadar: {
     readonly spellingSlipCount: number;
     readonly cVsKSlipCount: number;
@@ -189,6 +192,13 @@ function bootUniverse(): void {
   const toast = (message: string, tone: 'sparkle' | 'warn' | 'gold' = 'sparkle') => {
     toastManager.show(message, tone);
   };
+  // A voice that did not play is surfaced (never silent), throttled so rapid word taps stay calm
+  let lastVoiceFailureToastAt = Number.NEGATIVE_INFINITY;
+  voiceEngine.onVoiceFailure((failure) => {
+    if (failure.at - lastVoiceFailureToastAt < VOICE_FAILURE_TOAST_THROTTLE_MS) return;
+    lastVoiceFailureToastAt = failure.at;
+    toast(describeVoiceFailure(failure.reason), 'warn');
+  });
 
   // Keyboard focus hand-off: remember which Hub control opened an overlay so focus returns to it
   let returnFocus: { root: HTMLElement; selector: string } | null = null;
@@ -741,6 +751,7 @@ function bootUniverse(): void {
           ostLevel: audioCore.getMusicLevel(),
           ostScheduling: cozyOst.isScheduling(),
         }),
+        voice: voiceEngine.getDiagnostics(),
         coachRadar: Object.freeze({
           spellingSlipCount: state.coachRadar.spellingSlips.reduce((s, r) => s + r.count, 0),
           cVsKSlipCount: state.coachRadar.spellingSlips.filter((r) => r.cVsKSlip).length,
