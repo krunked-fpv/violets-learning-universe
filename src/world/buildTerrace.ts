@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {
+  CROWN_BLOCKS,
   BUILD_GRID_X,
   BUILD_GRID_Y,
   BUILD_GRID_Z,
@@ -68,7 +69,17 @@ export const BUILD_BLOCK_CATALOG: readonly BuildBlockSpec[] = [
   { id: 'pink_heart', key: '7', label: 'Pink Heart', hex: 0xfb7185, css: '#fb7185', accent: '#fecdd3' },
 ] as const;
 
+export const BUILD_PALETTE: readonly BuildBlockSpec[] = [
+  ...BUILD_BLOCK_CATALOG,
+  { id: 'rainbow_prism', key: '8', label: 'Rainbow Prism', hex: 0x82ffef, css: '#82ffef', accent: '#ff92da' },
+  { id: 'star_bounce', key: '9', label: 'Star-Bounce Pad', hex: 0xff9d27, css: '#ff9d27', accent: '#fffad1' },
+  { id: 'chime_note', key: '0', label: 'Chime Note Block', hex: 0x668aff, css: '#668aff', accent: '#c2faff' },
+];
+
 const BLOCK_HEX_MAP: Record<BuildBlockType, number> = {
+  rainbow_prism: 0x82ffef,
+  star_bounce: 0xff9d27,
+  chime_note: 0x668aff,
   amethyst: 0xa855f7,
   rose_glow: 0xf472b6,
   snow_pine: 0x34d399,
@@ -109,6 +120,9 @@ export function placeBuildBlock(
   block: PlacedBlock,
   undoStack: readonly BuildUndoEntry[],
 ): BuildMutationResult {
+  if (CROWN_BLOCKS.some(id => id === block.type) && !state.vaultClaimed) {
+    return { ok: false, state, undoStack: [...undoStack], reason: 'Open the Crown Vault first' };
+  }
   if (!isValidBuildCoord(block.x, block.y, block.z)) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Out of terrace bounds' };
   }
@@ -264,7 +278,7 @@ export function clearAllBuildBlocks(
 export const TERRACE_CENTER = new THREE.Vector3(-2, 0.25, 23.25);
 export const BLOCK_SIZE = 0.5; // Exact 2x VOXEL_UNIT (12 * 0.50 = 6.00u grid aligned pixel-perfect to pad!)
 export const BUILD_CAMERA_POS = new THREE.Vector3(-2, 10.6, 35.45);
-export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.85, 22.75);
+export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.5, 23.65);
 
 export interface BuildPickHit {
   kind: 'place' | 'mine';
@@ -275,15 +289,15 @@ export interface BuildPickHit {
 
 export class BuildTerrace3D {
   public readonly group = new THREE.Group();
-  /** 1 merged terrace deck + 1 InstancedMesh for all placed blocks AND Ghost Blueprint holograms. */
-  public readonly drawCalls = 2;
+  /** Pad, blocks (including holograms), and one combined grid + hover outline. */
+  public readonly drawCalls = 3;
 
   private readonly padMesh: THREE.Mesh;
   private readonly blocksMesh: THREE.InstancedMesh;
   private readonly padCollider: THREE.Mesh;
   private readonly gridLines: THREE.LineSegments;
-  private readonly ghostWire: THREE.LineSegments;
-  private readonly ghostMat: THREE.LineBasicMaterial;
+  private readonly outline: THREE.BufferAttribute;
+  private readonly gridCount: number;
   private readonly disposables: { dispose: () => void }[] = [];
 
   private blocks: PlacedBlock[] = [];
@@ -405,6 +419,22 @@ export class BuildTerrace3D {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
+          // Solid Crown blocks encode their effect in the unused negative range of aHolo.
+          if (vHolo < -1.5 && vHoloLocal.y > 0.23) {
+            vec2 p = vHoloLocal.xz / 0.24;
+            float ink;
+            if (vHolo < -2.5) {
+              float head = length(p - vec2(-0.2,0.32));
+              float stem = max(abs(p.x)-0.1, abs(p.y+0.12)-0.49);
+              float flag = max(abs(p.x-0.21)-0.28, abs(p.y+0.49)-0.11);
+              ink = min(head-0.27,min(stem,flag));
+            } else {
+              ink = length(p) - 0.50 - 0.22*cos(5.0*atan(p.x,-p.y));
+            }
+            diffuseColor.rgb = mix(vec3(1.0),diffuseColor.rgb,smoothstep(-0.02,0.02,ink));
+          } else if (vHolo < -0.5 && vHolo > -1.5) {
+            diffuseColor.rgb = 0.56 + 0.44 * cos(uHoloTime * 2.2 + vHoloLocal.y * 5.0 + vec3(0.0, 2.1, 4.2));
+          }
           if (vHolo > 0.5) {
             vec3 a = abs(vHoloLocal) / ${half.toFixed(4)};
             float edge = step(1.5, step(0.84, a.x) + step(0.84, a.y) + step(0.84, a.z));
@@ -481,12 +511,24 @@ export class BuildTerrace3D {
         TERRACE_CENTER.z + offset,
       );
     }
+    this.gridCount = gridVerts.length / 3;
+    const box = new THREE.BoxGeometry(BLOCK_SIZE * 1.02, BLOCK_SIZE * 1.02, BLOCK_SIZE * 1.02);
+    const edges = new THREE.EdgesGeometry(box);
+    this.outline = edges.getAttribute('position') as THREE.BufferAttribute;
+    box.dispose();
+    edges.dispose();
     const gridGeo = new THREE.BufferGeometry();
+    const colors = new THREE.BufferAttribute(new Float32Array(gridVerts.length + this.outline.count * 3), 3);
+    const tint = new THREE.Color(0xd8b4fe);
+    for (let i = 0; i < this.gridCount; i++) colors.setXYZ(i, tint.r, tint.g, tint.b);
+    gridGeo.setAttribute('color', colors);
+    gridGeo.setDrawRange(0, this.gridCount);
+    gridVerts.push(...new Array(this.outline.count * 3).fill(0));
     gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridVerts, 3));
     const gridMat = new THREE.LineBasicMaterial({
-      color: 0xd8b4fe,
+      vertexColors: true,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.72,
       depthWrite: false,
     });
     this.gridLines = new THREE.LineSegments(gridGeo, gridMat);
@@ -494,22 +536,6 @@ export class BuildTerrace3D {
     this.gridLines.visible = false;
     this.group.add(this.gridLines);
     this.disposables.push(gridGeo, gridMat);
-
-    // 5) Translucent wireframe placement/mine ghost cube (visible only when hovering in Build Mode)
-    const ghostBox = new THREE.BoxGeometry(BLOCK_SIZE * 1.02, BLOCK_SIZE * 1.02, BLOCK_SIZE * 1.02);
-    const ghostEdges = new THREE.EdgesGeometry(ghostBox);
-    ghostBox.dispose();
-    this.ghostMat = new THREE.LineBasicMaterial({
-      color: 0xfde68a,
-      transparent: true,
-      opacity: 0.95,
-      depthTest: true,
-    });
-    this.ghostWire = new THREE.LineSegments(ghostEdges, this.ghostMat);
-    this.ghostWire.name = 'build-terrace-ghost';
-    this.ghostWire.visible = false;
-    this.group.add(this.ghostWire);
-    this.disposables.push(ghostEdges, this.ghostMat);
   }
 
   public cellToWorld(gx: number, gy: number, gz: number, out = new THREE.Vector3()): THREE.Vector3 {
@@ -525,7 +551,7 @@ export class BuildTerrace3D {
     this.gridLines.visible = active;
     if (!active) {
       this.hoveredHit = null;
-      this.ghostWire.visible = false;
+      this.gridLines.geometry.setDrawRange(0, this.gridCount);
     }
     // Holograms only glow while she is building (the Hub view stays clean)
     this.rebuildInstances();
@@ -579,7 +605,7 @@ export class BuildTerrace3D {
       this.blocksMesh.setMatrixAt(i, o.matrix);
       this.blocksMesh.setColorAt(i, this.tmpColor.setHex(BLOCK_HEX_MAP[b.type] ?? 0xa855f7));
     }
-    for (let i = 0; i < this.blocks.length; i++) this.holoAttr.setX(i, 0);
+    this.blocks.forEach((b,i) => this.holoAttr.setX(i, -1 - CROWN_BLOCKS.findIndex(id => id === b.type)));
 
     // Ghost Blueprint holograms: the still-empty slots, appended after the solid blocks
     const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
@@ -617,13 +643,20 @@ export class BuildTerrace3D {
       this.rebuildInstances();
     }
     if (this.buildMode && this.hoveredHit) {
-      this.ghostWire.visible = true;
-      this.cellToWorld(this.hoveredHit.x, this.hoveredHit.y, this.hoveredHit.z, this.ghostWire.position);
+      const { x, y, z, kind } = this.hoveredHit;
+      const center = this.cellToWorld(x, y, z, this.tmpObj.position);
+      const geo = this.gridLines.geometry;
+      const pos = geo.getAttribute('position');
+      const col = geo.getAttribute('color');
+      const tint = this.tmpColor.setHex(kind === 'mine' ? 0xfb7185 : 0xfde68a);
       const pulse = 1 + Math.sin(elapsed * 5.2) * 0.025;
-      this.ghostWire.scale.setScalar(pulse);
-      this.ghostMat.color.setHex(this.hoveredHit.kind === 'mine' ? 0xfb7185 : 0xfde68a);
-    } else {
-      this.ghostWire.visible = false;
+      for (let i = 0; i < this.outline.count; i++) {
+        pos.setXYZ(this.gridCount + i, center.x + pulse * this.outline.getX(i),
+          center.y + pulse * this.outline.getY(i), center.z + pulse * this.outline.getZ(i));
+        col.setXYZ(this.gridCount + i, tint.r, tint.g, tint.b);
+      }
+      pos.needsUpdate = col.needsUpdate = true;
+      geo.setDrawRange(0, this.gridCount + this.outline.count);
     }
   }
 
@@ -682,7 +715,7 @@ export class BuildTerrace3D {
 
   public setHoveredHit(hit: BuildPickHit | null): void {
     this.hoveredHit = hit;
-    if (!hit) this.ghostWire.visible = false;
+    if (!hit) this.gridLines.geometry.setDrawRange(0, this.gridCount);
   }
 
   public dispose(): void {

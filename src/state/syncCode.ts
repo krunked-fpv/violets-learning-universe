@@ -51,6 +51,9 @@ export function encodeSyncCode(state: UniverseState): string {
     ud: state.unlockedDecor,
     bi: state.blockInventory,
     pb: state.placedBlocks,
+    decks: state.savedBuilds,
+    vault: state.vaultClaimed,
+    crown: state.crownEquipped,
     bp: state.buildPlan,
     bc: state.blueprintsCompleted,
     so: [
@@ -179,6 +182,9 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
       unlockedDecor: Array.isArray(parsed.ud) ? (parsed.ud as string[]) : [],
       blockInventory: typeof parsed.bi === 'number' ? parsed.bi : undefined,
       placedBlocks: Array.isArray(parsed.pb) ? (parsed.pb as UniverseState['placedBlocks']) : [],
+      savedBuilds: parsed.decks as UniverseState['savedBuilds'],
+      vaultClaimed: parsed.vault === true,
+      crownEquipped: parsed.crown === true,
       buildPlan: parsed.bp as UniverseState['buildPlan'],
       blueprintsCompleted: Array.isArray(parsed.bc) ? (parsed.bc as UniverseState['blueprintsCompleted']) : [],
       signOffs: {
