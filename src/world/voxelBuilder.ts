@@ -3,6 +3,19 @@ import { MOSAIC_PALETTE } from '../state/storage';
 
 export const VOXEL_UNIT = 0.25;
 export const MAX_MASONRY_VOXELS = 3; // <= 0.75u cap for stone/cliff masonry feel
+export const MAX_MERGE_VOXELS = 16;
+/** Cells are authored min-corner style: cell g spans [g, g+1] * VOXEL_UNIT once this shift is applied. */
+export const CELL_ORIGIN_SHIFT = VOXEL_UNIT / 2;
+
+/**
+ * Uniforms shared by every voxel material so the engine can drive time-based water shimmer,
+ * sky-tinted reflections, and Day/Aurora glow balance from one place.
+ */
+export const voxelSharedUniforms = {
+  uTime: { value: 0 },
+  uSkyTint: { value: new THREE.Color(0xbfe3ff) },
+  uGlowScale: { value: 1 },
+};
 
 export type VoxelMaterialKind = 'matte' | 'crystal' | 'gold' | 'emissive' | 'glass' | 'water';
 export type VoxelDetailKind = 'hero' | 'micro';
@@ -79,6 +92,63 @@ export interface EaselCanvasRef {
   updateFromGrid: (pixels: string) => void;
 }
 
+export interface SatelliteIsletSpec {
+  id: string;
+  group: THREE.Group;
+  basePos: THREE.Vector3;
+  bobAmp: number;
+  bobSpeed: number;
+  phase: number;
+}
+
+export interface CabinCutawaySpec {
+  roofGroup: THREE.Group;
+  closedPos: THREE.Vector3;
+  openPos: THREE.Vector3;
+  hitCollider: THREE.Object3D;
+  pillAnchor: THREE.Vector3;
+  cameraPos: THREE.Vector3;
+  cameraTarget: THREE.Vector3;
+}
+
+export type IslandToyKind = 'fountain' | 'snowmen' | 'mailbox' | 'cocoa';
+
+export interface IslandToySpec {
+  id: string;
+  kind: IslandToyKind;
+  /** Decor id that must be unlocked for this toy to be tappable (null = always available). */
+  decorId: string | null;
+  hitCollider: THREE.Object3D;
+  anchor: THREE.Vector3;
+  /** Parts the engine animates on tap (snowman hats, fountain droplet, mailbox flag...). */
+  animParts: THREE.Object3D[];
+}
+
+export interface PatrolGraphSpec {
+  nodes: THREE.Vector3[];
+  edges: [number, number][];
+  /** True when every node & edge sample was checked flat, dry, and unobstructed at build time. */
+  verified: boolean;
+  issues: string[];
+}
+
+export interface IslandFxAnchors {
+  chimneySmoke: THREE.Vector3;
+  forgeSparks: THREE.Vector3;
+  cocoaSteam: THREE.Vector3;
+  fireflyCenter: THREE.Vector3;
+  fireflyRadius: number;
+  splashRings: THREE.Vector3[];
+  crownBaseY: number;
+}
+
+export interface IslandLightSpec {
+  light: THREE.PointLight;
+  day: number;
+  night: number;
+  flicker: number;
+}
+
 export interface IslandTelemetry {
   instanceCount: number;
   heroCount: number;
@@ -101,6 +171,21 @@ export interface IslandSpec {
   decorGroups: Record<string, THREE.Group>;
   telemetry: IslandTelemetry;
   dispose: () => void;
+  // ---- Wave 2 living-world extensions ----
+  lod: 'ultra' | 'cozy';
+  satellites: SatelliteIsletSpec[];
+  cabinCutaway: CabinCutawaySpec;
+  toys: IslandToySpec[];
+  patrolGraph: PatrolGraphSpec;
+  walkHeightAt: (x: number, z: number) => number;
+  cascades: WaterfallSpec[];
+  fx: IslandFxAnchors;
+  lights: IslandLightSpec[];
+  voxelMaterials: Partial<Record<VoxelMaterialKind, THREE.Material[]>>;
+  heroCameraPos: THREE.Vector3;
+  heroCameraTarget: THREE.Vector3;
+  closeupCameraPos: THREE.Vector3;
+  closeupCameraTarget: THREE.Vector3;
 }
 
 const MATERIAL_KINDS: VoxelMaterialKind[] = [
@@ -162,6 +247,73 @@ export function getMicroVoxelGeometry(): THREE.BufferGeometry {
   return sharedMicroGeom;
 }
 
+function patchInstanceGlow(mat: THREE.MeshStandardMaterial, cacheKey: string): void {
+  // Emission follows the per-instance colour so every glowing voxel keeps its own hue
+  // (three.js only multiplies the diffuse term by instanceColor out of the box).
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGlowScale = voxelSharedUniforms.uGlowScale;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uGlowScale;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        #ifdef USE_COLOR
+          totalEmissiveRadiance *= vColor.rgb * uGlowScale;
+        #endif`,
+      );
+  };
+  mat.customProgramCacheKey = () => cacheKey;
+}
+
+function patchWaterShimmer(mat: THREE.MeshPhysicalMaterial): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = voxelSharedUniforms.uTime;
+    shader.uniforms.uSkyTint = voxelSharedUniforms.uSkyTint;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vWaterPos;\nvarying vec3 vWaterN;',
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec4 vfWorld = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          vfWorld = instanceMatrix * vfWorld;
+        #endif
+        vWaterPos = (modelMatrix * vfWorld).xyz;
+        vWaterN = normal;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nuniform float uTime;\nuniform vec3 uSkyTint;\nvarying vec3 vWaterPos;\nvarying vec3 vWaterN;',
+      )
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // Crisp voxel-quantised shimmer: glints live on a 1/8u lattice so they stay blocky.
+          vec3 q = floor(vWaterPos * 8.0) / 8.0;
+          if (vWaterN.y > 0.5) {
+            float w1 = sin(q.x * 5.1 + uTime * 1.3) * sin(q.z * 4.3 - uTime * 1.1);
+            float w2 = sin((q.x - q.z) * 2.3 + uTime * 0.8);
+            float glint = pow(max(0.0, w1 * 0.62 + w2 * 0.38), 5.0);
+            float fres = pow(1.0 - max(dot(normalize(normal), normalize(vViewPosition)), 0.0), 3.0);
+            totalEmissiveRadiance += uSkyTint * (glint * 0.85 + fres * 0.42);
+          } else {
+            float lane = floor((vWaterPos.x + vWaterPos.z) * 4.0 + 0.5);
+            float seed = fract(sin(lane * 12.9898) * 43758.5453);
+            float streak = fract(q.y * 0.42 + uTime * (0.75 + seed * 0.5) + seed);
+            float foam = smoothstep(0.62, 1.0, streak);
+            totalEmissiveRadiance += mix(uSkyTint, vec3(1.0), 0.6) * foam * 0.5;
+          }
+        }`,
+      );
+  };
+  mat.customProgramCacheKey = () => 'voxel-water-shimmer';
+}
+
 export function createVoxelMaterial(kind: VoxelMaterialKind): THREE.Material {
   switch (kind) {
     case 'matte':
@@ -170,16 +322,19 @@ export function createVoxelMaterial(kind: VoxelMaterialKind): THREE.Material {
         roughness: 0.86,
         metalness: 0.04,
       });
-    case 'crystal':
-      return new THREE.MeshPhysicalMaterial({
+    case 'crystal': {
+      const mat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
         roughness: 0.16,
         metalness: 0.08,
         clearcoat: 0.75,
         clearcoatRoughness: 0.14,
-        emissive: new THREE.Color(0x2a104b),
-        emissiveIntensity: 0.18,
+        emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.26,
       });
+      patchInstanceGlow(mat, 'voxel-crystal-glow');
+      return mat;
+    }
     case 'gold':
       return new THREE.MeshStandardMaterial({
         color: 0xffffff,
@@ -188,14 +343,17 @@ export function createVoxelMaterial(kind: VoxelMaterialKind): THREE.Material {
         emissive: new THREE.Color(0x523400),
         emissiveIntensity: 0.14,
       });
-    case 'emissive':
-      return new THREE.MeshStandardMaterial({
+    case 'emissive': {
+      const mat = new THREE.MeshStandardMaterial({
         color: 0xffffff,
         roughness: 0.22,
         metalness: 0.05,
         emissive: new THREE.Color(0xffffff),
-        emissiveIntensity: 0.52,
+        emissiveIntensity: 0.9,
       });
+      patchInstanceGlow(mat, 'voxel-emissive-glow');
+      return mat;
+    }
     case 'glass':
       return new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
@@ -206,25 +364,85 @@ export function createVoxelMaterial(kind: VoxelMaterialKind): THREE.Material {
         clearcoat: 0.9,
         depthWrite: false,
       });
-    case 'water':
-      return new THREE.MeshPhysicalMaterial({
+    case 'water': {
+      const mat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
-        roughness: 0.12,
+        roughness: 0.1,
         metalness: 0.05,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.1,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.8,
         emissive: new THREE.Color(0x0ea5e9),
-        emissiveIntensity: 0.22,
+        emissiveIntensity: 0.16,
       });
+      patchWaterShimmer(mat);
+      return mat;
+    }
   }
 }
 
-function cellKey(gx: number, gy: number, gz: number): string {
-  return `${gx},${gy},${gz}`;
+const KEY_OFF = 2048;
+const KEY_SPAN = 4096;
+
+/** Packs a grid coordinate into one float-safe integer key (supports +-2048 cells per axis). */
+export function cellKey(gx: number, gy: number, gz: number): number {
+  return ((gx + KEY_OFF) * KEY_SPAN + (gy + KEY_OFF)) * KEY_SPAN + (gz + KEY_OFF);
 }
 
 function toGrid(worldVal: number): number {
   return Math.round(worldVal / VOXEL_UNIT);
+}
+
+function isOpaqueKind(kind: VoxelMaterialKind): boolean {
+  return kind !== 'glass' && kind !== 'water';
+}
+
+// Baked per-voxel ambient-occlusion tones: crevices fall into cool lavender shade,
+// exposed ridges catch a soft highlight (cheap MagicaVoxel-style depth without SSAO).
+const AO_FACTORS = [0.72, 0.85, 1.0, 1.07] as const;
+const NEIGHBORS_18: [number, number, number][] = [
+  [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+  [1, 1, 0], [1, -1, 0], [-1, 1, 0], [-1, -1, 0],
+  [1, 0, 1], [1, 0, -1], [-1, 0, 1], [-1, 0, -1],
+  [0, 1, 1], [0, 1, -1], [0, -1, 1], [0, -1, -1],
+];
+
+export function aoLevelFromOpenCount(open: number): number {
+  if (open <= 3) return 0;
+  if (open === 4) return 1;
+  if (open <= 8) return 2;
+  return 3;
+}
+
+const aoColorCache = new Map<number, number>();
+
+export function shadeVoxelColor(color: number, level: number): number {
+  if (level === 2) return color;
+  const k = color * 4 + level;
+  const hit = aoColorCache.get(k);
+  if (hit !== undefined) return hit;
+  const f = AO_FACTORS[level];
+  const r = (color >> 16) & 255;
+  const g = (color >> 8) & 255;
+  const b = color & 255;
+  // Shade leans cool: blue keeps ~45% of what red/green lose.
+  const fb = f < 1 ? f + (1 - f) * 0.45 : f;
+  const out =
+    (Math.min(255, Math.round(r * f)) << 16) |
+    (Math.min(255, Math.round(g * f)) << 8) |
+    Math.min(255, Math.round(b * fb));
+  aoColorCache.set(k, out);
+  return out;
+}
+
+export interface FinishDetailOptions {
+  /** Bake per-voxel ambient-occlusion tones into matte cell colours. */
+  ao?: boolean;
+  /** Drop cells that are fully enclosed by opaque neighbours (never visible). */
+  cull?: boolean;
+  /** Extra solidity (e.g. analytic terrain) consulted for AO + culling. */
+  isSolidExternal?: (gx: number, gy: number, gz: number) => boolean;
 }
 
 /**
@@ -232,12 +450,14 @@ function toGrid(worldVal: number): number {
  * Always resets internal buffers on build() for deterministic rebuilds.
  */
 export class VoxelBuilder {
-  private cells = new Map<string, VoxelCell>();
+  private cells = new Map<number, VoxelCell>();
   private paletteRegistry = new Set<number>();
+  private premerged: MergedVoxelBox[] = [];
 
   public reset(): void {
     this.cells.clear();
     this.paletteRegistry.clear();
+    this.premerged = [];
   }
 
   public addVoxel(
@@ -247,32 +467,71 @@ export class VoxelBuilder {
     color: number,
     opts: VoxelAddOptions = {},
   ): void {
-    const gx = toGrid(x);
-    const gy = toGrid(y);
-    const gz = toGrid(z);
-    this.setGridCell(gx, gy, gz, color, opts);
+    this.setCell(toGrid(x), toGrid(y), toGrid(z), color, opts);
   }
 
-  private setGridCell(
+  /** Integer grid-coordinate cell write (the fast path used by procedural sculpt code). */
+  public setCell(
     gx: number,
     gy: number,
     gz: number,
     color: number,
-    opts: VoxelAddOptions,
+    opts: VoxelAddOptions = {},
   ): void {
-    const material = opts.material ?? 'matte';
-    const detail = opts.detail ?? 'hero';
-    const masonry = Boolean(opts.masonry);
     this.paletteRegistry.add(color);
     this.cells.set(cellKey(gx, gy, gz), {
       gx,
       gy,
       gz,
       color,
-      material,
-      detail,
-      masonry,
+      material: opts.material ?? 'matte',
+      detail: opts.detail ?? 'hero',
+      masonry: Boolean(opts.masonry),
     });
+  }
+
+  public hasCell(gx: number, gy: number, gz: number): boolean {
+    return this.cells.has(cellKey(gx, gy, gz));
+  }
+
+  public isOpaqueAt(gx: number, gy: number, gz: number): boolean {
+    const c = this.cells.get(cellKey(gx, gy, gz));
+    return c !== undefined && isOpaqueKind(c.material);
+  }
+
+  public removeCell(gx: number, gy: number, gz: number): void {
+    this.cells.delete(cellKey(gx, gy, gz));
+  }
+
+  public removeCellsWhere(pred: (gx: number, gy: number, gz: number) => boolean): number {
+    let removed = 0;
+    for (const [k, c] of this.cells) {
+      if (pred(c.gx, c.gy, c.gz)) {
+        this.cells.delete(k);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  /** Grid-coordinate box fill: cells [gx0, gx1) x [gy0, gy1) x [gz0, gz1). */
+  public fillGrid(
+    gx0: number,
+    gy0: number,
+    gz0: number,
+    gx1: number,
+    gy1: number,
+    gz1: number,
+    color: number,
+    opts: VoxelAddOptions = {},
+  ): void {
+    for (let gx = gx0; gx < gx1; gx++) {
+      for (let gy = gy0; gy < gy1; gy++) {
+        for (let gz = gz0; gz < gz1; gz++) {
+          this.setCell(gx, gy, gz, color, opts);
+        }
+      }
+    }
   }
 
   public addBox(
@@ -291,13 +550,7 @@ export class VoxelBuilder {
     const gw = Math.max(1, Math.round(w / VOXEL_UNIT));
     const gh = Math.max(1, Math.round(h / VOXEL_UNIT));
     const gd = Math.max(1, Math.round(d / VOXEL_UNIT));
-    for (let dx = 0; dx < gw; dx++) {
-      for (let dy = 0; dy < gh; dy++) {
-        for (let dz = 0; dz < gd; dz++) {
-          this.setGridCell(gx0 + dx, gy0 + dy, gz0 + dz, color, opts);
-        }
-      }
-    }
+    this.fillGrid(gx0, gy0, gz0, gx0 + gw, gy0 + gh, gz0 + gd, color, opts);
   }
 
   public fillColumn(
@@ -313,7 +566,7 @@ export class VoxelBuilder {
     const gyMin = Math.min(toGrid(yStart), toGrid(yEnd));
     const gyMax = Math.max(toGrid(yStart), toGrid(yEnd));
     for (let gy = gyMin; gy <= gyMax; gy++) {
-      this.setGridCell(gx, gy, gz, color, opts);
+      this.setCell(gx, gy, gz, color, opts);
     }
   }
 
@@ -344,7 +597,7 @@ export class VoxelBuilder {
         for (let gz = gzMin; gz <= gzMax; gz++) {
           const dz = (gz * VOXEL_UNIT - cz) * invRz;
           if (dx * dx + dy * dy + dz * dz <= 1.0) {
-            this.setGridCell(gx, gy, gz, color, opts);
+            this.setCell(gx, gy, gz, color, opts);
           }
         }
       }
@@ -374,7 +627,7 @@ export class VoxelBuilder {
         const dz = gz * VOXEL_UNIT - cz;
         if (dx * dx + dz * dz <= r2) {
           for (let dy = 0; dy < gh; dy++) {
-            this.setGridCell(gx, gy0 + dy, gz, color, opts);
+            this.setCell(gx, gy0 + dy, gz, color, opts);
           }
         }
       }
@@ -389,43 +642,79 @@ export class VoxelBuilder {
     return this.paletteRegistry.size;
   }
 
+  /** Appends boxes that were merged elsewhere (e.g. a coarser terrain LOD lattice). */
+  public addPremergedBoxes(boxes: MergedVoxelBox[]): void {
+    for (const b of boxes) this.premerged.push(b);
+  }
+
+  /**
+   * Optional craft pass run before merging: bakes ambient-occlusion tones into matte cells
+   * and removes cells no camera can ever see.
+   */
+  public finishDetail(opts: FinishDetailOptions): void {
+    const ext = opts.isSolidExternal;
+    const solid = (gx: number, gy: number, gz: number): boolean => {
+      const c = this.cells.get(cellKey(gx, gy, gz));
+      if (c !== undefined) return isOpaqueKind(c.material);
+      return ext ? ext(gx, gy, gz) : false;
+    };
+    const hidden: number[] = [];
+    const recolor: [VoxelCell, number][] = [];
+    for (const [k, c] of this.cells) {
+      let openFaces = 0;
+      let open = 0;
+      for (let n = 0; n < 18; n++) {
+        const d = NEIGHBORS_18[n];
+        if (!solid(c.gx + d[0], c.gy + d[1], c.gz + d[2])) {
+          open++;
+          if (n < 6) openFaces++;
+        }
+      }
+      if (opts.cull && openFaces === 0 && isOpaqueKind(c.material)) {
+        hidden.push(k);
+        continue;
+      }
+      if (opts.ao && c.material === 'matte') {
+        const level = aoLevelFromOpenCount(open);
+        if (level !== 2) recolor.push([c, shadeVoxelColor(c.color, level)]);
+      }
+    }
+    for (const k of hidden) this.cells.delete(k);
+    for (const [c, col] of recolor) {
+      c.color = col;
+      this.paletteRegistry.add(col);
+    }
+  }
+
   /**
    * 3D Greedy-merges adjacent identical cells.
    * Masonry cells cap merged run spans to <= MAX_MASONRY_VOXELS (0.75u) per axis.
    */
   public computeMergedBoxes(): MergedVoxelBox[] {
-    const visited = new Set<string>();
+    const visited = new Set<number>();
     const sorted = Array.from(this.cells.values()).sort(
       (a, b) => a.gy - b.gy || a.gz - b.gz || a.gx - b.gx,
     );
     const boxes: MergedVoxelBox[] = [];
+    const cells = this.cells;
 
-    const matches = (
-      base: VoxelCell,
-      gx: number,
-      gy: number,
-      gz: number,
-    ): VoxelCell | null => {
+    const matches = (base: VoxelCell, gx: number, gy: number, gz: number): boolean => {
       const k = cellKey(gx, gy, gz);
-      if (visited.has(k)) return null;
-      const c = this.cells.get(k);
-      if (!c) return null;
-      if (
+      const c = cells.get(k);
+      if (c === undefined || visited.has(k)) return false;
+      return (
         c.color === base.color &&
         c.material === base.material &&
         c.detail === base.detail &&
         c.masonry === base.masonry
-      ) {
-        return c;
-      }
-      return null;
+      );
     };
 
     for (const cell of sorted) {
       const startKey = cellKey(cell.gx, cell.gy, cell.gz);
       if (visited.has(startKey)) continue;
 
-      const maxSpan = cell.masonry ? MAX_MASONRY_VOXELS : 16;
+      const maxSpan = cell.masonry ? MAX_MASONRY_VOXELS : MAX_MERGE_VOXELS;
 
       // Expand along X
       let spanX = 1;
@@ -466,20 +755,13 @@ export class VoxelBuilder {
         }
       }
 
-      const sx = spanX * VOXEL_UNIT;
-      const sy = spanY * VOXEL_UNIT;
-      const sz = spanZ * VOXEL_UNIT;
-      const cx = (cell.gx + (spanX - 1) * 0.5) * VOXEL_UNIT;
-      const cy = (cell.gy + (spanY - 1) * 0.5) * VOXEL_UNIT;
-      const cz = (cell.gz + (spanZ - 1) * 0.5) * VOXEL_UNIT;
-
       boxes.push({
-        cx,
-        cy,
-        cz,
-        sx,
-        sy,
-        sz,
+        cx: (cell.gx + (spanX - 1) * 0.5) * VOXEL_UNIT,
+        cy: (cell.gy + (spanY - 1) * 0.5) * VOXEL_UNIT,
+        cz: (cell.gz + (spanZ - 1) * 0.5) * VOXEL_UNIT,
+        sx: spanX * VOXEL_UNIT,
+        sy: spanY * VOXEL_UNIT,
+        sz: spanZ * VOXEL_UNIT,
         color: cell.color,
         material: cell.material,
         detail: cell.detail,
@@ -504,14 +786,17 @@ export class VoxelBuilder {
     microCount: number;
     batchCount: number;
     materials: THREE.Material[];
+    materialsByKind: Partial<Record<VoxelMaterialKind, THREE.Material[]>>;
   } {
     const mergedBoxes = this.computeMergedBoxes();
+    for (const b of this.premerged) mergedBoxes.push(b);
     const group = new THREE.Group();
     group.name = groupName;
 
     const heroMeshes: THREE.InstancedMesh[] = [];
     const microMeshes: THREE.InstancedMesh[] = [];
     const materials: THREE.Material[] = [];
+    const materialsByKind: Partial<Record<VoxelMaterialKind, THREE.Material[]>> = {};
 
     const buckets = new Map<string, MergedVoxelBox[]>();
     for (const box of mergedBoxes) {
@@ -534,6 +819,7 @@ export class VoxelBuilder {
         const geom = detailKind === 'hero' ? getHeroVoxelGeometry() : getMicroVoxelGeometry();
         const mat = createVoxelMaterial(matKind);
         materials.push(mat);
+        (materialsByKind[matKind] ??= []).push(mat);
 
         const inst = new THREE.InstancedMesh(geom, mat, list.length);
         inst.name = `${groupName}-${matKind}-${detailKind}`;
@@ -553,6 +839,7 @@ export class VoxelBuilder {
         }
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+        inst.computeBoundingSphere();
 
         group.add(inst);
         if (detailKind === 'hero') {
@@ -578,8 +865,164 @@ export class VoxelBuilder {
       microCount,
       batchCount: heroMeshes.length + microMeshes.length,
       materials,
+      materialsByKind,
     };
   }
+}
+
+// ===========================================================================
+// SINGLE-DRAW-CALL PROP MESHES (animated dioramas: pets, roof, islets, decor)
+// ===========================================================================
+
+const PROP_GLOW: Record<VoxelMaterialKind, number> = {
+  matte: 0,
+  crystal: 0.3,
+  gold: 0.1,
+  emissive: 1,
+  glass: 0.06,
+  water: 0.25,
+};
+
+export interface PropMaterialOptions {
+  transparent?: boolean;
+  opacity?: number;
+  roughness?: number;
+  metalness?: number;
+}
+
+/**
+ * Vertex-coloured standard material whose emission is driven per-vertex by `aGlow`,
+ * so one mesh can mix matte timber, glowing lantern panes, and crystal cores in one draw call.
+ */
+export function createPropMaterial(opts: PropMaterialOptions = {}): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: opts.roughness ?? 0.72,
+    metalness: opts.metalness ?? 0.05,
+    transparent: opts.transparent ?? false,
+    opacity: opts.opacity ?? 1,
+    depthWrite: !(opts.transparent ?? false),
+  });
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGlowScale = voxelSharedUniforms.uGlowScale;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aGlow;\nvarying float vGlow;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = aGlow;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uGlowScale;\nvarying float vGlow;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vColor.rgb * vGlow * uGlowScale;',
+      );
+  };
+  mat.customProgramCacheKey = () => 'voxel-prop-glow';
+  return mat;
+}
+
+let sharedPropMaterial: THREE.MeshStandardMaterial | null = null;
+
+export function getSharedPropMaterial(): THREE.MeshStandardMaterial {
+  if (!sharedPropMaterial) sharedPropMaterial = createPropMaterial();
+  return sharedPropMaterial;
+}
+
+export interface PropMeshOptions {
+  name?: string;
+  /** Uniform scale applied to box positions/sizes (0.25 turns 0.25u cells into 1/16u micro-voxels). */
+  scale?: number;
+  /** Pivot, in the builder's world units before scaling, subtracted from every box. */
+  origin?: [number, number, number];
+  material?: THREE.Material;
+  filter?: (box: MergedVoxelBox) => boolean;
+  castShadow?: boolean;
+  receiveShadow?: boolean;
+  /** Skip vertex colours (used for landmark spires whose material colour is engine-driven). */
+  plainWhite?: boolean;
+}
+
+const BOX_FACES: { n: [number, number, number]; v: [number, number, number][] }[] = [
+  { n: [1, 0, 0], v: [[1, -1, 1], [1, -1, -1], [1, 1, -1], [1, 1, 1]] },
+  { n: [-1, 0, 0], v: [[-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1]] },
+  { n: [0, 1, 0], v: [[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]] },
+  { n: [0, -1, 0], v: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]] },
+  { n: [0, 0, 1], v: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]] },
+  { n: [0, 0, -1], v: [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]] },
+];
+
+export function buildPropGeometry(
+  boxes: MergedVoxelBox[],
+  opts: PropMeshOptions = {},
+): THREE.BufferGeometry {
+  const list = opts.filter ? boxes.filter(opts.filter) : boxes;
+  const scale = opts.scale ?? 1;
+  const [ox, oy, oz] = opts.origin ?? [0, 0, 0];
+  const n = list.length;
+  const positions = new Float32Array(n * 72);
+  const normals = new Float32Array(n * 72);
+  const colors = new Float32Array(n * 72);
+  const glows = new Float32Array(n * 24);
+  const indices = new Uint32Array(n * 36);
+  const col = new THREE.Color();
+
+  for (let i = 0; i < n; i++) {
+    const b = list[i];
+    const cx = (b.cx + CELL_ORIGIN_SHIFT - ox) * scale;
+    const cy = (b.cy + CELL_ORIGIN_SHIFT - oy) * scale;
+    const cz = (b.cz + CELL_ORIGIN_SHIFT - oz) * scale;
+    const hx = b.sx * 0.5 * scale;
+    const hy = b.sy * 0.5 * scale;
+    const hz = b.sz * 0.5 * scale;
+    if (opts.plainWhite) col.setRGB(1, 1, 1);
+    else col.setHex(b.color);
+    const glow = PROP_GLOW[b.material];
+    for (let f = 0; f < 6; f++) {
+      const face = BOX_FACES[f];
+      const vBase = i * 24 + f * 4;
+      for (let v = 0; v < 4; v++) {
+        const p = (vBase + v) * 3;
+        positions[p] = cx + face.v[v][0] * hx;
+        positions[p + 1] = cy + face.v[v][1] * hy;
+        positions[p + 2] = cz + face.v[v][2] * hz;
+        normals[p] = face.n[0];
+        normals[p + 1] = face.n[1];
+        normals[p + 2] = face.n[2];
+        colors[p] = col.r;
+        colors[p + 1] = col.g;
+        colors[p + 2] = col.b;
+        glows[vBase + v] = glow;
+      }
+      const ii = i * 36 + f * 6;
+      indices[ii] = vBase;
+      indices[ii + 1] = vBase + 1;
+      indices[ii + 2] = vBase + 2;
+      indices[ii + 3] = vBase;
+      indices[ii + 4] = vBase + 2;
+      indices[ii + 5] = vBase + 3;
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geom.setAttribute('aGlow', new THREE.BufferAttribute(glows, 1));
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  geom.computeBoundingSphere();
+  geom.computeBoundingBox();
+  return geom;
+}
+
+/** One merged, vertex-coloured mesh from greedy boxes: a whole animated prop in a single draw call. */
+export function buildPropMesh(boxes: MergedVoxelBox[], opts: PropMeshOptions = {}): THREE.Mesh {
+  const mesh = new THREE.Mesh(
+    buildPropGeometry(boxes, opts),
+    opts.material ?? getSharedPropMaterial(),
+  );
+  mesh.name = opts.name ?? 'voxel-prop';
+  mesh.castShadow = opts.castShadow ?? true;
+  mesh.receiveShadow = opts.receiveShadow ?? true;
+  return mesh;
 }
 
 /**

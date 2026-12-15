@@ -1,13 +1,35 @@
 import * as THREE from 'three';
+import {
+  VOXEL_UNIT,
+  VoxelBuilder,
+  buildPropMesh,
+  createPropMaterial,
+  type VoxelAddOptions,
+} from './voxelBuilder';
 
 /**
- * PURE-SCULPT MODULE #2 — VOXEL COMPANION PETS
+ * PURE-SCULPT MODULE #2 — VOXEL COMPANION PETS (WAVE 2)
  *
- * Wave 2 (Claude Fable) can replace or elevate the voxel geometry of each pet here
- * while keeping the exact `VoxelPetInstance` animation & interaction contract.
+ * Six handcrafted companions at crisp micro-voxel scale (1 cell = 1/16u), each merged into a
+ * handful of vertex-coloured meshes (body, eyes, and a few animated limbs).
+ *
+ * Unlocked pets stroll a verified waypoint graph, pause to look around and blink, and answer a
+ * tap by turning to the camera for a joyful spin-hop. The Wave 1 `VoxelPetInstance` contract
+ * (ids, names, pivots, eyes, hit collider, chirp trigger) is preserved.
  */
 
 export type PetId = 'pip' | 'mochi' | 'luna' | 'waddles' | 'clover' | 'sparkle';
+
+export type PetMoveState = 'idle' | 'walk';
+
+export interface PetParts {
+  head?: THREE.Object3D;
+  wingL?: THREE.Object3D;
+  wingR?: THREE.Object3D;
+  ears?: THREE.Object3D;
+  gills?: THREE.Object3D;
+  tail?: THREE.Object3D;
+}
 
 export interface VoxelPetInstance {
   id: PetId;
@@ -23,56 +45,514 @@ export interface VoxelPetInstance {
   blinkTimer: number;
   isBlinking: boolean;
   triggerChirp: () => void;
+  // ---- Wave 2 living-world state ----
+  parts: PetParts;
+  moveState: PetMoveState;
+  nodeIndex: number;
+  targetIndex: number;
+  walkT: number;
+  idleTimer: number;
+  walkSpeed: number;
+  hopHeight: number;
+  heading: number;
+  /** World-space height of the pet (used for emote spawn points). */
+  height: number;
+  drawCalls: number;
 }
 
-function addPart(
+/** Everything a pet needs to know about the world to stroll safely. */
+export interface PetWorldContext {
+  nodes: THREE.Vector3[];
+  edges: [number, number][];
+  /** Only true when the island verified every node + edge as flat, dry and unobstructed. */
+  canPatrol: boolean;
+  walkHeightAt: (x: number, z: number) => number;
+  cameraPos: THREE.Vector3;
+  pets: VoxelPetInstance[];
+}
+
+const U = VOXEL_UNIT;
+const PV = 0.25; // prop scale: 0.25u builder cells become 1/16u pet micro-voxels
+const CELL = U * PV;
+const CHIRP_TIME = 0.95;
+
+const MI: VoxelAddOptions = { material: 'matte', detail: 'micro' };
+const GD: VoxelAddOptions = { material: 'gold', detail: 'micro' };
+const CR: VoxelAddOptions = { material: 'crystal', detail: 'micro' };
+const EM: VoxelAddOptions = { material: 'emissive', detail: 'micro' };
+
+let wingMaterial: THREE.MeshStandardMaterial | null = null;
+function getIceWingMaterial(): THREE.MeshStandardMaterial {
+  if (!wingMaterial) {
+    wingMaterial = createPropMaterial({ transparent: true, opacity: 0.62, roughness: 0.25 });
+    wingMaterial.side = THREE.DoubleSide;
+  }
+  return wingMaterial;
+}
+
+type Sculpt = (vb: VoxelBuilder) => void;
+
+/** Sculpts one animated part around `pivot` (in pet cells) and returns it as a single mesh. */
+function part(
   parent: THREE.Object3D,
-  w: number,
-  h: number,
-  d: number,
-  x: number,
-  y: number,
-  z: number,
-  color: number,
-  emissive = 0x000000,
-  emissiveIntensity = 0,
+  pivot: [number, number, number],
+  sculpt: Sculpt,
+  material?: THREE.Material,
 ): THREE.Mesh {
-  const mat = new THREE.MeshStandardMaterial({
-    color,
-    roughness: 0.48,
-    metalness: 0.05,
-    emissive,
-    emissiveIntensity,
+  const vb = new VoxelBuilder();
+  sculpt(vb);
+  vb.finishDetail({ ao: true, cull: true });
+  const boxes = vb.computeMergedBoxes();
+  vb.reset();
+  const mesh = buildPropMesh(boxes, {
+    scale: PV,
+    origin: [pivot[0] * U, pivot[1] * U, pivot[2] * U],
+    material,
   });
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-  mesh.position.set(x, y, z);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  mesh.position.set(pivot[0] * CELL, pivot[1] * CELL, pivot[2] * CELL);
   parent.add(mesh);
   return mesh;
 }
 
-function addEyes(
-  parent: THREE.Object3D,
-  y: number,
-  z: number,
-  spread = 0.14,
-  color = 0x1e1033,
-): THREE.Mesh[] {
-  const left = addPart(parent, 0.09, 0.1, 0.06, -spread, y, z, color);
-  const right = addPart(parent, 0.09, 0.1, 0.06, spread, y, z, color);
-  // Sparkle eye-catch highlight
-  addPart(left, 0.03, 0.03, 0.02, 0.02, 0.02, 0.03, 0xffffff, 0xffffff, 0.6);
-  addPart(right, 0.03, 0.03, 0.02, 0.02, 0.02, 0.03, 0xffffff, 0xffffff, 0.6);
-  return [left, right];
+/** Fills a box with softly rounded vertical edges (plump silhouettes instead of bricks). */
+function plump(
+  vb: VoxelBuilder,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+  color: number,
+  opts: VoxelAddOptions = MI,
+): void {
+  for (let x = x0; x < x1; x++) {
+    for (let y = y0; y < y1; y++) {
+      for (let z = z0; z < z1; z++) {
+        const ex = x === x0 || x === x1 - 1;
+        const ey = y === y0 || y === y1 - 1;
+        const ez = z === z0 || z === z1 - 1;
+        if ((ex && ey && ez) || (ex && ez && x1 - x0 > 4 && z1 - z0 > 4)) continue;
+        vb.setCell(x, y, z, color, opts);
+      }
+    }
+  }
 }
 
-export function createVoxelPet(id: PetId, basePos: THREE.Vector3, facingY: number): VoxelPetInstance {
+/**
+ * Expressive eyes as one mesh: dark pupils + white catch-lights, sitting just proud of the face.
+ * Built around the midpoint between the eyes so a blink is a simple scale.y squash.
+ */
+function eyes(
+  parent: THREE.Object3D,
+  center: [number, number, number],
+  halfGap: number,
+  w: number,
+  h: number,
+  color: number,
+  iris?: number,
+): THREE.Mesh {
+  const mesh = part(parent, center, (vb) => {
+    for (const sgn of [-1, 1]) {
+      const x0 = sgn === 1 ? center[0] + halfGap : center[0] - halfGap - w;
+      const yb = center[1] - Math.floor(h / 2);
+      if (iris !== undefined) {
+        vb.fillGrid(x0 - 1, yb - 1, center[2], x0 + w + 1, yb + h + 1, center[2] + 1, iris, GD);
+      }
+      vb.fillGrid(x0, yb, center[2], x0 + w, yb + h, center[2] + 1, color, MI);
+      // Sparkle catch-light, top-inner corner
+      vb.setCell(sgn === 1 ? x0 : x0 + w - 1, yb + h - 1, center[2], 0xffffff, EM);
+    }
+  });
+  mesh.scale.z = 0.45;
+  mesh.castShadow = false;
+  return mesh;
+}
+
+interface PetBuild {
+  name: string;
+  eyes: THREE.Mesh;
+  parts: PetParts;
+  heightCells: number;
+  scale: number;
+  walkSpeed: number;
+  hopHeight: number;
+}
+
+function buildPip(body: THREE.Group, tail: THREE.Group): PetBuild {
+  const coat = 0xfaf7ff;
+  const ice = 0xdbe9ff;
+  part(body, [0, 0, 0], (vb) => {
+    // Legs + lavender paws
+    for (const [x, z] of [[-4, -5], [2, -5], [-4, 1], [2, 1]] as [number, number][]) {
+      vb.fillGrid(x, 0, z, x + 2, 4, z + 2, ice, MI);
+      vb.fillGrid(x, 0, z, x + 2, 1, z + 3, 0xc9b8f0, MI);
+    }
+    plump(vb, -4, 3, -6, 4, 10, 4, coat);
+    vb.fillGrid(-3, 4, 4, 3, 9, 5, 0xffffff, MI); // chest fluff
+    vb.fillGrid(-2, 5, 5, 2, 8, 6, 0xffffff, MI);
+    // Big head
+    plump(vb, -5, 9, -1, 5, 17, 7, coat);
+    vb.fillGrid(-2, 9, 7, 2, 12, 9, 0xfff5f9, MI); // snout
+    vb.fillGrid(-1, 11, 9, 1, 12, 10, 0x3b1f5c, MI); // nose
+    vb.setCell(-1, 9, 9, 0xff9cc0, MI); // tiny tongue smile
+    vb.setCell(0, 9, 9, 0xff9cc0, MI);
+    // Rosy cheeks
+    vb.fillGrid(-5, 10, 6, -3, 12, 7, 0xffb3cf, MI);
+    vb.fillGrid(3, 10, 6, 5, 12, 7, 0xffb3cf, MI);
+    // Lavender-tipped ears with pink inner
+    for (const sgn of [-1, 1]) {
+      const x0 = sgn === 1 ? 2 : -5;
+      vb.fillGrid(x0, 17, 1, x0 + 3, 20, 3, coat, MI);
+      vb.fillGrid(x0 + 1, 17, 3, x0 + 2, 19, 4, 0xffb3cf, MI);
+      const xt = sgn === 1 ? 3 : -5;
+      vb.fillGrid(xt, 20, 1, xt + 2, 22, 3, 0xb89bf0, MI);
+      vb.setCell(sgn === 1 ? 4 : -5, 22, 1, 0xa184e6, MI);
+      vb.setCell(sgn === 1 ? 4 : -5, 22, 2, 0xa184e6, MI);
+    }
+  });
+  // Fluffy curled white-and-ice tail
+  tail.position.set(0, 6 * CELL, -6 * CELL);
+  part(tail, [0, 0, 0], (vb) => {
+    plump(vb, -2, -2, -4, 2, 3, 1, coat);
+    plump(vb, -3, 1, -8, 3, 8, -3, coat);
+    plump(vb, -2, 7, -7, 2, 12, -2, ice);
+    vb.fillGrid(-2, 10, -4, 2, 13, -1, 0xbfdcff, MI); // ice-dipped curl tip
+  });
+  return {
+    name: 'Pip',
+    eyes: eyes(body, [0, 14, 7], 2, 2, 3, 0x1e1033),
+    parts: { tail },
+    heightCells: 23,
+    scale: 1,
+    walkSpeed: 1.5,
+    hopHeight: 0.34,
+  };
+}
+
+function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
+  const skin = 0xcdb4f6;
+  const light = 0xddc9fb;
+  part(body, [0, 0, 0], (vb) => {
+    for (const [x, z] of [[-6, -6], [4, -6], [-6, 0], [4, 0]] as [number, number][]) {
+      vb.fillGrid(x, 0, z, x + 2, 3, z + 2, 0xb99be9, MI); // splayed stubby legs
+    }
+    plump(vb, -4, 1, -8, 4, 8, 3, skin);
+    vb.fillGrid(-3, 1, -6, 3, 2, 2, 0xefe4ff, MI); // pale belly
+    // Wide chubby head
+    plump(vb, -6, 2, 1, 6, 11, 9, light);
+    // Happy smile + blush
+    vb.fillGrid(-2, 4, 8, 2, 5, 9, 0xb0508a, MI);
+    vb.setCell(-3, 5, 8, 0xb0508a, MI);
+    vb.setCell(2, 5, 8, 0xb0508a, MI);
+    vb.fillGrid(-5, 4, 8, -3, 5, 9, 0xffa8cf, MI);
+    vb.fillGrid(3, 4, 8, 5, 5, 9, 0xffa8cf, MI);
+    // Freckle spots along the back (one deliberate row)
+    for (const z of [-6, -3, 0]) vb.setCell(0, 7, z, 0xb99be9, MI);
+  });
+  // Unmistakable pink frilly external gills (three stalks per side)
+  const gills = new THREE.Group();
+  gills.position.set(0, 7 * CELL, 4 * CELL);
+  body.add(gills);
+  part(gills, [0, 0, 0], (vb) => {
+    for (const sgn of [-1, 1]) {
+      const stalk = (len: number, y: number, tipUp: number): void => {
+        for (let i = 0; i < len; i++) {
+          const x = sgn === 1 ? 6 + i : -7 - i;
+          const rise = i >= len - 1 ? tipUp : 0;
+          vb.fillGrid(x, y + rise, -1, x + 1, y + rise + 2, 1, i >= len - 1 ? 0xffb3d1 : 0xff7eb6, MI);
+        }
+        // feathery frill nubs
+        const fx = sgn === 1 ? 7 : -8;
+        vb.setCell(fx, y + 2, -1, 0xffb3d1, MI);
+        vb.setCell(fx, y - 1, 0, 0xff9cc8, MI);
+      };
+      stalk(4, 2, 1);
+      stalk(4, -1, 0);
+      stalk(3, -4, -1);
+    }
+  });
+  tail.position.set(0, 4 * CELL, -8 * CELL);
+  part(tail, [0, 0, 0], (vb) => {
+    vb.fillGrid(-1, -2, -8, 1, 4, 0, skin, MI);
+    vb.fillGrid(-1, 4, -7, 1, 6, -1, 0xff9cc8, MI); // fin ridge
+    vb.fillGrid(-1, 1, -10, 1, 5, -8, 0xff7eb6, MI);
+  });
+  return {
+    name: 'Mochi',
+    eyes: eyes(body, [0, 8, 9], 3, 2, 2, 0x1e1033),
+    parts: { tail, gills },
+    heightCells: 12,
+    scale: 1.28,
+    walkSpeed: 0.95,
+    hopHeight: 0.14,
+  };
+}
+
+function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
+  const feather = 0x7c4ddb;
+  const dark = 0x5b34b8;
+  part(body, [0, 0, 0], (vb) => {
+    vb.fillGrid(-4, 0, 1, -1, 2, 5, 0xfbbf24, GD); // golden feet
+    vb.fillGrid(1, 0, 1, 4, 2, 5, 0xfbbf24, GD);
+    plump(vb, -5, 2, -4, 5, 12, 4, feather);
+    // Lilac belly with a deliberate constellation of feather-stars
+    vb.fillGrid(-3, 3, 4, 3, 10, 5, 0xd9c8ff, MI);
+    for (const [x, y] of [[-2, 8], [1, 8], [-1, 6], [2, 5], [-2, 4]] as [number, number][]) {
+      vb.setCell(x, y, 4, 0xfde68a, GD);
+    }
+    vb.fillGrid(-2, 2, -6, 2, 5, -4, dark, MI); // tail feathers
+  });
+  // Head on its own pivot for the signature tilt
+  const head = new THREE.Group();
+  head.position.set(0, 12 * CELL, 0);
+  body.add(head);
+  part(head, [0, 0, 0], (vb) => {
+    plump(vb, -6, 0, -4, 6, 9, 5, 0x8f63e6);
+    vb.fillGrid(-5, 1, 5, 5, 8, 6, 0xe6dcff, MI); // facial disc
+    vb.fillGrid(-1, 2, 6, 1, 4, 7, 0xfbbf24, GD); // beak
+    vb.setCell(0, 1, 6, 0xf59e0b, GD);
+    for (const sgn of [-1, 1]) {
+      const x0 = sgn === 1 ? 4 : -6;
+      vb.fillGrid(x0, 9, -1, x0 + 2, 11, 2, dark, MI); // ear tufts
+      vb.fillGrid(sgn === 1 ? 5 : -6, 11, 0, sgn === 1 ? 6 : -5, 13, 1, dark, MI);
+    }
+  });
+  const eyeMesh = eyes(head, [0, 5, 6], 1, 2, 2, 0x1e1033, 0xffc533);
+  // Wings on shoulder pivots
+  const wing = (sgn: number): THREE.Group => {
+    const g = new THREE.Group();
+    g.position.set(sgn * 5 * CELL, 11 * CELL, 0);
+    wings.add(g);
+    part(g, [0, 0, 0], (vb) => {
+      const x0 = sgn === 1 ? 0 : -2;
+      vb.fillGrid(x0, -8, -3, x0 + 2, 0, 3, 0x6a3fcf, MI);
+      vb.fillGrid(x0, -10, -2, x0 + 2, -8, 2, dark, MI);
+      vb.fillGrid(x0, -11, -1, x0 + 2, -10, 1, 0xd9c8ff, MI);
+    });
+    return g;
+  };
+  return {
+    name: 'Luna',
+    eyes: eyeMesh,
+    parts: { head, wingL: wing(-1), wingR: wing(1) },
+    heightCells: 25,
+    scale: 1,
+    walkSpeed: 1.05,
+    hopHeight: 0.26,
+  };
+}
+
+function buildWaddles(body: THREE.Group, wings: THREE.Group): PetBuild {
+  const tux = 0x2b2a4a;
+  part(body, [0, 0, 0], (vb) => {
+    vb.fillGrid(-4, 0, 0, -1, 1, 6, 0xff9f2e, MI); // orange feet
+    vb.fillGrid(1, 0, 0, 4, 1, 6, 0xff9f2e, MI);
+    plump(vb, -5, 1, -4, 5, 13, 4, tux);
+    vb.fillGrid(-3, 2, 4, 3, 11, 5, 0xfdfdff, MI); // tuxedo belly
+    vb.fillGrid(-2, 11, 4, 2, 12, 5, 0xfdfdff, MI);
+    plump(vb, -5, 13, -4, 5, 20, 4, tux);
+    vb.fillGrid(-3, 14, 4, 3, 18, 5, 0xfdfdff, MI); // face patch
+    vb.fillGrid(-2, 18, 4, -1, 19, 5, 0xfdfdff, MI);
+    vb.fillGrid(1, 18, 4, 2, 19, 5, 0xfdfdff, MI);
+    vb.fillGrid(-1, 14, 5, 1, 16, 7, 0xff9f2e, MI); // beak
+    // Sparkly rose-pink scarf: glitter runs in an even checker, never random
+    for (let x = -6; x < 6; x++) {
+      for (let z = -5; z < 5; z++) {
+        if (x > -6 && x < 5 && z > -5 && z < 4) continue;
+        for (let y = 12; y < 14; y++) {
+          vb.setCell(x, y, z, (x + y + z) % 3 === 0 ? 0xffd9ea : 0xff6fa8, (x + y + z) % 3 === 0 ? EM : MI);
+        }
+      }
+    }
+    vb.fillGrid(-5, 8, 5, -3, 12, 6, 0xff6fa8, MI); // scarf tail
+    vb.fillGrid(-5, 7, 5, -3, 8, 6, 0xffd9ea, MI);
+  });
+  const flipper = (sgn: number): THREE.Group => {
+    const g = new THREE.Group();
+    g.position.set(sgn * 5 * CELL, 11 * CELL, 0);
+    wings.add(g);
+    part(g, [0, 0, 0], (vb) => {
+      const x0 = sgn === 1 ? 0 : -1;
+      vb.fillGrid(x0, -7, -2, x0 + 1, 0, 2, tux, MI);
+      vb.fillGrid(x0, -8, -1, x0 + 1, -7, 1, 0x3d3b63, MI);
+    });
+    return g;
+  };
+  return {
+    name: 'Waddles',
+    eyes: eyes(body, [0, 17, 5], 1, 2, 2, 0x0f172a),
+    parts: { wingL: flipper(-1), wingR: flipper(1) },
+    heightCells: 20,
+    scale: 1.08,
+    walkSpeed: 0.85,
+    hopHeight: 0.1,
+  };
+}
+
+function buildClover(body: THREE.Group, tail: THREE.Group): PetBuild {
+  const cream = 0xfff6ea;
+  part(body, [0, 0, 0], (vb) => {
+    vb.fillGrid(-5, 0, -6, -2, 2, -1, 0xfdebd8, MI); // big back feet
+    vb.fillGrid(2, 0, -6, 5, 2, -1, 0xfdebd8, MI);
+    vb.fillGrid(-4, 0, 1, -2, 3, 4, 0xfdebd8, MI); // front paws
+    vb.fillGrid(2, 0, 1, 4, 3, 4, 0xfdebd8, MI);
+    plump(vb, -4, 2, -6, 4, 9, 3, cream);
+    plump(vb, -5, 8, -1, 5, 16, 7, cream);
+    vb.fillGrid(-1, 10, 7, 1, 11, 8, 0xff8fb8, MI); // nose
+    vb.setCell(-1, 9, 7, 0xd9a3b4, MI);
+    vb.setCell(0, 9, 7, 0xd9a3b4, MI);
+    vb.fillGrid(-5, 9, 6, -3, 11, 7, 0xffc4da, MI); // blush
+    vb.fillGrid(3, 9, 6, 5, 11, 7, 0xffc4da, MI);
+    // Rose collar + golden star charm
+    vb.fillGrid(-4, 8, 3, 4, 9, 4, 0xff7eb6, MI);
+    vb.fillGrid(-1, 5, 3, 1, 8, 4, 0xfbbf24, GD);
+    vb.fillGrid(-2, 6, 3, 2, 7, 4, 0xfde68a, GD);
+  });
+  // Tall pink-lined ears on one bobbing pivot
+  const ears = new THREE.Group();
+  ears.position.set(0, 16 * CELL, 3 * CELL);
+  body.add(ears);
+  part(ears, [0, 0, 0], (vb) => {
+    for (const sgn of [-1, 1]) {
+      const x0 = sgn === 1 ? 2 : -4;
+      vb.fillGrid(x0, 0, -1, x0 + 2, 9, 1, cream, MI);
+      vb.fillGrid(x0, 1, 1, x0 + 2, 8, 2, 0xffb3cf, MI); // pink lining faces forward
+      const flop = sgn === 1 ? 1 : 0; // right ear tip flops forward
+      vb.fillGrid(x0, 9, -1 + flop, x0 + 2, 10, 1 + flop, cream, MI);
+    }
+  });
+  // Fluffy cotton tail
+  tail.position.set(0, 5 * CELL, -6 * CELL);
+  part(tail, [0, 0, 0], (vb) => {
+    plump(vb, -2, -2, -3, 2, 2, 0, 0xffffff);
+    vb.fillGrid(-1, -1, -4, 1, 1, -3, 0xffffff, MI);
+  });
+  return {
+    name: 'Clover',
+    eyes: eyes(body, [0, 13, 7], 2, 2, 3, 0x1e1033),
+    parts: { tail, ears },
+    heightCells: 26,
+    scale: 1,
+    walkSpeed: 1.3,
+    hopHeight: 0.42,
+  };
+}
+
+function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
+  const scaleA = 0x9b7bf0;
+  const scaleB = 0xb49cf7;
+  const iri = 0x9fd8ff;
+  // Iridescent crystal scales: a regular 2x2 lattice with an ice glint on every third diagonal
+  const scaly = (x: number, y: number, z: number): number => {
+    const k = (x >> 1) + (y >> 1) + (z >> 1);
+    if (k % 3 === 0 && ((x >> 1) + (z >> 1)) % 2 === 0) return iri;
+    return k % 2 === 0 ? scaleA : scaleB;
+  };
+  part(body, [0, 0, 0], (vb) => {
+    for (const [x, z] of [[-4, -5], [2, -5], [-4, 1], [2, 1]] as [number, number][]) {
+      vb.fillGrid(x, 0, z, x + 2, 3, z + 2, 0x8566e0, MI);
+      vb.fillGrid(x, 0, z + 2, x + 2, 1, z + 3, 0xe9e2ff, MI); // claws
+    }
+    for (let x = -4; x < 4; x++) {
+      for (let y = 2; y < 10; y++) {
+        for (let z = -6; z < 3; z++) {
+          const ex = x === -4 || x === 3;
+          const ez = z === -6 || z === 2;
+          if (ex && ez) continue;
+          vb.setCell(x, y, z, scaly(x, y, z), CR);
+        }
+      }
+    }
+    vb.fillGrid(-3, 2, 3, 3, 8, 4, 0xffc9de, MI); // pastel-pink belly
+    vb.fillGrid(-3, 1, -4, 3, 2, 2, 0xffc9de, MI);
+    for (let x = -5; x < 5; x++) {
+      for (let y = 9; y < 17; y++) {
+        for (let z = 0; z < 8; z++) {
+          const ex = x === -5 || x === 4;
+          const ey = y === 9 || y === 16;
+          const ez = z === 0 || z === 7;
+          if ((ex && ey && ez) || (ex && ez)) continue;
+          vb.setCell(x, y, z, scaly(x, y, z), CR);
+        }
+      }
+    }
+    vb.fillGrid(-3, 9, 8, 3, 13, 10, 0xc9b6fb, MI); // snout
+    vb.setCell(-2, 12, 10, 0x4c1d95, MI);
+    vb.setCell(1, 12, 10, 0x4c1d95, MI);
+    vb.fillGrid(-2, 9, 10, 2, 10, 11, 0xffc9de, MI); // smile
+    // Tiny crown horns (a three-point tiara)
+    vb.fillGrid(-4, 17, 3, -3, 19, 5, 0xffd45e, GD);
+    vb.fillGrid(-1, 17, 3, 1, 20, 5, 0xffd45e, GD);
+    vb.fillGrid(3, 17, 3, 4, 19, 5, 0xffd45e, GD);
+    vb.fillGrid(-1, 20, 3, 1, 21, 5, 0xfff1b8, GD);
+    // Ice crystal back spines
+    for (const z of [-5, -2, 1]) vb.fillGrid(-1, 10, z, 1, 12, z + 2, iri, CR);
+  });
+  // Tail with a crystal arrow tip
+  const tail = new THREE.Group();
+  tail.position.set(0, 4 * CELL, -6 * CELL);
+  body.add(tail);
+  part(tail, [0, 0, 0], (vb) => {
+    vb.fillGrid(-2, -1, -4, 2, 3, 0, scaleA, CR);
+    vb.fillGrid(-1, -2, -8, 1, 1, -4, scaleB, CR);
+    vb.fillGrid(-2, -3, -11, 2, -1, -8, iri, CR);
+    vb.fillGrid(-1, -3, -12, 1, -1, -11, 0xe0f4ff, CR);
+  });
+  // Translucent fluttering ice wings
+  const wing = (sgn: number): THREE.Group => {
+    const g = new THREE.Group();
+    g.position.set(sgn * 3 * CELL, 10 * CELL, -2 * CELL);
+    wings.add(g);
+    part(
+      g,
+      [0, 0, 0],
+      (vb) => {
+        for (let i = 0; i < 9; i++) {
+          const x = sgn === 1 ? i : -1 - i;
+          const top = 7 - Math.floor(i / 3);
+          const bottom = i % 3 === 2 ? 2 : i % 3 === 1 ? 1 : 0; // scalloped trailing edge
+          vb.fillGrid(x, bottom, 0, x + 1, top, 1, i % 3 === 0 ? 0xe6f6ff : 0xbfeaff, CR);
+        }
+      },
+      getIceWingMaterial(),
+    ).castShadow = false;
+    return g;
+  };
+  return {
+    name: 'Sparkle',
+    eyes: eyes(body, [0, 14, 8], 2, 2, 3, 0x4c1d95),
+    parts: { tail, wingL: wing(-1), wingR: wing(1) },
+    heightCells: 21,
+    scale: 1.05,
+    walkSpeed: 1.15,
+    hopHeight: 0.3,
+  };
+}
+
+function nearestNode(nodes: THREE.Vector3[], pos: THREE.Vector3): number {
+  let best = 0;
+  let bestD = Infinity;
+  for (let i = 0; i < nodes.length; i++) {
+    const d = Math.hypot(nodes[i].x - pos.x, nodes[i].z - pos.z);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+export function createVoxelPet(
+  id: PetId,
+  basePos: THREE.Vector3,
+  facingY: number,
+  patrolNodes: THREE.Vector3[] = [],
+): VoxelPetInstance {
   const root = new THREE.Group();
   root.name = `pet-${id}`;
   root.position.copy(basePos);
   root.rotation.y = facingY;
-  root.scale.setScalar(1.22);
 
   const bodyPivot = new THREE.Group();
   root.add(bodyPivot);
@@ -80,173 +560,148 @@ export function createVoxelPet(id: PetId, basePos: THREE.Vector3, facingY: numbe
   const tailOrWing = new THREE.Group();
   bodyPivot.add(tailOrWing);
 
-  let eyes: THREE.Mesh[] = [];
-  let petName = 'Pip';
-
+  let build: PetBuild;
   switch (id) {
-    case 'pip': {
-      petName = 'Pip';
-      // Snow-Fox "Pip": creamy white coat, lavender ear tips, rose scarf, fluffy tail
-      addPart(bodyPivot, 0.56, 0.42, 0.72, 0, 0.32, 0, 0xfaf7ff);
-      addPart(bodyPivot, 0.14, 0.22, 0.14, -0.18, 0.11, 0.22, 0xe9d5ff);
-      addPart(bodyPivot, 0.14, 0.22, 0.14, 0.18, 0.11, 0.22, 0xe9d5ff);
-      addPart(bodyPivot, 0.14, 0.22, 0.14, -0.18, 0.11, -0.22, 0xe9d5ff);
-      addPart(bodyPivot, 0.14, 0.22, 0.14, 0.18, 0.11, -0.22, 0xe9d5ff);
-      // Pink cozy scarf
-      addPart(bodyPivot, 0.52, 0.12, 0.48, 0, 0.54, 0.18, 0xf472b6);
-      // Head & snout
-      addPart(bodyPivot, 0.54, 0.46, 0.5, 0, 0.76, 0.24, 0xffffff);
-      addPart(bodyPivot, 0.24, 0.18, 0.22, 0, 0.68, 0.54, 0xfef2f8);
-      addPart(bodyPivot, 0.1, 0.08, 0.08, 0, 0.74, 0.66, 0x3b175c);
-      // Pointy ears with lavender tips
-      addPart(bodyPivot, 0.15, 0.22, 0.12, -0.18, 1.08, 0.22, 0xfaf7ff);
-      addPart(bodyPivot, 0.15, 0.22, 0.12, 0.18, 1.08, 0.22, 0xfaf7ff);
-      addPart(bodyPivot, 0.12, 0.12, 0.12, -0.18, 1.2, 0.22, 0xc084fc);
-      addPart(bodyPivot, 0.12, 0.12, 0.12, 0.18, 1.2, 0.22, 0xc084fc);
-      eyes = addEyes(bodyPivot, 0.8, 0.49, 0.15);
-      // Fluffy wagging tail
-      tailOrWing.position.set(0, 0.42, -0.34);
-      addPart(tailOrWing, 0.26, 0.26, 0.55, 0, 0.1, -0.25, 0xfaf7ff);
-      addPart(tailOrWing, 0.22, 0.22, 0.2, 0, 0.18, -0.54, 0xf472b6);
+    case 'pip':
+      build = buildPip(bodyPivot, tailOrWing);
       break;
-    }
-
-    case 'mochi': {
-      petName = 'Mochi';
-      // Lavender Axolotl "Mochi"
-      addPart(bodyPivot, 0.56, 0.34, 0.72, 0, 0.24, 0, 0xd8b4fe);
-      addPart(bodyPivot, 0.6, 0.44, 0.48, 0, 0.44, 0.36, 0xe9d5ff);
-      // Rosy frilly gills!
-      addPart(bodyPivot, 0.22, 0.1, 0.1, -0.38, 0.56, 0.32, 0xf472b6, 0xf472b6, 0.25);
-      addPart(bodyPivot, 0.24, 0.1, 0.1, -0.4, 0.44, 0.32, 0xec4899, 0xec4899, 0.25);
-      addPart(bodyPivot, 0.22, 0.1, 0.1, 0.38, 0.56, 0.32, 0xf472b6, 0xf472b6, 0.25);
-      addPart(bodyPivot, 0.24, 0.1, 0.1, 0.4, 0.44, 0.32, 0xec4899, 0xec4899, 0.25);
-      // Tiny stubby legs
-      addPart(bodyPivot, 0.16, 0.12, 0.16, -0.24, 0.08, 0.16, 0xc084fc);
-      addPart(bodyPivot, 0.16, 0.12, 0.16, 0.24, 0.08, 0.16, 0xc084fc);
-      addPart(bodyPivot, 0.16, 0.12, 0.16, -0.24, 0.08, -0.2, 0xc084fc);
-      addPart(bodyPivot, 0.16, 0.12, 0.16, 0.24, 0.08, -0.2, 0xc084fc);
-      eyes = addEyes(bodyPivot, 0.48, 0.6, 0.17);
-      // Swishy fin tail
-      tailOrWing.position.set(0, 0.26, -0.36);
-      addPart(tailOrWing, 0.18, 0.32, 0.56, 0, 0.04, -0.26, 0xf472b6);
+    case 'mochi':
+      build = buildMochi(bodyPivot, tailOrWing);
       break;
-    }
-
-    case 'luna': {
-      petName = 'Luna';
-      // Amethyst Owl "Luna"
-      addPart(bodyPivot, 0.58, 0.66, 0.52, 0, 0.45, 0, 0x9333ea);
-      addPart(bodyPivot, 0.42, 0.42, 0.12, 0, 0.4, 0.24, 0xf3e8ff);
-      addPart(bodyPivot, 0.54, 0.42, 0.48, 0, 0.92, 0.02, 0xa855f7);
-      // Ear tufts
-      addPart(bodyPivot, 0.14, 0.18, 0.12, -0.22, 1.18, 0.04, 0x6b21a8);
-      addPart(bodyPivot, 0.14, 0.18, 0.12, 0.22, 1.18, 0.04, 0x6b21a8);
-      // Golden beak & spectacles glow
-      addPart(bodyPivot, 0.12, 0.14, 0.14, 0, 0.85, 0.3, 0xfbbf24, 0xf59e0b, 0.3);
-      addPart(bodyPivot, 0.18, 0.18, 0.05, -0.15, 0.94, 0.26, 0xfde68a);
-      addPart(bodyPivot, 0.18, 0.18, 0.05, 0.15, 0.94, 0.26, 0xfde68a);
-      eyes = addEyes(bodyPivot, 0.94, 0.29, 0.15);
-      // Feet
-      addPart(bodyPivot, 0.14, 0.12, 0.2, -0.16, 0.06, 0.08, 0xfbbf24);
-      addPart(bodyPivot, 0.14, 0.12, 0.2, 0.16, 0.06, 0.08, 0xfbbf24);
-      // Wing flutter pivot
-      tailOrWing.position.set(0, 0.58, 0);
-      addPart(tailOrWing, 0.14, 0.42, 0.34, -0.34, -0.06, 0, 0x7e22ce);
-      addPart(tailOrWing, 0.14, 0.42, 0.34, 0.34, -0.06, 0, 0x7e22ce);
+    case 'luna':
+      build = buildLuna(bodyPivot, tailOrWing);
       break;
-    }
-
-    case 'waddles': {
-      petName = 'Waddles';
-      // Glitter Penguin "Waddles"
-      addPart(bodyPivot, 0.56, 0.68, 0.5, 0, 0.44, 0, 0x4c1d95);
-      addPart(bodyPivot, 0.38, 0.52, 0.12, 0, 0.42, 0.24, 0xf8fafc);
-      addPart(bodyPivot, 0.5, 0.42, 0.46, 0, 0.94, 0.02, 0x581c87);
-      // Rose-gold bow tie & golden beak
-      addPart(bodyPivot, 0.28, 0.12, 0.1, 0, 0.7, 0.28, 0xf472b6, 0xf472b6, 0.35);
-      addPart(bodyPivot, 0.16, 0.1, 0.16, 0, 0.88, 0.3, 0xfbbf24);
-      eyes = addEyes(bodyPivot, 0.98, 0.26, 0.14, 0x0f172a);
-      // Flipper feet
-      addPart(bodyPivot, 0.18, 0.1, 0.24, -0.16, 0.05, 0.1, 0xf59e0b);
-      addPart(bodyPivot, 0.18, 0.1, 0.24, 0.16, 0.05, 0.1, 0xf59e0b);
-      // Flipper wings
-      tailOrWing.position.set(0, 0.56, 0);
-      addPart(tailOrWing, 0.12, 0.38, 0.26, -0.34, -0.04, 0, 0x38bdf8, 0x38bdf8, 0.2);
-      addPart(tailOrWing, 0.12, 0.38, 0.26, 0.34, -0.04, 0, 0x38bdf8, 0x38bdf8, 0.2);
+    case 'waddles':
+      build = buildWaddles(bodyPivot, tailOrWing);
       break;
-    }
-
-    case 'clover': {
-      petName = 'Clover';
-      // Starlight Bunny "Clover"
-      addPart(bodyPivot, 0.52, 0.46, 0.6, 0, 0.3, 0, 0xfdf2f8);
-      addPart(bodyPivot, 0.48, 0.44, 0.46, 0, 0.72, 0.18, 0xfce7f3);
-      // Tall cute bunny ears
-      addPart(bodyPivot, 0.14, 0.52, 0.12, -0.14, 1.16, 0.16, 0xfbcfe8);
-      addPart(bodyPivot, 0.14, 0.52, 0.12, 0.14, 1.16, 0.16, 0xfbcfe8);
-      addPart(bodyPivot, 0.08, 0.34, 0.06, -0.14, 1.14, 0.22, 0xf472b6);
-      addPart(bodyPivot, 0.08, 0.34, 0.06, 0.14, 1.14, 0.22, 0xf472b6);
-      // Cute pink nose
-      addPart(bodyPivot, 0.1, 0.08, 0.08, 0, 0.68, 0.44, 0xec4899);
-      eyes = addEyes(bodyPivot, 0.76, 0.42, 0.14);
-      // Glowing gold star-puff tail
-      tailOrWing.position.set(0, 0.3, -0.34);
-      addPart(tailOrWing, 0.24, 0.24, 0.24, 0, 0.02, -0.08, 0xfbbf24, 0xfbbf24, 0.55);
+    case 'clover':
+      build = buildClover(bodyPivot, tailOrWing);
       break;
-    }
-
-    case 'sparkle': {
-      petName = 'Sparkle';
-      // Baby Frost Dragon "Sparkle"
-      addPart(bodyPivot, 0.54, 0.44, 0.76, 0, 0.34, 0, 0x38bdf8);
-      addPart(bodyPivot, 0.4, 0.32, 0.12, 0, 0.32, 0.36, 0xe0f2fe);
-      // Head + snout + golden horns
-      addPart(bodyPivot, 0.5, 0.44, 0.52, 0, 0.78, 0.28, 0x7dd3fc);
-      addPart(bodyPivot, 0.3, 0.22, 0.24, 0, 0.72, 0.58, 0xbae6fd);
-      addPart(bodyPivot, 0.1, 0.24, 0.1, -0.16, 1.08, 0.18, 0xfbbf24, 0xf59e0b, 0.45);
-      addPart(bodyPivot, 0.1, 0.24, 0.1, 0.16, 1.08, 0.18, 0xfbbf24, 0xf59e0b, 0.45);
-      // Amethyst crest spines
-      addPart(bodyPivot, 0.12, 0.16, 0.16, 0, 0.62, -0.08, 0xc084fc, 0xc084fc, 0.35);
-      addPart(bodyPivot, 0.12, 0.14, 0.16, 0, 0.54, -0.3, 0xc084fc, 0xc084fc, 0.35);
-      eyes = addEyes(bodyPivot, 0.82, 0.55, 0.15, 0x4c1d95);
-      // Little rose-quartz wings + dragon tail
-      tailOrWing.position.set(0, 0.52, -0.05);
-      addPart(tailOrWing, 0.45, 0.32, 0.08, -0.46, 0.12, 0, 0xf472b6, 0xf472b6, 0.35);
-      addPart(tailOrWing, 0.45, 0.32, 0.08, 0.46, 0.12, 0, 0xf472b6, 0xf472b6, 0.35);
-      addPart(tailOrWing, 0.2, 0.2, 0.55, 0, -0.18, -0.58, 0x38bdf8);
+    case 'sparkle':
+      build = buildSparkle(bodyPivot, tailOrWing);
       break;
-    }
   }
+  root.scale.setScalar(build.scale);
+  const height = build.heightCells * CELL * build.scale;
 
-  // Click/tap collider so Violet can tap any pet to make it chirp & jump!
+  // Click/tap collider so Violet can tap any pet to make it chirp & spin-hop!
   const hitCollider = new THREE.Mesh(
-    new THREE.SphereGeometry(0.95, 8, 8),
+    new THREE.SphereGeometry(Math.max(0.8, height * 0.62) / build.scale, 8, 8),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
-  hitCollider.position.set(0, 0.65, 0);
+  hitCollider.position.set(0, (height * 0.5) / build.scale, 0);
   hitCollider.userData = { petId: id };
   root.add(hitCollider);
 
+  let drawCalls = 0;
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m !== hitCollider) drawCalls++;
+  });
+
+  const startNode = patrolNodes.length > 0 ? nearestNode(patrolNodes, basePos) : -1;
+  const phaseOffset = Math.random() * Math.PI * 2;
   const instance: VoxelPetInstance = {
     id,
-    name: petName,
+    name: build.name,
     root,
     bodyPivot,
-    eyes,
+    eyes: [build.eyes],
     tailOrWing,
     hitCollider,
     baseY: basePos.y,
-    phaseOffset: Math.random() * Math.PI * 2,
+    phaseOffset,
     chirpTimer: 0,
     blinkTimer: 2 + Math.random() * 3,
     isBlinking: false,
     triggerChirp: () => {
-      instance.chirpTimer = 0.72;
+      instance.chirpTimer = CHIRP_TIME;
     },
+    parts: build.parts,
+    moveState: 'idle',
+    nodeIndex: startNode,
+    targetIndex: startNode,
+    walkT: 0,
+    idleTimer: 1.5 + (phaseOffset % 3),
+    walkSpeed: build.walkSpeed,
+    hopHeight: build.hopHeight,
+    heading: facingY,
+    height,
+    drawCalls,
   };
 
   return instance;
+}
+
+function turnToward(current: number, target: number, maxStep: number): number {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return current + Math.max(-maxStep, Math.min(maxStep, diff));
+}
+
+function nodeTaken(ctx: PetWorldContext, self: VoxelPetInstance, node: number): boolean {
+  for (const other of ctx.pets) {
+    if (other === self || !other.root.visible) continue;
+    if (other.nodeIndex === node || other.targetIndex === node) return true;
+  }
+  return false;
+}
+
+function pickNextNode(ctx: PetWorldContext, pet: VoxelPetInstance): number {
+  const options: number[] = [];
+  for (const [a, b] of ctx.edges) {
+    if (a === pet.nodeIndex && !nodeTaken(ctx, pet, b)) options.push(b);
+    else if (b === pet.nodeIndex && !nodeTaken(ctx, pet, a)) options.push(a);
+  }
+  if (options.length === 0) return -1;
+  return options[Math.floor(Math.random() * options.length)];
+}
+
+/** Species signature motions layered on top of locomotion. */
+function animateSignature(pet: VoxelPetInstance, elapsed: number, walking: boolean): void {
+  const t = elapsed + pet.phaseOffset;
+  const p = pet.parts;
+  switch (pet.id) {
+    case 'pip':
+      pet.tailOrWing.rotation.y = Math.sin(t * 5.2) * 0.3;
+      pet.tailOrWing.rotation.x = Math.sin(t * 2.6) * 0.06;
+      break;
+    case 'mochi':
+      if (p.gills) p.gills.rotation.z = Math.sin(t * 6.5) * 0.07;
+      pet.tailOrWing.rotation.y = Math.sin(t * 3.4) * 0.34;
+      pet.bodyPivot.rotation.z = Math.sin(t * (walking ? 9 : 2.2)) * (walking ? 0.09 : 0.03);
+      break;
+    case 'luna': {
+      // Slow curious head-tilt with a hold at each side, plus periodic wing flaps
+      if (p.head) p.head.rotation.z = Math.max(-1, Math.min(1, Math.sin(t * 0.9) * 2.2)) * 0.26;
+      const flap = Math.max(0, Math.sin(t * 0.7)) > 0.82 || walking ? Math.abs(Math.sin(t * 11)) : 0;
+      if (p.wingL) p.wingL.rotation.z = -0.08 - flap * 0.75;
+      if (p.wingR) p.wingR.rotation.z = 0.08 + flap * 0.75;
+      break;
+    }
+    case 'waddles': {
+      const rock = Math.sin(t * (walking ? 8.5 : 1.8)) * (walking ? 0.17 : 0.03);
+      pet.bodyPivot.rotation.z = rock;
+      if (p.wingL) p.wingL.rotation.z = -0.12 - Math.max(0, rock) * 1.6;
+      if (p.wingR) p.wingR.rotation.z = 0.12 - Math.min(0, rock) * 1.6;
+      break;
+    }
+    case 'clover':
+      if (p.ears) {
+        p.ears.rotation.x = Math.sin(t * (walking ? 9 : 2.4)) * (walking ? 0.2 : 0.07);
+        p.ears.rotation.z = Math.sin(t * 1.3) * 0.04;
+      }
+      pet.tailOrWing.rotation.y = Math.sin(t * 7) * 0.12;
+      break;
+    case 'sparkle': {
+      const flutter = Math.sin(t * 16) * 0.32 + 0.3;
+      if (p.wingL) p.wingL.rotation.y = flutter;
+      if (p.wingR) p.wingR.rotation.y = -flutter;
+      if (p.tail) p.tail.rotation.y = Math.sin(t * 3.1) * 0.3;
+      break;
+    }
+  }
 }
 
 export function updateVoxelPetAnimation(
@@ -254,6 +709,7 @@ export function updateVoxelPetAnimation(
   dt: number,
   elapsed: number,
   celebratingAllStars: boolean,
+  ctx?: PetWorldContext,
 ): void {
   if (!pet.root.visible) return;
 
@@ -268,29 +724,95 @@ export function updateVoxelPetAnimation(
     eye.scale.y = eyeScaleY;
   }
 
-  // Tail wag / wing flutter
-  pet.tailOrWing.rotation.y = Math.sin(elapsed * 5.2 + pet.phaseOffset) * 0.24;
-  pet.tailOrWing.rotation.z = Math.sin(elapsed * 4.5 + pet.phaseOffset) * 0.12;
+  const walking = pet.moveState === 'walk' && pet.chirpTimer <= 0;
+  animateSignature(pet, elapsed, walking);
 
+  // ---- Tap response: turn to the camera, then a joyful spin-hop ----
   if (pet.chirpTimer > 0) {
     pet.chirpTimer = Math.max(0, pet.chirpTimer - dt);
-    const p = 1 - pet.chirpTimer / 0.72;
-    pet.bodyPivot.position.y = Math.sin(p * Math.PI) * 0.85;
-    pet.bodyPivot.rotation.y = p * Math.PI * 2;
+    const p = 1 - pet.chirpTimer / CHIRP_TIME;
+    if (ctx) {
+      const toCam = Math.atan2(ctx.cameraPos.x - pet.root.position.x, ctx.cameraPos.z - pet.root.position.z);
+      pet.heading = turnToward(pet.heading, toCam, dt * 14);
+      pet.root.rotation.y = pet.heading;
+    }
+    const hopP = Math.max(0, (p - 0.18) / 0.82);
+    const ease = hopP * hopP * (3 - 2 * hopP);
+    pet.bodyPivot.position.y = Math.sin(hopP * Math.PI) * 0.95;
+    pet.bodyPivot.rotation.y = ease * Math.PI * 2;
+    pet.bodyPivot.rotation.x = 0;
+    if (pet.chirpTimer === 0) pet.bodyPivot.rotation.y = 0;
+    return;
+  }
+  pet.bodyPivot.rotation.y = 0;
+
+  if (celebratingAllStars && pet.moveState === 'idle') {
+    // Synchronized joyful hops when 5/5 Arena Stars ignite the Frostcrystal Crown!
+    pet.bodyPivot.position.y = Math.abs(Math.sin(elapsed * 4.2)) * 0.55;
+    pet.bodyPivot.rotation.x = 0;
+    if (pet.id !== 'waddles' && pet.id !== 'mochi') pet.bodyPivot.rotation.z = Math.sin(elapsed * 4.2) * 0.08;
+  }
+
+  const canPatrol = Boolean(ctx && ctx.canPatrol && pet.nodeIndex >= 0);
+
+  if (pet.moveState === 'idle') {
+    if (!celebratingAllStars) {
+      // Cozy idle: gentle breathing bob and a slow look-around
+      const idleCycle = Math.sin(elapsed * 2.1 + pet.phaseOffset);
+      pet.bodyPivot.position.y = Math.max(0, idleCycle) * 0.05;
+      pet.bodyPivot.rotation.x = 0;
+      if (pet.id !== 'waddles' && pet.id !== 'mochi') pet.bodyPivot.rotation.z = 0;
+      const look = Math.sin(elapsed * 0.8 + pet.phaseOffset * 2);
+      pet.root.rotation.y = pet.heading + Math.max(-1, Math.min(1, look * 1.8)) * 0.38;
+    }
+    if (canPatrol && ctx) {
+      pet.idleTimer -= dt;
+      if (pet.idleTimer <= 0) {
+        const next = pickNextNode(ctx, pet);
+        if (next >= 0) {
+          pet.targetIndex = next;
+          pet.walkT = 0;
+          pet.moveState = 'walk';
+        } else {
+          pet.idleTimer = 1.2 + Math.random() * 1.5;
+        }
+      }
+    }
     return;
   }
 
-  pet.bodyPivot.rotation.y = 0;
+  // ---- Strolling / hopping between waypoints ----
+  if (!ctx || !canPatrol) {
+    pet.moveState = 'idle';
+    return;
+  }
+  const from = ctx.nodes[pet.nodeIndex];
+  const to = ctx.nodes[pet.targetIndex];
+  const dist = Math.max(0.001, Math.hypot(to.x - from.x, to.z - from.z));
+  pet.walkT = Math.min(1, pet.walkT + (dt * pet.walkSpeed) / dist);
+  const x = from.x + (to.x - from.x) * pet.walkT;
+  const z = from.z + (to.z - from.z) * pet.walkT;
+  const ground = ctx.walkHeightAt(x, z);
+  const groundY = ground > -100 ? ground : from.y + (to.y - from.y) * pet.walkT;
+  // Ease small steps (porch lip, bridge treads) so feet never pop through or float
+  const prevY = pet.root.position.y;
+  const y = prevY + (groundY - prevY) * Math.min(1, dt * 16);
+  pet.root.position.set(x, groundY >= prevY ? Math.max(y, groundY - 0.02) : y, z);
+  pet.baseY = groundY;
 
-  if (celebratingAllStars) {
-    // Synchronized joyful hops when 5/5 Arena Stars ignite the Frostcrystal Crown!
-    const syncHop = Math.abs(Math.sin(elapsed * 4.2)) * 0.55;
-    pet.bodyPivot.position.y = syncHop;
-    pet.bodyPivot.rotation.z = Math.sin(elapsed * 4.2) * 0.08;
-  } else {
-    // Cozy idle hop & gentle bob
-    const idleCycle = Math.sin(elapsed * 2.1 + pet.phaseOffset);
-    pet.bodyPivot.position.y = Math.max(0, idleCycle) * 0.14;
-    pet.bodyPivot.rotation.z = Math.sin(elapsed * 1.4 + pet.phaseOffset) * 0.03;
+  pet.heading = turnToward(pet.heading, Math.atan2(to.x - from.x, to.z - from.z), dt * 7);
+  pet.root.rotation.y = pet.heading;
+
+  const gait = elapsed * (pet.id === 'waddles' || pet.id === 'mochi' ? 8.5 : 6.5) + pet.phaseOffset;
+  pet.bodyPivot.position.y = Math.abs(Math.sin(gait)) * pet.hopHeight;
+  pet.bodyPivot.rotation.x = pet.id === 'pip' || pet.id === 'clover' ? Math.cos(gait * 2) * 0.1 : 0;
+
+  if (pet.walkT >= 1) {
+    pet.nodeIndex = pet.targetIndex;
+    pet.moveState = 'idle';
+    pet.idleTimer = 2.2 + Math.random() * 3.8;
+    pet.bodyPivot.position.y = 0;
+    pet.bodyPivot.rotation.x = 0;
+    pet.root.position.set(to.x, ctx.walkHeightAt(to.x, to.z) > -100 ? ctx.walkHeightAt(to.x, to.z) : to.y, to.z);
   }
 }

@@ -1,13 +1,15 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { QualityTierSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
 import { MOSAIC_PALETTE } from '../state/storage';
-import type { IslandSpec } from './voxelBuilder';
+import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
 import { buildFrostcrystalIsland } from './frostcrystalIsland';
 import {
   createVoxelPet,
   updateVoxelPetAnimation,
   type PetId,
+  type PetWorldContext,
   type VoxelPetInstance,
 } from './voxelPets';
 
@@ -23,13 +25,9 @@ export interface VoxelEngineTelemetry {
   heroCount: number;
   microCount: number;
   batchCount: number;
-}
-
-interface FireworkParticle {
-  mesh: THREE.Mesh;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
+  pointLightCount: number;
+  patrolVerified: boolean;
+  cutawayOpen: boolean;
 }
 
 interface Canvas2DFirework {
@@ -41,6 +39,152 @@ interface Canvas2DFirework {
   life: number;
 }
 
+/** One pooled voxel particle (smoke wisp, ember, steam, firefly, firework, water-gem, mist puff). */
+interface VoxelParticle {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  grow: number;
+  gravity: number;
+  drag: number;
+  color: number;
+}
+
+interface ParticleEmitter {
+  rate: number;
+  acc: number;
+  enabled?: () => boolean;
+  emit: () => void;
+}
+
+interface EmoteSprite {
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  phase: number;
+  size: number;
+}
+
+interface SkyPalette {
+  zenith: number;
+  mid: number;
+  horizon: number;
+  below: number;
+  fog: number;
+  fogDensity: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  sun: number;
+  sunIntensity: number;
+  rim: number;
+  rimIntensity: number;
+  exposure: number;
+  glowScale: number;
+  skyTint: number;
+  mistColor: [number, number];
+  mistOpacity: [number, number];
+}
+
+const SKY: Record<SkyMode, SkyPalette> = {
+  // Sunlit Snow-Day: bright, airy Ghibli winter daylight under an azure-lavender zenith
+  day: {
+    zenith: 0x6f9cf0,
+    mid: 0xa5cdff,
+    horizon: 0xeae6ff,
+    below: 0xc6d4fb,
+    fog: 0xd7e0fd,
+    fogDensity: 0.0034,
+    hemiSky: 0xe4f0ff,
+    hemiGround: 0xb9a8e8,
+    hemiIntensity: 1.05,
+    sun: 0xfff0cc,
+    sunIntensity: 2.55,
+    rim: 0x9cc9ff,
+    rimIntensity: 0.5,
+    exposure: 1.04,
+    glowScale: 0.7,
+    skyTint: 0xd4ecff,
+    mistColor: [0xffffff, 0xf2e9ff],
+    mistOpacity: [0.94, 0.9],
+  },
+  // Starlight Aurora: velvety twilight-indigo with warm lanterns doing the talking
+  aurora: {
+    zenith: 0x0a0624,
+    mid: 0x1a1050,
+    horizon: 0x47298a,
+    below: 0x2b1a60,
+    fog: 0x2c1b62,
+    fogDensity: 0.0046,
+    hemiSky: 0x8073d9,
+    hemiGround: 0x1d1145,
+    hemiIntensity: 0.8,
+    sun: 0xb8c2ff,
+    sunIntensity: 1.1,
+    rim: 0xf472b6,
+    rimIntensity: 0.5,
+    exposure: 1.16,
+    glowScale: 1.65,
+    skyTint: 0xa594ff,
+    mistColor: [0x6f5fc4, 0x56469f],
+    mistOpacity: [0.48, 0.42],
+  },
+};
+
+const MIST_Y = [-31, -39];
+const HERO_HALF_WIDTH = 28.5;
+const MIN_CAM_DISTANCE = 11;
+const MAX_CAM_DISTANCE = 112;
+const ROOF_SLIDE_SECONDS = 0.95;
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Extrudes a tiny pixel-art pattern into one merged voxel geometry (hearts, stars). */
+function pixelGeometry(rows: string[], cell: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const h = rows.length;
+  const w = rows[0].length;
+  for (let r = 0; r < h; r++) {
+    for (let c = 0; c < w; c++) {
+      if (rows[r][c] !== 'X') continue;
+      const g = new THREE.BoxGeometry(cell, cell, cell);
+      g.translate((c - (w - 1) / 2) * cell, ((h - 1) / 2 - r) * cell, 0);
+      parts.push(g);
+    }
+  }
+  const merged = mergeGeometries(parts, false) ?? new THREE.BoxGeometry(cell, cell, cell);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
+const HEART_ROWS = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+const STAR_ROWS = ['...X...', '..XXX..', 'XXXXXXX', '.XXXXX.', '.XXXXX.', '.XX.XX.', 'X.....X'];
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
+}
+
 export function detectAutoQualityTier(): ResolvedQualityTier {
   if (typeof navigator === 'undefined') return 'ultra-4k';
   const ua = navigator.userAgent || '';
@@ -49,6 +193,7 @@ export function detectAutoQualityTier(): ResolvedQualityTier {
   if (isFireOrMobile || lowCores) {
     return 'tablet-cozy';
   }
+  // Desktop / laptop with WebGL2 boots straight into the Ultra 4K flagship
   return 'ultra-4k';
 }
 
@@ -77,18 +222,43 @@ export class VoxelEngine {
   private controls: OrbitControls | null = null;
   private island: IslandSpec | null = null;
   private pets: VoxelPetInstance[] = [];
+  private petContext: PetWorldContext | null = null;
 
   private hemiLight: THREE.HemisphereLight | null = null;
   private dirLight: THREE.DirectionalLight | null = null;
   private rimLight: THREE.DirectionalLight | null = null;
   private beaconLight: THREE.PointLight | null = null;
-  private auroraGroup: THREE.Group | null = null;
-  private sunbeamGroup: THREE.Group | null = null;
+
+  // Atmosphere
+  private skyDome: THREE.Mesh | null = null;
+  private skyUniforms: Record<string, THREE.IUniform> | null = null;
+  private starPoints: THREE.Points | null = null;
+  private auroraMesh: THREE.Mesh | null = null;
+  private sunbeamMesh: THREE.Mesh | null = null;
   private underMistLayers: THREE.Group[] = [];
+  private mistMaterials: THREE.MeshBasicMaterial[] = [];
   private snowPoints: THREE.Points | null = null;
-  private waterfallPoints: { points: THREE.Points; top: THREE.Vector3; bottom: THREE.Vector3; width: number }[] = [];
-  private fireworks: FireworkParticle[] = [];
-  private fireworkGeo = new THREE.BoxGeometry(0.16, 0.16, 0.16);
+  private waterfallPoints: THREE.Points | null = null;
+  private waterfallMeta: { fall: number; speed: number }[] = [];
+  private splashRings: THREE.InstancedMesh | null = null;
+
+  // Pooled voxel FX
+  private particleMesh: THREE.InstancedMesh | null = null;
+  private particles: VoxelParticle[] = [];
+  private particleCapacity = 0;
+  private emitters: ParticleEmitter[] = [];
+  private heartMesh: THREE.InstancedMesh | null = null;
+  private starMesh: THREE.InstancedMesh | null = null;
+  private hearts: EmoteSprite[] = [];
+  private stars: EmoteSprite[] = [];
+  private toyTimers = new Map<string, number>();
+  private fxBatchCount = 0;
+  private engineDisposables: { dispose: () => void }[] = [];
+
+  // Dollhouse cabin cutaway
+  private cutawayOpen = false;
+  private cutawayT = 0;
+  private peekPill: HTMLButtonElement | null = null;
 
   // 2D Safe Fallback Canvas state
   private fallbackCanvas: HTMLCanvasElement | null = null;
@@ -104,9 +274,18 @@ export class VoxelEngine {
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
 
-  // Smooth camera transition target
+  // Smooth camera transition target + normalized wheel zoom
   private camLerpPos: THREE.Vector3 | null = null;
   private camLerpTarget: THREE.Vector3 | null = null;
+  private zoomGoal: number | null = null;
+  private viewIsHero = true;
+  /** True while the orbit target is still engine-owned (hero / zoom blend), false after a landmark glide. */
+  private targetIsHero = true;
+  private zoomTargetGoal: THREE.Vector3 | null = null;
+
+  private tmpVec = new THREE.Vector3();
+  private tmpObj = new THREE.Object3D();
+  private tmpColor = new THREE.Color();
 
   constructor(
     container: HTMLElement,
@@ -138,17 +317,23 @@ export class VoxelEngine {
       this.resizeObserver.observe(this.container);
     }
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.onKeyDown);
   }
 
   public getTelemetry(): VoxelEngineTelemetry {
     const t = this.island?.telemetry;
+    const petBatches = this.pets.reduce((sum, p) => sum + p.drawCalls, 0);
     return {
       tier: this.activeTier,
       skyMode: this.skyMode,
       instanceCount: t?.instanceCount ?? 0,
       heroCount: t?.heroCount ?? 0,
-      microCount: this.activeTier === 'tablet-cozy' ? 0 : (t?.microCount ?? 0),
-      batchCount: t?.batchCount ?? 0,
+      microCount: t?.microCount ?? 0,
+      // Honest draw-batch ceiling: island buckets + props, every pet part, and all atmosphere/FX meshes
+      batchCount: t ? t.batchCount + petBatches + this.fxBatchCount : 0,
+      pointLightCount: t?.pointLightCount ?? 0,
+      patrolVerified: this.island?.patrolGraph.verified ?? false,
+      cutawayOpen: this.cutawayOpen,
     };
   }
 
@@ -189,16 +374,30 @@ export class VoxelEngine {
     if (!this.island || !this.camera || !this.controls) return;
     const lm = this.island.landmarks.find((l) => l.arenaIndex === arenaIndex);
     if (!lm) return;
-    this.camLerpPos = lm.cameraPos.clone();
-    this.camLerpTarget = lm.cameraTarget.clone();
+    this.glideCamera(lm.cameraPos, lm.cameraTarget);
   }
 
+  /** Smoothly glides back to the Hero Overlook (fitted to the current aspect ratio). */
   public resetCameraView(): void {
-    this.camLerpPos = new THREE.Vector3(0, 10.2, 18.8);
-    this.camLerpTarget = new THREE.Vector3(0, 1.5, 0);
+    const pose = this.computeHeroPose();
+    if (!pose) return;
+    this.glideCamera(pose.pos, pose.target);
+    this.viewIsHero = true;
+    this.targetIsHero = true;
   }
 
-  public triggerFireworks(origin = new THREE.Vector3(0, 5.2, 0)): void {
+  /** Slides the cabin roof open/closed in one pure-translation motion (the Dollhouse Cutaway). */
+  public toggleCabinCutaway(open = !this.cutawayOpen): void {
+    if (!this.island || this.activeTier === '2d-safe') return;
+    this.cutawayOpen = open;
+    if (open) {
+      const cut = this.island.cabinCutaway;
+      this.glideCamera(cut.cameraPos, cut.cameraTarget);
+    }
+    this.refreshPeekPill();
+  }
+
+  public triggerFireworks(origin?: THREE.Vector3): void {
     const colors = [0xf472b6, 0xc084fc, 0xfbbf24, 0x38bdf8, 0x34d399];
     if (this.activeTier === '2d-safe') {
       const w = this.fallbackCanvas?.width || 800;
@@ -218,23 +417,50 @@ export class VoxelEngine {
       return;
     }
 
-    if (!this.scene) return;
-    const count = this.activeTier === 'tablet-cozy' ? 22 : 42;
+    if (!this.scene || !this.island) return;
+    const o = origin ?? new THREE.Vector3(this.island.beaconBeamRef.position.x, 13.5, this.island.beaconBeamRef.position.z);
+    const count = this.activeTier === 'tablet-cozy' ? 26 : 54;
     for (let i = 0; i < count; i++) {
-      const mat = new THREE.MeshBasicMaterial({ color: colors[i % colors.length] });
-      const mesh = new THREE.Mesh(this.fireworkGeo, mat);
-      mesh.position.copy(origin);
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.random() * Math.PI * 0.75;
-      const speed = 3.2 + Math.random() * 4.5;
-      const vel = new THREE.Vector3(
+      const speed = 6 + Math.random() * 8.5;
+      this.spawnParticle(
+        o.x,
+        o.y,
+        o.z,
         Math.sin(phi) * Math.cos(theta) * speed,
-        Math.cos(phi) * speed + 2.2,
+        Math.cos(phi) * speed + 4,
         Math.sin(phi) * Math.sin(theta) * speed,
+        1.3 + Math.random() * 0.7,
+        0.26 + Math.random() * 0.14,
+        colors[i % colors.length],
+        12,
+        0.6,
+        0,
       );
-      this.scene.add(mesh);
-      this.fireworks.push({ mesh, vel, life: 0, maxLife: 1.2 + Math.random() * 0.5 });
     }
+  }
+
+  private glideCamera(pos: THREE.Vector3, target: THREE.Vector3): void {
+    this.camLerpPos = pos.clone();
+    this.camLerpTarget = target.clone();
+    this.zoomGoal = null;
+    this.zoomTargetGoal = null;
+    this.viewIsHero = false;
+    this.targetIsHero = false;
+  }
+
+  private computeHeroPose(): { pos: THREE.Vector3; target: THREE.Vector3 } | null {
+    if (!this.island || !this.camera) return null;
+    const target = this.island.heroCameraTarget.clone();
+    const dir = this.island.heroCameraPos.clone().sub(target);
+    const baseDist = dir.length();
+    dir.normalize();
+    // Widen the pull-back on narrow (portrait) screens so all four orbital islets stay in frame
+    const halfV = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const halfH = Math.atan(Math.tan(halfV) * this.camera.aspect);
+    const dist = Math.min(MAX_CAM_DISTANCE - 4, Math.max(baseDist, HERO_HALF_WIDTH / Math.tan(halfH)));
+    return { pos: target.clone().addScaledVector(dir, dist), target };
   }
 
   private teardownRenderer(): void {
@@ -246,14 +472,54 @@ export class VoxelEngine {
     this.controls = null;
     this.island?.dispose();
     this.island = null;
+    for (const pet of this.pets) {
+      pet.root.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (m.isMesh) m.geometry.dispose();
+      });
+    }
     this.pets = [];
+    this.petContext = null;
+    for (const d of this.engineDisposables) d.dispose();
+    this.engineDisposables = [];
+    this.fxBatchCount = 0;
     this.underMistLayers = [];
-    this.waterfallPoints = [];
-    this.fireworks = [];
+    this.mistMaterials = [];
+    this.skyDome = null;
+    this.skyUniforms = null;
+    this.starPoints = null;
+    this.auroraMesh = null;
+    this.sunbeamMesh = null;
+    this.snowPoints = null;
+    this.waterfallPoints = null;
+    this.waterfallMeta = [];
+    this.splashRings = null;
+    this.particleMesh = null;
+    this.particles = [];
+    this.emitters = [];
+    this.heartMesh = null;
+    this.starMesh = null;
+    this.hearts = [];
+    this.stars = [];
+    this.toyTimers.clear();
+    this.hemiLight = null;
+    this.dirLight = null;
+    this.rimLight = null;
+    this.beaconLight = null;
+    this.cutawayOpen = false;
+    this.cutawayT = 0;
+    this.peekPill = null;
+    this.camLerpPos = null;
+    this.camLerpTarget = null;
+    this.zoomGoal = null;
+    this.zoomTargetGoal = null;
+    this.viewIsHero = true;
+    this.targetIsHero = true;
 
     if (this.renderer) {
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
       this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+      this.renderer.domElement.removeEventListener('wheel', this.onWheel, true);
       this.renderer.dispose();
       this.renderer = null;
     }
@@ -288,23 +554,39 @@ export class VoxelEngine {
     this.startLoop();
   }
 
+  /** Adds an atmosphere/FX object to the scene and counts its draw batches honestly. */
+  private addFx<T extends THREE.Object3D>(parent: THREE.Object3D, obj: T): T {
+    parent.add(obj);
+    obj.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh || (o as THREE.Points).isPoints) {
+        this.fxBatchCount++;
+        this.engineDisposables.push(m.geometry);
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) this.engineDisposables.push(mat);
+      }
+    });
+    return obj;
+  }
+
   private initThreeScene(tier: 'ultra-4k' | 'tablet-cozy'): void {
+    const ultra = tier === 'ultra-4k';
     const width = Math.max(320, this.container.clientWidth || window.innerWidth);
     const height = Math.max(240, this.container.clientHeight || window.innerHeight);
 
     const renderer = new THREE.WebGLRenderer({
-      antialias: tier === 'ultra-4k',
-      powerPreference: tier === 'ultra-4k' ? 'high-performance' : 'low-power',
+      antialias: ultra,
+      powerPreference: ultra ? 'high-performance' : 'low-power',
       alpha: false,
     });
-    const maxDpr = tier === 'ultra-4k' ? 2 : 1.25;
+    const maxDpr = ultra ? 2 : 1.25;
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     renderer.setSize(width, height);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
 
-    if (tier === 'ultra-4k') {
+    if (ultra) {
       renderer.shadowMap.enabled = true;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     } else {
@@ -331,79 +613,97 @@ export class VoxelEngine {
     this.scene = scene;
 
     const aspect = width / height;
-    const adaptiveFov = aspect < 1 ? Math.min(68, Math.round(44 / Math.pow(aspect, 0.48))) : 44;
-    const camera = new THREE.PerspectiveCamera(adaptiveFov, aspect, 0.25, 160);
-    camera.position.set(0, 10.2, 18.8);
+    const camera = new THREE.PerspectiveCamera(this.adaptiveFov(aspect), aspect, 0.5, 900);
     this.camera = camera;
+
+    // Normalized wheel zoom is handled by the engine (registered first, in capture, so
+    // OrbitControls never applies its own stepwise wheel dolly). Pinch-zoom stays with OrbitControls.
+    renderer.domElement.addEventListener('wheel', this.onWheel, { capture: true, passive: false });
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
-    controls.dampingFactor = 0.07;
+    controls.dampingFactor = 0.08;
     controls.enablePan = false;
-    controls.target.set(0, 1.5, 0);
-    controls.minPolarAngle = 0.35;
-    controls.maxPolarAngle = Math.PI / 2 - 0.08;
-    controls.minDistance = 12;
-    controls.maxDistance = 32;
-    controls.update();
+    controls.rotateSpeed = 0.62;
+    controls.zoomSpeed = 0.8;
+    controls.minPolarAngle = 0.32;
+    controls.maxPolarAngle = Math.PI / 2 + 0.16;
+    controls.minDistance = MIN_CAM_DISTANCE;
+    controls.maxDistance = MAX_CAM_DISTANCE;
     this.controls = controls;
 
-    // Lighting rig (strictly <= 10 point lights — using only 1 point light + hemi + 2 directionals!)
-    const hemiLight = new THREE.HemisphereLight(0xf3e8ff, 0x3b1f63, 1.15);
+    // Lighting rig: hemisphere + sun/moon key + rim, plus <= 10 purposeful point lights
+    const hemiLight = new THREE.HemisphereLight(0xf3e8ff, 0x3b1f63, 1.0);
     scene.add(hemiLight);
     this.hemiLight = hemiLight;
 
-    const dirLight = new THREE.DirectionalLight(0xfff5e4, 1.75);
-    dirLight.position.set(14, 22, 12);
-    if (tier === 'ultra-4k') {
+    const dirLight = new THREE.DirectionalLight(0xfff5e4, 2.2);
+    // Key light rakes in from the front-left so every landmark throws a readable shadow toward the lagoon
+    dirLight.position.set(-42, 54, 30);
+    dirLight.target.position.set(0, -2, 0);
+    scene.add(dirLight.target);
+    if (ultra) {
       dirLight.castShadow = true;
-      dirLight.shadow.mapSize.set(1024, 1024);
-      dirLight.shadow.camera.near = 2;
-      dirLight.shadow.camera.far = 55;
-      dirLight.shadow.camera.left = -12;
-      dirLight.shadow.camera.right = 12;
-      dirLight.shadow.camera.top = 12;
-      dirLight.shadow.camera.bottom = -12;
-      dirLight.shadow.bias = -0.0012;
+      dirLight.shadow.mapSize.set(2048, 2048);
+      dirLight.shadow.camera.near = 4;
+      dirLight.shadow.camera.far = 150;
+      dirLight.shadow.camera.left = -29;
+      dirLight.shadow.camera.right = 29;
+      dirLight.shadow.camera.top = 30;
+      dirLight.shadow.camera.bottom = -34;
+      dirLight.shadow.bias = -0.0006;
+      dirLight.shadow.normalBias = 0.045;
     }
     scene.add(dirLight);
     this.dirLight = dirLight;
 
-    // Crisp lavender-rose rim light for both Ultra 4K and Tablet Cozy
-    const rimLight = new THREE.DirectionalLight(0xf472b6, 0.72);
-    rimLight.position.set(-14, 10, -14);
+    const rimLight = new THREE.DirectionalLight(0xf472b6, 0.6);
+    rimLight.position.set(32, 22, -36);
     scene.add(rimLight);
     this.rimLight = rimLight;
 
-    const beaconLight = new THREE.PointLight(0xf472b6, 2.0, 14);
-    beaconLight.position.set(0, 4.2, 0);
-    scene.add(beaconLight);
-    this.beaconLight = beaconLight;
-
-    // Build Frostcrystal Island via pure-sculpt module #1
-    const island = buildFrostcrystalIsland(this.mosaicPixels);
-    island.telemetry.pointLightCount = 1;
-    // Tablet Cozy skips micro sub-detail pass for cool 60fps on Amazon Fire Kids tablets
-    if (tier === 'tablet-cozy') {
-      for (const m of island.microMeshes) {
-        m.visible = false;
-      }
-    }
+    // Build Frostcrystal Island via pure-sculpt module #1 (full flagship or lean Tablet Cozy LOD pass)
+    const island = buildFrostcrystalIsland(this.mosaicPixels, { lod: ultra ? 'ultra' : 'cozy' });
     scene.add(island.group);
     this.island = island;
 
+    const beaconPos = island.beaconBeamRef.position;
+    const beaconLight = new THREE.PointLight(0xf472b6, 8, 16, 2);
+    beaconLight.position.set(beaconPos.x, 5.6, beaconPos.z);
+    scene.add(beaconLight);
+    this.beaconLight = beaconLight;
+
     // Build 6 Voxel Companion Pets via pure-sculpt module #2
     this.pets = island.petPads.map((pad) => {
-      const pet = createVoxelPet(pad.petId as PetId, pad.position, pad.facingY);
+      const pet = createVoxelPet(pad.petId as PetId, pad.position, pad.facingY, island.patrolGraph.nodes);
       scene.add(pet.root);
       return pet;
     });
+    this.petContext = {
+      nodes: island.patrolGraph.nodes,
+      edges: island.patrolGraph.edges,
+      canPatrol: island.patrolGraph.verified,
+      walkHeightAt: island.walkHeightAt,
+      cameraPos: camera.position,
+      pets: this.pets,
+    };
 
-    // Atmospheric layers: 2-layer billowing under-mist cloud sea, Aurora ribbons, Daylight sunbeams, Snow sparkles, Waterfall mist
-    this.buildUnderMistSea(scene, tier);
-    this.buildAuroraAndSunbeams(scene, tier);
-    this.buildSnowSparkles(scene, tier);
-    this.buildWaterfallParticles(scene, island, tier);
+    // Atmosphere: sky dome, stars, aurora curtains, sunbeams, 2-layer cumulus sea, snow, water FX
+    this.buildSkyDome(scene, ultra);
+    this.buildAuroraCurtains(scene, ultra);
+    this.buildSunbeams(scene);
+    this.buildUnderMistSea(scene, ultra);
+    this.buildSnowSparkles(scene, ultra);
+    this.buildWaterFx(scene, island, ultra);
+    this.buildParticleSystems(scene, island, ultra);
+    this.buildPeekPill();
+
+    const hero = this.computeHeroPose();
+    if (hero) {
+      camera.position.copy(hero.pos);
+      controls.target.copy(hero.target);
+    }
+    controls.update();
 
     this.applySkyAppearance();
     this.applyProgressToScene();
@@ -412,178 +712,737 @@ export class VoxelEngine {
     renderer.domElement.addEventListener('pointerup', this.onPointerUp);
   }
 
-  private buildUnderMistSea(scene: THREE.Scene, tier: 'ultra-4k' | 'tablet-cozy'): void {
-    const cloudGeo = new THREE.BoxGeometry(1, 0.55, 1);
-    const layerConfigs = [
-      { y: -6.4, count: tier === 'ultra-4k' ? 28 : 14, radius: 18, opacity: 0.45, color: 0xe9d5ff },
-      { y: -8.6, count: tier === 'ultra-4k' ? 22 : 10, radius: 24, opacity: 0.28, color: 0xfbcfe8 },
+  private adaptiveFov(aspect: number): number {
+    return aspect < 1 ? Math.min(62, Math.round(44 / Math.pow(aspect, 0.42))) : 44;
+  }
+
+  // =========================================================================
+  // ATMOSPHERE
+  // =========================================================================
+  private buildSkyDome(scene: THREE.Scene, ultra: boolean): void {
+    const uniforms: Record<string, THREE.IUniform> = {
+      uZenith: { value: new THREE.Color() },
+      uMid: { value: new THREE.Color() },
+      uHorizon: { value: new THREE.Color() },
+      uBelow: { value: new THREE.Color() },
+    };
+    const mat = new THREE.ShaderMaterial({
+      uniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      depthTest: false,
+      fog: false,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uMid;
+        uniform vec3 uHorizon;
+        uniform vec3 uBelow;
+        varying vec3 vDir;
+        void main() {
+          float h = normalize(vDir).y;
+          // The cloud sea sits far below the island, so the luminous "horizon" band lives below eye level
+          vec3 col = mix(uBelow, uHorizon, smoothstep(-0.66, -0.36, h));
+          col = mix(col, uMid, smoothstep(-0.36, -0.06, h));
+          col = mix(col, uZenith, smoothstep(-0.1, 0.46, h));
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(620, 32, 20), mat);
+    dome.name = 'sky-dome';
+    dome.renderOrder = -10;
+    dome.frustumCulled = false;
+    this.skyDome = this.addFx(scene, dome);
+    this.skyUniforms = uniforms;
+
+    // Twinkling starfield (Starlight Aurora only)
+    const count = ultra ? 900 : 380;
+    const rand = mulberry32(77);
+    const positions = new Float32Array(count * 3);
+    const phase = new Float32Array(count);
+    const size = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      const y = -0.5 + rand() * 1.5;
+      const yy = Math.min(1, y);
+      const r = Math.sqrt(Math.max(0, 1 - yy * yy));
+      const a = rand() * Math.PI * 2;
+      positions[i * 3] = Math.cos(a) * r * 560;
+      positions[i * 3 + 1] = yy * 560;
+      positions[i * 3 + 2] = Math.sin(a) * r * 560;
+      phase[i] = rand() * Math.PI * 2;
+      size[i] = 1.2 + rand() * rand() * 3.2;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    starGeo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1));
+    starGeo.setAttribute('aSize', new THREE.BufferAttribute(size, 1));
+    const starMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: voxelSharedUniforms.uTime,
+        uPixelRatio: { value: this.renderer?.getPixelRatio() ?? 1 },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      vertexShader: `
+        attribute float aPhase;
+        attribute float aSize;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        varying float vTwinkle;
+        varying float vPhase;
+        void main() {
+          vTwinkle = 0.55 + 0.45 * sin(uTime * (0.9 + fract(aPhase) * 1.6) + aPhase);
+          vTwinkle *= smoothstep(-0.5, -0.22, normalize(position).y);
+          vPhase = aPhase;
+          gl_PointSize = aSize * uPixelRatio * (0.75 + 0.35 * vTwinkle);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        varying float vTwinkle;
+        varying float vPhase;
+        void main() {
+          vec2 p = abs(gl_PointCoord - 0.5);
+          float a = (1.0 - smoothstep(0.18, 0.5, max(p.x, p.y))) * vTwinkle;
+          vec3 tint = mix(vec3(1.0, 0.95, 0.86), vec3(0.8, 0.84, 1.0), fract(vPhase * 3.7));
+          gl_FragColor = vec4(tint * a, a);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const stars = new THREE.Points(starGeo, starMat);
+    stars.name = 'starfield';
+    stars.renderOrder = -9;
+    stars.frustumCulled = false;
+    this.starPoints = this.addFx(scene, stars);
+  }
+
+  private buildAuroraCurtains(scene: THREE.Scene, ultra: boolean): void {
+    // Tall translucent curtains on wide rings behind the island; only inner faces render,
+    // so the far side always glows behind the archipelago and never veils it.
+    const rings = [
+      { r: 128, y0: -24, h: 52, seed: 0.0 },
+      { r: 150, y0: -15, h: 64, seed: 2.4 },
+      { r: 172, y0: -30, h: 76, seed: 4.9 },
     ];
-    for (const cfg of layerConfigs) {
+    const parts: THREE.BufferGeometry[] = [];
+    for (const ring of ultra ? rings : rings.slice(0, 2)) {
+      const g = new THREE.CylinderGeometry(ring.r, ring.r, ring.h, ultra ? 240 : 120, 6, true);
+      g.translate(0, ring.y0 + ring.h / 2, 0);
+      const seeds = new Float32Array(g.getAttribute('position').count).fill(ring.seed);
+      g.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+      parts.push(g);
+    }
+    const geo = mergeGeometries(parts, false) ?? parts[0].clone();
+    for (const p of parts) p.dispose();
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: voxelSharedUniforms.uTime,
+        uMint: { value: new THREE.Color(0x4fffc0) },
+        uPurple: { value: new THREE.Color(0xb565ff) },
+        uRose: { value: new THREE.Color(0xff7ac3) },
+        uIntensity: { value: 1.25 },
+      },
+      side: THREE.BackSide,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      vertexShader: `
+        attribute float aSeed;
+        uniform float uTime;
+        varying vec2 vUv;
+        varying float vSeed;
+        void main() {
+          vUv = uv;
+          vSeed = aSeed;
+          vec3 p = position;
+          float a = atan(p.z, p.x);
+          // Gentle undulating folds: the hem sways a little, the crown billows more
+          float fold = sin(a * 7.0 + uTime * 0.22 + aSeed) * 5.0 + sin(a * 19.0 - uTime * 0.31 + aSeed * 2.0) * 2.2;
+          float sway = 0.35 + uv.y * 0.9;
+          p.xz *= 1.0 + (fold * sway) / length(p.xz);
+          p.y += sin(a * 4.0 + uTime * 0.17 + aSeed * 1.3) * 4.5;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }`,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uMint;
+        uniform vec3 uPurple;
+        uniform vec3 uRose;
+        uniform float uIntensity;
+        varying vec2 vUv;
+        varying float vSeed;
+        void main() {
+          float a = vUv.x * 6.28318;
+          float band = (sin(a * 2.0 + vSeed * 1.7 + uTime * 0.045) * 0.5 + 0.5)
+                     * (sin(a * 5.0 - vSeed * 2.3 - uTime * 0.07) * 0.5 + 0.5);
+          band = smoothstep(0.16, 0.62, band);
+          float rays = 0.78 + 0.22 * sin(a * 150.0 + sin(a * 17.0 + uTime * 0.5) * 3.0 + vSeed * 9.0);
+          rays *= 0.84 + 0.16 * sin(a * 67.0 - uTime * 0.8 + vSeed * 4.0);
+          float v = vUv.y;
+          float profile = smoothstep(0.0, 0.05, v) * pow(1.0 - v, 1.35);
+          vec3 col = mix(uMint, uPurple, smoothstep(0.1, 0.5, v));
+          col = mix(col, uRose, smoothstep(0.5, 0.95, v));
+          float alpha = band * rays * profile * uIntensity;
+          gl_FragColor = vec4(col * alpha, alpha);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'aurora-curtains';
+    mesh.renderOrder = -5;
+    mesh.frustumCulled = false;
+    this.auroraMesh = this.addFx(scene, mesh);
+  }
+
+  private buildSunbeams(scene: THREE.Scene): void {
+    // Subtle diagonal sun shafts slanting along the key-light direction (Sunlit Snow-Day only)
+    const sun = new THREE.Vector3(-42, 56, 30).normalize();
+    const across = new THREE.Vector3().crossVectors(sun, new THREE.Vector3(0, 0.35, 1).normalize()).normalize();
+    const across2 = new THREE.Vector3().crossVectors(sun, across).normalize();
+    const shafts: [number, number, number, number][] = [
+      [-17, -2, 8, 3.4],
+      [-7, 5, -12, 4.6],
+      [5, -3, 14, 2.6],
+      [15, 2, -7, 4.2],
+      [-22, -8, -4, 3.0],
+      [24, -6, 6, 2.4],
+    ];
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const seeds: number[] = [];
+    const indices: number[] = [];
+    let vi = 0;
+    shafts.forEach(([bx, by, bz, w], si) => {
+      for (const side of [across, across2]) {
+        const base = new THREE.Vector3(bx, by, bz);
+        const lo = base.clone().addScaledVector(sun, -16);
+        const hi = base.clone().addScaledVector(sun, 78);
+        const corners: [THREE.Vector3, number, number][] = [
+          [lo.clone().addScaledVector(side, -w), 0, 0],
+          [lo.clone().addScaledVector(side, w), 1, 0],
+          [hi.clone().addScaledVector(side, w * 1.5), 1, 1],
+          [hi.clone().addScaledVector(side, -w * 1.5), 0, 1],
+        ];
+        for (const [p, u, v] of corners) {
+          positions.push(p.x, p.y, p.z);
+          uvs.push(u, v);
+          seeds.push(si * 1.7);
+        }
+        indices.push(vi, vi + 1, vi + 2, vi, vi + 2, vi + 3);
+        vi += 4;
+      }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
+    geo.setIndex(indices);
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: voxelSharedUniforms.uTime,
+        uColor: { value: new THREE.Color(0xfff2c9) },
+        uOpacity: { value: 0.085 },
+      },
+      side: THREE.DoubleSide,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      fog: false,
+      vertexShader: `
+        attribute float aSeed;
+        varying vec2 vUv;
+        varying float vSeed;
+        void main() {
+          vUv = uv;
+          vSeed = aSeed;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying float vSeed;
+        void main() {
+          float edge = sin(vUv.x * 3.14159);
+          float ends = smoothstep(0.0, 0.2, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
+          float breathe = 0.75 + 0.25 * sin(uTime * 0.35 + vSeed);
+          float alpha = edge * edge * ends * breathe * uOpacity;
+          gl_FragColor = vec4(uColor * alpha, alpha);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.name = 'sunbeams';
+    mesh.renderOrder = 6;
+    mesh.frustumCulled = false;
+    this.sunbeamMesh = this.addFx(scene, mesh);
+  }
+
+  private buildUnderMistSea(scene: THREE.Scene, ultra: boolean): void {
+    // Two parallax layers of flat-bottomed voxel cumulus. Each layer is one InstancedMesh plus a
+    // depth pre-pass twin, so overlapping puffs blend exactly once (velvety, never blotchy).
+    const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.engineDisposables.push(boxGeo);
+    // Bake storybook cloud shading into the cube: sunlit tops, cool lavender flanks, deep undersides
+    const normals = boxGeo.getAttribute('normal');
+    const shade = new Float32Array(normals.count * 3);
+    for (let i = 0; i < normals.count; i++) {
+      const nx = normals.getX(i);
+      const ny = normals.getY(i);
+      const nz = normals.getZ(i);
+      let c: [number, number, number] = [0.7, 0.76, 0.96];
+      if (ny > 0.5) c = [1, 1, 1];
+      else if (ny < -0.5) c = [0.56, 0.6, 0.84];
+      else if (nx < -0.5 || nz > 0.5) c = [0.85, 0.89, 1];
+      shade.set(c, i * 3);
+    }
+    boxGeo.setAttribute('color', new THREE.BufferAttribute(shade, 3));
+    const layerCfg = [
+      { clusters: ultra ? 64 : 30, rMax: 104, seed: 11, spin: 0.011 },
+      { clusters: ultra ? 50 : 24, rMax: 138, seed: 29, spin: -0.007 },
+    ];
+    layerCfg.forEach((cfg, li) => {
+      const rand = mulberry32(cfg.seed);
+      const q = (v: number): number => Math.max(0.5, Math.round(v * 2) / 2);
+      const mats: THREE.Matrix4[] = [];
+      const tints: number[] = [];
+      // Deck slabs sit a touch cooler than the billows so every cumulus crown reads against its base
+      const put = (x: number, y: number, z: number, sx: number, sy: number, sz: number, tint = 1): void => {
+        tints.push(tint);
+        mats.push(new THREE.Matrix4().compose(
+          new THREE.Vector3(x, y + sy / 2, z),
+          new THREE.Quaternion(),
+          new THREE.Vector3(sx, sy, sz),
+        ));
+      };
+      for (let c = 0; c < cfg.clusters; c++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = Math.sqrt(rand()) * cfg.rMax;
+        const cx = Math.cos(ang) * dist;
+        const cz = Math.sin(ang) * dist;
+        const scale = 0.8 + rand() * 0.9 + (li === 1 ? 0.35 : 0);
+        // Keep the cloud deck low directly beneath the keel so the geode tip floats clear
+        const lowCeiling = li === 0 && dist < 16;
+        const bw = q((9 + rand() * 8) * scale);
+        const bd = q((7 + rand() * 6) * scale);
+        const bh = q(1.5 + rand() * 1.0);
+        put(cx, 0, cz, bw, bh, bd, 0.84);
+        put(cx + (rand() - 0.5) * bw * 0.5, -0.5, cz + (rand() - 0.5) * bd * 0.5, q(bw * 0.62), 0.5, q(bd * 0.62), 0.78);
+        const billows = lowCeiling ? 3 : 7 + Math.floor(rand() * 5);
+        for (let b = 0; b < billows; b++) {
+          const w = q(bw * (0.18 + rand() * 0.24));
+          const d = q(bd * (0.22 + rand() * 0.26));
+          const h = q((lowCeiling ? 1 : 1.5 + rand() * 3.2) * scale);
+          const ox = (rand() - 0.5) * (bw - w) * 0.9;
+          const oz = (rand() - 0.5) * (bd - d) * 0.9;
+          put(cx + ox, bh, cz + oz, w, h, d, 0.93);
+          if (!lowCeiling && rand() > 0.45) {
+            put(cx + ox + (rand() - 0.5) * w * 0.3, bh + h, cz + oz + (rand() - 0.5) * d * 0.3, q(w * 0.55), q(h * 0.55), q(d * 0.55));
+          }
+        }
+      }
+
       const layer = new THREE.Group();
-      const mat = new THREE.MeshBasicMaterial({
-        color: cfg.color,
+      layer.name = `under-mist-${li}`;
+      layer.position.y = MIST_Y[li];
+      layer.userData = { baseY: MIST_Y[li], spin: cfg.spin };
+
+      const colorMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        vertexColors: true,
         transparent: true,
-        opacity: cfg.opacity,
+        opacity: 0.9,
         depthWrite: false,
       });
-      for (let i = 0; i < cfg.count; i++) {
-        const ang = (i / cfg.count) * Math.PI * 2 + Math.random() * 0.4;
-        const dist = 6 + Math.random() * cfg.radius;
-        const puff = new THREE.Mesh(cloudGeo, mat);
-        puff.position.set(Math.cos(ang) * dist, cfg.y + (Math.random() - 0.5) * 1.4, Math.sin(ang) * dist);
-        const sx = 3.2 + Math.random() * 4.5;
-        const sz = 2.8 + Math.random() * 4.2;
-        puff.scale.set(sx, 1 + Math.random() * 1.1, sz);
-        layer.add(puff);
+      const depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
+      const depthMesh = new THREE.InstancedMesh(boxGeo, depthMat, mats.length);
+      const colorMesh = new THREE.InstancedMesh(boxGeo, colorMat, mats.length);
+      mats.forEach((m, i) => {
+        depthMesh.setMatrixAt(i, m);
+        colorMesh.setMatrixAt(i, m);
+        const tint = tints[i];
+        colorMesh.setColorAt(i, this.tmpColor.setRGB(tint * tint, tint * (0.5 + tint * 0.5), 1));
+      });
+      for (const mesh of [depthMesh, colorMesh]) {
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.frustumCulled = false;
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
       }
+      depthMesh.renderOrder = 2 + li * 2;
+      colorMesh.renderOrder = 3 + li * 2;
+      // Shared geometry is disposed once via engineDisposables; count the two batches by hand
+      layer.add(depthMesh, colorMesh);
+      this.fxBatchCount += 2;
+      this.engineDisposables.push(colorMat, depthMat, depthMesh, colorMesh);
       scene.add(layer);
       this.underMistLayers.push(layer);
-    }
-  }
-
-  private buildAuroraAndSunbeams(scene: THREE.Scene, tier: 'ultra-4k' | 'tablet-cozy'): void {
-    // Shimmering Starlight Aurora Ribbons (Night mode) framed in sky backdrop behind island
-    const aurora = new THREE.Group();
-    const ribbonSpecs = [
-      { radius: 22, y: 6.4, color: 0xc084fc, height: 4.8, opacity: 0.34, rotY: Math.PI * 0.95 },
-      { radius: 25, y: 8.4, color: 0x34d399, height: 4.2, opacity: 0.28, rotY: Math.PI * 1.12 },
-      { radius: 20, y: 5.2, color: 0xf472b6, height: 3.4, opacity: 0.26, rotY: Math.PI * 0.82 },
-    ];
-    const ribbonCount = tier === 'ultra-4k' ? ribbonSpecs.length : 2;
-    for (let i = 0; i < ribbonCount; i++) {
-      const spec = ribbonSpecs[i];
-      const geo = new THREE.CylinderGeometry(
-        spec.radius,
-        spec.radius,
-        spec.height,
-        24,
-        1,
-        true,
-        -Math.PI * 0.42,
-        Math.PI * 0.84,
-      );
-      const mat = new THREE.MeshBasicMaterial({
-        color: spec.color,
-        transparent: true,
-        opacity: spec.opacity,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const ribbon = new THREE.Mesh(geo, mat);
-      ribbon.position.y = spec.y;
-      ribbon.rotation.y = spec.rotY;
-      aurora.add(ribbon);
-    }
-    scene.add(aurora);
-    this.auroraGroup = aurora;
-
-    // Crisp Ghibli Daylight Sunbeams (Day mode)
-    const sunbeams = new THREE.Group();
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xfef3c7,
-      transparent: true,
-      opacity: 0.16,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+      this.mistMaterials.push(colorMat);
     });
-    const beamCoords: [number, number, number][] = [
-      [-6, 12, -8],
-      [4, 13, -10],
-      [10, 11, -5],
-    ];
-    for (const [bx, by, bz] of beamCoords) {
-      const beam = new THREE.Mesh(new THREE.ConeGeometry(2.6, 22, 8, 1, true), beamMat);
-      beam.position.set(bx, by, bz);
-      beam.rotation.z = -0.34;
-      beam.rotation.x = 0.18;
-      sunbeams.add(beam);
-    }
-    scene.add(sunbeams);
-    this.sunbeamGroup = sunbeams;
   }
 
-  private buildSnowSparkles(scene: THREE.Scene, tier: 'ultra-4k' | 'tablet-cozy'): void {
-    const count = tier === 'ultra-4k' ? 240 : 100;
+  private buildSnowSparkles(scene: THREE.Scene, ultra: boolean): void {
+    const count = ultra ? 460 : 170;
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 28;
-      positions[i * 3 + 1] = Math.random() * 18 - 3;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 28;
+      positions[i * 3] = (Math.random() - 0.5) * 64;
+      positions[i * 3 + 1] = Math.random() * 40 - 10;
+      positions[i * 3 + 2] = (Math.random() - 0.5) * 64;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
       color: 0xfff7ff,
-      size: tier === 'ultra-4k' ? 0.24 : 0.28,
+      size: ultra ? 0.2 : 0.26,
       transparent: true,
       opacity: 0.85,
       depthWrite: false,
     });
     const points = new THREE.Points(geo, mat);
-    scene.add(points);
-    this.snowPoints = points;
+    points.name = 'snow-sparkles';
+    points.frustumCulled = false;
+    this.snowPoints = this.addFx(scene, points);
   }
 
-  private buildWaterfallParticles(
-    scene: THREE.Scene,
-    island: IslandSpec,
-    tier: 'ultra-4k' | 'tablet-cozy',
-  ): void {
-    const perFall = tier === 'ultra-4k' ? 75 : 35;
-    for (const wf of island.waterfalls) {
-      const positions = new Float32Array(perFall * 3);
+  private buildWaterFx(scene: THREE.Scene, island: IslandSpec, ultra: boolean): void {
+    // Falling droplets that carry each cliff-ledge waterfall all the way down into the cloud sea
+    const perFall = ultra ? 120 : 48;
+    const falls = island.waterfalls;
+    const positions = new Float32Array(perFall * falls.length * 3);
+    const seaY = MIST_Y[0] + 1.5;
+    this.waterfallMeta = [];
+    falls.forEach((wf, f) => {
       for (let i = 0; i < perFall; i++) {
-        const t = Math.random();
-        positions[i * 3] =
-          THREE.MathUtils.lerp(wf.topPos.x, wf.bottomPos.x, t) +
-          (Math.random() - 0.5) * wf.width;
-        positions[i * 3 + 1] = THREE.MathUtils.lerp(wf.topPos.y, wf.bottomPos.y, t);
-        positions[i * 3 + 2] =
-          THREE.MathUtils.lerp(wf.topPos.z, wf.bottomPos.z, t) +
-          (Math.random() - 0.5) * 0.45;
+        const idx = (f * perFall + i) * 3;
+        positions[idx] = wf.topPos.x + (Math.random() - 0.5) * wf.width;
+        positions[idx + 1] = THREE.MathUtils.lerp(wf.topPos.y, seaY, Math.random());
+        positions[idx + 2] = wf.topPos.z + (Math.random() - 0.5) * wf.width;
+        this.waterfallMeta.push({ fall: f, speed: 0.8 + Math.random() * 0.5 });
       }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      const mat = new THREE.PointsMaterial({
-        color: wf.color,
-        size: 0.34,
-        transparent: true,
-        opacity: 0.82,
-        depthWrite: false,
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xf2fbff,
+      size: 0.24,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    const points = new THREE.Points(geo, mat);
+    points.name = 'waterfall-droplets';
+    points.frustumCulled = false;
+    this.waterfallPoints = this.addFx(scene, points);
+
+    // Animated splash rings on every cascade step and where the cascade meets the lagoon
+    const t = 0.1;
+    const ringParts = [
+      new THREE.BoxGeometry(1, 0.06, t).translate(0, 0, 0.5 - t / 2),
+      new THREE.BoxGeometry(1, 0.06, t).translate(0, 0, -0.5 + t / 2),
+      new THREE.BoxGeometry(t, 0.06, 1 - t * 2).translate(0.5 - t / 2, 0, 0),
+      new THREE.BoxGeometry(t, 0.06, 1 - t * 2).translate(-0.5 + t / 2, 0, 0),
+    ];
+    const ringGeo = mergeGeometries(ringParts, false) ?? ringParts[0].clone();
+    for (const p of ringParts) p.dispose();
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.78, depthWrite: false });
+    const rings = new THREE.InstancedMesh(ringGeo, ringMat, island.fx.splashRings.length * 2);
+    rings.name = 'splash-rings';
+    rings.frustumCulled = false;
+    this.splashRings = this.addFx(scene, rings);
+  }
+
+  private buildParticleSystems(scene: THREE.Scene, island: IslandSpec, ultra: boolean): void {
+    this.particleCapacity = ultra ? 640 : 280;
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+    const mesh = new THREE.InstancedMesh(geo, mat, this.particleCapacity);
+    mesh.name = 'voxel-particles';
+    mesh.count = 0;
+    mesh.frustumCulled = false;
+    mesh.setColorAt(0, this.tmpColor.set(0xffffff));
+    this.particleMesh = this.addFx(scene, mesh);
+
+    const heartGeo = pixelGeometry(HEART_ROWS, 0.085);
+    const heartMat = new THREE.MeshBasicMaterial({ color: 0xff6fa8, toneMapped: false });
+    const hearts = new THREE.InstancedMesh(heartGeo, heartMat, 28);
+    hearts.name = 'emote-hearts';
+    hearts.count = 0;
+    hearts.frustumCulled = false;
+    this.heartMesh = this.addFx(scene, hearts);
+
+    const starGeo = pixelGeometry(STAR_ROWS, 0.08);
+    const starMat = new THREE.MeshBasicMaterial({ color: 0xffd45e, toneMapped: false });
+    const stars = new THREE.InstancedMesh(starGeo, starMat, 28);
+    stars.name = 'emote-stars';
+    stars.count = 0;
+    stars.frustumCulled = false;
+    this.starMesh = this.addFx(scene, stars);
+
+    const k = ultra ? 1 : 0.55;
+    const night = (): boolean => this.skyMode === 'aurora';
+    const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
+    const fx = island.fx;
+    const seaY = MIST_Y[0] + 2.4;
+
+    this.emitters = [
+      // Lazy voxel smoke wisps curling from the cabin's stone chimney
+      {
+        rate: 2.3 * k,
+        acc: 0,
+        emit: () =>
+          this.spawnParticle(
+            fx.chimneySmoke.x + rnd(-0.14, 0.14), fx.chimneySmoke.y, fx.chimneySmoke.z + rnd(-0.14, 0.14),
+            rnd(0.1, 0.3), rnd(0.5, 0.78), rnd(-0.1, 0.06),
+            rnd(4, 5.6), rnd(0.24, 0.36),
+            night() ? (Math.random() > 0.5 ? 0x8e85b6 : 0x7a71a3) : (Math.random() > 0.5 ? 0xf6f3fb : 0xe3ddf0),
+            -0.03, 0.22, 1.5,
+          ),
+      },
+      // Rising orange spark motes above the forge chimney
+      {
+        rate: 5 * k,
+        acc: 0,
+        emit: () =>
+          this.spawnParticle(
+            fx.forgeSparks.x + rnd(-0.22, 0.22), fx.forgeSparks.y, fx.forgeSparks.z + rnd(-0.22, 0.22),
+            rnd(-0.3, 0.3), rnd(1.2, 2.3), rnd(-0.3, 0.3),
+            rnd(1.2, 2.1), rnd(0.07, 0.12),
+            [0xffb347, 0xff7a2e, 0xffe08a][Math.floor(Math.random() * 3)],
+            0.15, 0.5, 0,
+          ),
+      },
+      // Steam off the hot cocoa cart
+      {
+        rate: 1.5 * k,
+        acc: 0,
+        emit: () =>
+          this.spawnParticle(
+            fx.cocoaSteam.x + rnd(-0.3, 0.3), fx.cocoaSteam.y, fx.cocoaSteam.z + rnd(-0.12, 0.12),
+            rnd(-0.05, 0.05), rnd(0.3, 0.45), rnd(-0.05, 0.05),
+            rnd(1.5, 2.2), rnd(0.09, 0.14),
+            night() ? 0xb9b0dc : 0xffffff,
+            0, 0.3, 0.9,
+          ),
+      },
+      // Drifting golden firefly lights inside the glass conservatory
+      {
+        rate: 3.2 * k,
+        acc: 0,
+        emit: () => {
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.sqrt(Math.random()) * fx.fireflyRadius;
+          this.spawnParticle(
+            fx.fireflyCenter.x + Math.cos(a) * r, fx.fireflyCenter.y + rnd(-0.5, 1.3), fx.fireflyCenter.z + Math.sin(a) * r,
+            rnd(-0.22, 0.22), rnd(-0.08, 0.16), rnd(-0.22, 0.22),
+            rnd(2.4, 3.8), rnd(0.06, 0.09),
+            Math.random() > 0.4 ? 0xffe680 : 0xfff6c2,
+            0, 0, 0,
+          );
+        },
+      },
+      // Cascade step splashes
+      {
+        rate: 7 * k,
+        acc: 0,
+        emit: () => {
+          const p = fx.splashRings[Math.floor(Math.random() * fx.splashRings.length)];
+          this.spawnParticle(
+            p.x + rnd(-0.35, 0.35), p.y + 0.05, p.z + rnd(-0.2, 0.2),
+            rnd(-0.5, 0.5), rnd(1.1, 1.9), rnd(-0.2, 0.6),
+            rnd(0.4, 0.6), rnd(0.06, 0.09),
+            night() ? 0xc9c2f2 : 0xffffff,
+            5.5, 0, 0,
+          );
+        },
+      },
+      // Celebration sparkles around the 5/5 Frostcrystal Crown
+      {
+        rate: 8 * k,
+        acc: 0,
+        enabled: () => island.crownGroup.visible,
+        emit: () => {
+          const a = Math.random() * Math.PI * 2;
+          const c = island.crownGroup.position;
+          this.spawnParticle(
+            c.x + Math.cos(a) * rnd(0.8, 2), c.y + rnd(-0.4, 1.6), c.z + Math.sin(a) * rnd(0.8, 2),
+            0, rnd(0.25, 0.6), 0,
+            rnd(1, 1.6), rnd(0.08, 0.14),
+            [0xffd45e, 0xff9cc8, 0xffffff, 0xc9a6ff][Math.floor(Math.random() * 4)],
+            0, 0, 0,
+          );
+        },
+      },
+    ];
+    // Luminous swirling mist where each cliff-ledge waterfall frays out and where it meets the cloud sea
+    for (const wf of island.waterfalls) {
+      this.emitters.push({
+        rate: 3 * k,
+        acc: 0,
+        emit: () =>
+          this.spawnParticle(
+            wf.bottomPos.x + rnd(-0.8, 0.8), wf.bottomPos.y + rnd(-1, 1.5), wf.bottomPos.z + rnd(-0.8, 0.8),
+            rnd(-0.35, 0.35), rnd(-0.5, 0.1), rnd(-0.35, 0.35),
+            rnd(1.8, 2.6), rnd(0.2, 0.34),
+            night() ? 0xa99de6 : 0xffffff,
+            0.4, 0.4, 1.2,
+          ),
       });
-      const points = new THREE.Points(geo, mat);
-      scene.add(points);
-      this.waterfallPoints.push({
-        points,
-        top: wf.topPos.clone(),
-        bottom: wf.bottomPos.clone(),
-        width: wf.width,
+      this.emitters.push({
+        rate: 4.5 * k,
+        acc: 0,
+        emit: () =>
+          this.spawnParticle(
+            wf.bottomPos.x + rnd(-1.6, 1.6), seaY + rnd(-0.6, 0.6), wf.bottomPos.z + rnd(-1.6, 1.6),
+            rnd(-0.7, 0.7), rnd(0.25, 0.8), rnd(-0.7, 0.7),
+            rnd(2.4, 3.6), rnd(0.5, 0.85),
+            night() ? 0x9d8fe0 : 0xffffff,
+            -0.02, 0.35, 1.3,
+          ),
       });
     }
+  }
+
+  private spawnParticle(
+    x: number, y: number, z: number,
+    vx: number, vy: number, vz: number,
+    life: number, size: number, color: number,
+    gravity: number, drag: number, grow: number,
+  ): void {
+    if (!this.particleMesh || this.particles.length >= this.particleCapacity) return;
+    this.particles.push({ x, y, z, vx, vy, vz, life: 0, maxLife: life, size, grow, gravity, drag, color });
+  }
+
+  private spawnEmotes(at: THREE.Vector3, hearts: number, stars: number): void {
+    const push = (list: EmoteSprite[], n: number): void => {
+      for (let i = 0; i < n && list.length < 28; i++) {
+        list.push({
+          x: at.x + (Math.random() - 0.5) * 1.3,
+          y: at.y + Math.random() * 0.5,
+          z: at.z + (Math.random() - 0.5) * 1.3,
+          vy: 1.1 + Math.random() * 0.8,
+          life: -i * 0.07,
+          maxLife: 1.5 + Math.random() * 0.5,
+          phase: Math.random() * Math.PI * 2,
+          size: 0.8 + Math.random() * 0.5,
+        });
+      }
+    };
+    push(this.hearts, hearts);
+    push(this.stars, stars);
+  }
+
+  private buildPeekPill(): void {
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.dataset.action = 'peek-cabin';
+    pill.setAttribute('aria-label', 'Peek inside the Cozy Cabin');
+    pill.style.cssText = [
+      'position:absolute',
+      'left:0',
+      'top:0',
+      'z-index:5',
+      'padding:5px 12px',
+      'border-radius:999px',
+      'border:1px solid rgba(255,255,255,0.65)',
+      'background:rgba(46,16,101,0.52)',
+      'color:#fff',
+      'font:700 12.5px/1.3 system-ui,sans-serif',
+      'letter-spacing:0.01em',
+      'white-space:nowrap',
+      'cursor:pointer',
+      'touch-action:manipulation',
+      'backdrop-filter:blur(6px)',
+      'box-shadow:0 2px 10px rgba(30,10,70,0.28)',
+      'display:none',
+    ].join(';');
+    pill.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleCabinCutaway();
+    });
+    this.container.appendChild(pill);
+    this.peekPill = pill;
+    this.refreshPeekPill();
+  }
+
+  private refreshPeekPill(): void {
+    if (!this.peekPill) return;
+    this.peekPill.textContent = this.cutawayOpen ? '🏠 Close Roof' : '🏠 Peek Inside';
+    this.peekPill.setAttribute('aria-pressed', this.cutawayOpen ? 'true' : 'false');
   }
 
   private applySkyAppearance(): void {
     if (!this.scene) return;
     const isDay = this.skyMode === 'day';
-    const bgHex = isDay ? 0xcbe8ff : 0x1b0f3b;
-    this.scene.background = new THREE.Color(bgHex);
-    this.scene.fog = new THREE.FogExp2(bgHex, isDay ? 0.014 : 0.018);
+    const pal = SKY[this.skyMode];
+    this.scene.background = new THREE.Color(pal.fog);
+    this.scene.fog = new THREE.FogExp2(pal.fog, pal.fogDensity);
+    if (this.renderer) this.renderer.toneMappingExposure = pal.exposure;
 
+    if (this.skyUniforms) {
+      (this.skyUniforms.uZenith.value as THREE.Color).setHex(pal.zenith);
+      (this.skyUniforms.uMid.value as THREE.Color).setHex(pal.mid);
+      (this.skyUniforms.uHorizon.value as THREE.Color).setHex(pal.horizon);
+      (this.skyUniforms.uBelow.value as THREE.Color).setHex(pal.below);
+    }
     if (this.hemiLight) {
-      this.hemiLight.color.setHex(isDay ? 0xffffff : 0xd8b4fe);
-      this.hemiLight.groundColor.setHex(isDay ? 0xc4b5fd : 0x2e1065);
-      this.hemiLight.intensity = isDay ? 1.38 : 1.05;
+      this.hemiLight.color.setHex(pal.hemiSky);
+      this.hemiLight.groundColor.setHex(pal.hemiGround);
+      this.hemiLight.intensity = pal.hemiIntensity;
     }
     if (this.dirLight) {
-      this.dirLight.color.setHex(isDay ? 0xfff4d6 : 0xe9d5ff);
-      this.dirLight.intensity = isDay ? 1.95 : 1.25;
+      this.dirLight.color.setHex(pal.sun);
+      this.dirLight.intensity = pal.sunIntensity;
     }
     if (this.rimLight) {
-      this.rimLight.color.setHex(isDay ? 0x38bdf8 : 0xf472b6);
-      this.rimLight.intensity = isDay ? 0.65 : 0.92;
+      this.rimLight.color.setHex(pal.rim);
+      this.rimLight.intensity = pal.rimIntensity;
     }
-    if (this.auroraGroup) this.auroraGroup.visible = !isDay;
-    if (this.sunbeamGroup) this.sunbeamGroup.visible = isDay;
+    this.mistMaterials.forEach((mat, i) => {
+      mat.color.setHex(pal.mistColor[i] ?? pal.mistColor[0]);
+      mat.opacity = pal.mistOpacity[i] ?? pal.mistOpacity[0];
+    });
+    voxelSharedUniforms.uGlowScale.value = pal.glowScale;
+    voxelSharedUniforms.uSkyTint.value.setHex(pal.skyTint);
+
+    if (this.auroraMesh) this.auroraMesh.visible = !isDay;
+    if (this.starPoints) this.starPoints.visible = !isDay;
+    if (this.sunbeamMesh) this.sunbeamMesh.visible = isDay;
+    if (this.snowPoints) (this.snowPoints.material as THREE.PointsMaterial).opacity = isDay ? 0.85 : 0.7;
+    if (this.waterfallPoints) {
+      (this.waterfallPoints.material as THREE.PointsMaterial).color.setHex(isDay ? 0xf2fbff : 0xbfc4ff);
+    }
+    if (this.splashRings) {
+      (this.splashRings.material as THREE.MeshBasicMaterial).color.setHex(isDay ? 0xffffff : 0xaeb0f5);
+    }
+    this.refreshLightLevels(0);
+  }
+
+  /** Point lights glow softly by day and carry the scene at night (hearth/forge flicker gently). */
+  private refreshLightLevels(elapsed: number): void {
+    if (!this.island) return;
+    const isDay = this.skyMode === 'day';
+    this.island.lights.forEach((spec, i) => {
+      const base = isDay ? spec.day : spec.night;
+      const flicker =
+        spec.flicker > 0
+          ? 1 + spec.flicker * (Math.sin(elapsed * 9.1 + i * 2.3) * 0.5 + Math.sin(elapsed * 14.7 + i) * 0.5) * 0.6
+          : 1;
+      spec.light.intensity = base * flicker;
+    });
+    if (this.beaconLight) {
+      this.beaconLight.color.setHex(this.readyCheckDone ? 0xfbbf24 : 0xf472b6);
+      const base = isDay ? 5 : 34;
+      this.beaconLight.intensity = base * (this.readyCheckDone ? 1.45 : 1);
+    }
   }
 
   private applyProgressToScene(): void {
@@ -610,12 +1469,9 @@ export class VoxelEngine {
 
     // Beacon beam intensity
     const beamMat = this.island.beaconBeamRef.material as THREE.MeshBasicMaterial;
-    beamMat.opacity = this.readyCheckDone ? 0.44 : 0.16;
+    beamMat.opacity = this.readyCheckDone ? 0.4 : 0.15;
     beamMat.color.setHex(this.readyCheckDone ? 0xfbbf24 : 0xf472b6);
-    if (this.beaconLight) {
-      this.beaconLight.color.setHex(this.readyCheckDone ? 0xfbbf24 : 0xf472b6);
-      this.beaconLight.intensity = this.readyCheckDone ? 3.2 : 1.8;
-    }
+    this.refreshLightLevels(this.elapsed);
 
     // Ignite Frostcrystal Crown when 5/5 Arena Stars are earned!
     this.island.crownGroup.visible = allFiveDone;
@@ -634,17 +1490,74 @@ export class VoxelEngine {
     this.island.easelCanvasRef.updateFromGrid(this.mosaicPixels);
   }
 
+  // =========================================================================
+  // INPUT: pointer taps, normalized wheel zoom, laptop keyboard shortcuts
+  // =========================================================================
   private onPointerDown = (e: PointerEvent): void => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
-    // User manual drag cancels any active camera auto-lerp
+    // User manual drag cancels any active camera auto-glide
     this.camLerpPos = null;
     this.camLerpTarget = null;
+    this.zoomGoal = null;
+    this.zoomTargetGoal = null;
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.camera || !this.controls) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    // Normalize mouse wheels (big line/page steps) and trackpads (tiny pixel deltas) to one feel
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;
+    else if (e.deltaMode === 2) dy *= 100;
+    dy = Math.max(-120, Math.min(120, dy));
+    const current = this.zoomGoal ?? this.camera.position.distanceTo(this.controls.target);
+    this.zoomGoal = Math.max(MIN_CAM_DISTANCE, Math.min(MAX_CAM_DISTANCE, current * Math.exp(dy * 0.0011)));
+    if (this.targetIsHero && this.island) {
+      // Zooming in dollies toward the living plaza & lagoon instead of the middle of the keel
+      const k = 1 - THREE.MathUtils.smoothstep(this.zoomGoal, 24, 56);
+      this.zoomTargetGoal = this.island.heroCameraTarget.clone().lerp(this.island.closeupCameraTarget, k);
+    }
+    this.camLerpPos = null;
+    this.camLerpTarget = null;
+    this.viewIsHero = false;
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (this.disposed || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (isTypingTarget(e.target)) return;
+    // Shortcuts belong to the island view: never fire underneath an open arena/shop/parent overlay
+    const overlay = document.getElementById('overlay-backdrop');
+    if (overlay && !overlay.hidden) return;
+
+    const key = e.key.toLowerCase();
+    if (key >= '0' && key <= '5' && key.length === 1) {
+      const arenaIndex = Number(key);
+      this.focusLandmark(arenaIndex);
+      this.callbacks.onSelectLandmark(arenaIndex);
+      e.preventDefault();
+    } else if (key === 'c') {
+      this.toggleCabinCutaway();
+      e.preventDefault();
+    } else if (key === 'l') {
+      // Route through the HUD toggle so the choice is saved exactly like a tap on the sky button
+      const btn = document.querySelector<HTMLElement>('[data-action="toggle-sky"]');
+      if (btn) btn.click();
+      else this.setSkyMode(this.skyMode === 'day' ? 'aurora' : 'day');
+      e.preventDefault();
+    } else if (key === 'r') {
+      this.resetCameraView();
+      e.preventDefault();
+    }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
     if (!this.renderer || !this.camera || !this.island) return;
     const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
-    if (dist > 8) return; // Dragging orbit, not tapping
+    if (dist > 8) {
+      this.viewIsHero = false;
+      return; // Dragging orbit, not tapping
+    }
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(
@@ -653,33 +1566,94 @@ export class VoxelEngine {
     );
     this.raycaster.setFromCamera(ndc, this.camera);
 
-    // 1) Check pets first for instant tap-chirp!
-    const petTargets = this.pets.filter((p) => p.root.visible).map((p) => p.hitCollider);
-    const petHits = this.raycaster.intersectObjects(petTargets, false);
-    if (petHits.length > 0) {
-      const petId = petHits[0].object.userData.petId as PetId;
-      const pet = this.pets.find((p) => p.id === petId);
+    // One ray, nearest tappable thing wins: pets, toys, the cabin roof, then landmarks
+    const island = this.island;
+    const targets: THREE.Object3D[] = [];
+    for (const p of this.pets) if (p.root.visible) targets.push(p.hitCollider);
+    for (const toy of island.toys) {
+      if (!toy.decorId || this.unlockedDecor.has(toy.decorId)) targets.push(toy.hitCollider);
+    }
+    targets.push(island.cabinCutaway.hitCollider);
+    for (const l of island.landmarks) targets.push(l.hitCollider, l.spireEmissiveMeshRef);
+
+    const hits = this.raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return;
+    // Pets get priority over anything they stand in front of or inside (plaza, porch)
+    const hit = hits.find((h) => typeof h.object.userData.petId === 'string') ?? hits[0];
+    const data = hit.object.userData as {
+      petId?: PetId;
+      toyId?: string;
+      cabinRoof?: boolean;
+      arenaIndex?: number;
+    };
+
+    if (data.petId) {
+      const pet = this.pets.find((p) => p.id === data.petId);
       if (pet) {
         pet.triggerChirp();
+        this.spawnEmotes(this.tmpVec.copy(pet.root.position).setY(pet.root.position.y + pet.height + 0.3), 4, 4);
         this.callbacks.onTapPet(pet.id, pet.name);
-        return;
       }
+      return;
     }
-
-    // 2) Check landmark spires & hit colliders
-    const landmarkTargets = this.island.landmarks.flatMap((l) => [
-      l.hitCollider,
-      l.spireEmissiveMeshRef,
-    ]);
-    const hits = this.raycaster.intersectObjects(landmarkTargets, false);
-    if (hits.length > 0) {
-      const arenaIndex = hits[0].object.userData.arenaIndex as number;
-      if (typeof arenaIndex === 'number') {
-        this.focusLandmark(arenaIndex);
-        this.callbacks.onSelectLandmark(arenaIndex);
-      }
+    if (data.toyId) {
+      const toy = island.toys.find((t) => t.id === data.toyId);
+      if (toy) this.playToy(toy);
+      return;
+    }
+    if (data.cabinRoof) {
+      this.toggleCabinCutaway();
+      return;
+    }
+    if (typeof data.arenaIndex === 'number') {
+      this.focusLandmark(data.arenaIndex);
+      this.callbacks.onSelectLandmark(data.arenaIndex);
     }
   };
+
+  private playToy(toy: IslandToySpec): void {
+    this.toyTimers.set(toy.id, 1.6);
+    const a = toy.anchor;
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    if (toy.kind === 'fountain') {
+      // Burst of sparkling water-gems
+      const gems = [0x7dd3fc, 0xc084fc, 0xf9a8d4, 0xffffff, 0xa5f3fc];
+      for (let i = 0; i < 34; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = rnd(0.8, 2.6);
+        this.spawnParticle(
+          a.x, a.y + 0.3, a.z,
+          Math.cos(ang) * spd, rnd(3.2, 5.6), Math.sin(ang) * spd,
+          rnd(1, 1.5), rnd(0.09, 0.16), gems[i % gems.length],
+          8.5, 0.2, 0,
+        );
+      }
+      this.spawnEmotes(this.tmpVec.copy(a).setY(a.y + 0.8), 0, 4);
+    } else if (toy.kind === 'snowmen') {
+      this.spawnEmotes(this.tmpVec.copy(a).setY(a.y + 0.9), 2, 3);
+    } else if (toy.kind === 'cocoa') {
+      for (let i = 0; i < 12; i++) {
+        this.spawnParticle(
+          a.x + rnd(-0.4, 0.4), a.y, a.z + rnd(-0.15, 0.15),
+          rnd(-0.15, 0.15), rnd(0.5, 1.1), rnd(-0.15, 0.15),
+          rnd(1.2, 2), rnd(0.1, 0.16), 0xffffff,
+          0, 0.3, 1,
+        );
+      }
+      this.spawnEmotes(this.tmpVec.copy(a).setY(a.y + 0.6), 3, 0);
+    } else {
+      for (let i = 0; i < 12; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          a.x, a.y, a.z,
+          Math.cos(ang) * rnd(0.5, 1.4), rnd(1.6, 3), Math.sin(ang) * rnd(0.5, 1.4),
+          rnd(0.8, 1.2), rnd(0.08, 0.12), i % 2 === 0 ? 0xffd45e : 0xfff1b8,
+          6, 0.2, 0,
+        );
+      }
+      this.spawnEmotes(this.tmpVec.copy(a).setY(a.y + 0.5), 1, 4);
+    }
+  }
 
   private handleResize = (): void => {
     if (this.disposed) return;
@@ -689,9 +1663,17 @@ export class VoxelEngine {
     if (this.renderer && this.camera) {
       const aspect = width / height;
       this.camera.aspect = aspect;
-      this.camera.fov = aspect < 1 ? Math.min(68, Math.round(44 / Math.pow(aspect, 0.48))) : 44;
+      this.camera.fov = this.adaptiveFov(aspect);
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(width, height);
+      // Keep the whole archipelago framed while the player is still on the Hero Overlook
+      if (this.viewIsHero && this.controls && !this.camLerpPos) {
+        const hero = this.computeHeroPose();
+        if (hero) {
+          this.camera.position.copy(hero.pos);
+          this.controls.target.copy(hero.target);
+        }
+      }
     }
     if (this.fallbackCanvas) {
       this.fallbackCanvas.width = width;
@@ -935,110 +1917,273 @@ export class VoxelEngine {
   }
 
   private updateThreeScene(dt: number): void {
-    // Camera smooth focus lerp
-    if (this.camera && this.controls && this.camLerpPos && this.camLerpTarget) {
-      const t = Math.min(1, dt * 4.5);
-      this.camera.position.lerp(this.camLerpPos, t);
-      this.controls.target.lerp(this.camLerpTarget, t);
-      if (this.camera.position.distanceTo(this.camLerpPos) < 0.08) {
+    const camera = this.camera;
+    const controls = this.controls;
+    const island = this.island;
+    if (!camera || !controls || !island) return;
+    const elapsed = this.elapsed;
+    voxelSharedUniforms.uTime.value = elapsed;
+
+    // Smooth camera glide (landmark focus, cutaway peek, R = Hero Overlook) that lands exactly
+    if (this.camLerpPos && this.camLerpTarget) {
+      const t = 1 - Math.exp(-dt * 3.4);
+      camera.position.lerp(this.camLerpPos, t);
+      controls.target.lerp(this.camLerpTarget, t);
+      if (camera.position.distanceTo(this.camLerpPos) < 0.03) {
+        camera.position.copy(this.camLerpPos);
+        controls.target.copy(this.camLerpTarget);
         this.camLerpPos = null;
         this.camLerpTarget = null;
       }
     }
-    this.controls?.update();
-
-    if (this.island) {
-      // Gently hover & spin landmark spires
-      for (let i = 0; i < this.island.landmarks.length; i++) {
-        const lm = this.island.landmarks[i];
-        lm.spireEmissiveMeshRef.rotation.y += dt * 1.1;
-        lm.spireEmissiveMeshRef.position.y = Math.sin(this.elapsed * 2.4 + i) * 0.16;
-      }
-
-      // Real-time animated Frost-Clock hands!
-      const now = new Date();
-      const mins = now.getMinutes() + now.getSeconds() / 60;
-      const hrs = (now.getHours() % 12) + mins / 60;
-      this.island.clockHands.minutePivot.rotation.z = -(mins / 60) * Math.PI * 2;
-      this.island.clockHands.hourPivot.rotation.z = -(hrs / 12) * Math.PI * 2;
-
-      // Floating Frostcrystal Crown rotation & gentle float
-      if (this.island.crownGroup.visible) {
-        this.island.crownGroup.rotation.y += dt * 0.75;
-        this.island.crownGroup.position.y = 7.2 + Math.sin(this.elapsed * 2.2) * 0.28;
+    // Normalized, eased wheel zoom
+    if (this.zoomTargetGoal) {
+      controls.target.lerp(this.zoomTargetGoal, 1 - Math.exp(-dt * 7));
+      if (controls.target.distanceTo(this.zoomTargetGoal) < 0.01) {
+        controls.target.copy(this.zoomTargetGoal);
+        this.zoomTargetGoal = null;
       }
     }
+    if (this.zoomGoal !== null) {
+      const offset = this.tmpVec.copy(camera.position).sub(controls.target);
+      const dist = offset.length();
+      let next = dist + (this.zoomGoal - dist) * (1 - Math.exp(-dt * 10));
+      if (Math.abs(next - this.zoomGoal) < 0.01) {
+        next = this.zoomGoal;
+        this.zoomGoal = null;
+      }
+      camera.position.copy(controls.target).addScaledVector(offset.normalize(), next);
+    }
+    controls.update();
 
-    // Companion Pets idle hop / blink / tap-chirp / synchronized 5-star celebration
+    // Sky follows the camera so the gradient and stars never parallax
+    if (this.skyDome) this.skyDome.position.copy(camera.position);
+    if (this.starPoints) this.starPoints.position.copy(camera.position);
+
+    // Gently hover & spin landmark spires
+    for (let i = 0; i < island.landmarks.length; i++) {
+      const lm = island.landmarks[i];
+      lm.spireEmissiveMeshRef.rotation.y += dt * 1.1;
+      lm.spireEmissiveMeshRef.position.y = Math.sin(elapsed * 2.4 + i) * 0.28;
+    }
+
+    // Real-time animated Frost-Clock hands!
+    const now = new Date();
+    const mins = now.getMinutes() + now.getSeconds() / 60;
+    const hrs = (now.getHours() % 12) + mins / 60;
+    island.clockHands.minutePivot.rotation.z = -(mins / 60) * Math.PI * 2;
+    island.clockHands.hourPivot.rotation.z = -(hrs / 12) * Math.PI * 2;
+
+    // Floating Frostcrystal Crown rotation & gentle float
+    if (island.crownGroup.visible) {
+      island.crownGroup.rotation.y += dt * 0.75;
+      island.crownGroup.position.y = island.fx.crownBaseY + Math.sin(elapsed * 2.2) * 0.4;
+    }
+
+    // Orbital satellite islets bob on staggered sine waves
+    for (const sat of island.satellites) {
+      sat.group.position.y = sat.basePos.y + Math.sin(elapsed * sat.bobSpeed + sat.phase) * sat.bobAmp;
+    }
+
+    // Dollhouse roof: one smooth, pure-translation slide
+    const goal = this.cutawayOpen ? 1 : 0;
+    if (this.cutawayT !== goal) {
+      const step = dt / ROOF_SLIDE_SECONDS;
+      this.cutawayT = goal > this.cutawayT ? Math.min(goal, this.cutawayT + step) : Math.max(goal, this.cutawayT - step);
+      const e = this.cutawayT * this.cutawayT * (3 - 2 * this.cutawayT);
+      const cut = island.cabinCutaway;
+      cut.roofGroup.position.lerpVectors(cut.closedPos, cut.openPos, e);
+    }
+    this.updatePeekPill(camera, island);
+
+    this.updateToys(dt, island);
+    this.refreshLightLevels(elapsed);
+
+    // Companion Pets: stroll, pause, blink, tap spin-hop, synchronized 5-star celebration
     const allFive = this.completedArenas.size >= 5;
     for (const pet of this.pets) {
-      updateVoxelPetAnimation(pet, dt, this.elapsed, allFive);
+      updateVoxelPetAnimation(pet, dt, elapsed, allFive, this.petContext ?? undefined);
     }
 
-    // Billowing 2-layer under-mist cloud sea
+    // Billowing 2-layer under-mist cloud sea (counter-rotating parallax + slow breathing)
     this.underMistLayers.forEach((layer, idx) => {
-      layer.rotation.y += dt * (idx === 0 ? 0.025 : -0.018);
+      layer.rotation.y += dt * (layer.userData.spin as number);
+      layer.position.y = (layer.userData.baseY as number) + Math.sin(elapsed * 0.32 + idx * 1.9) * 0.45;
     });
-
-    // Shimmering Aurora ribbons
-    if (this.auroraGroup && this.auroraGroup.visible) {
-      this.auroraGroup.rotation.y += dt * 0.035;
-      this.auroraGroup.children.forEach((ribbon, idx) => {
-        ribbon.position.y = 5.6 + idx * 1.5 + Math.sin(this.elapsed * 0.9 + idx) * 0.5;
-      });
-    }
 
     // Floating snow sparkles
     if (this.snowPoints) {
       const posAttr = this.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
       for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) - dt * 0.75;
-        if (y < -4) y = 14;
+        let y = posAttr.getY(i) - dt * (0.9 + (i % 5) * 0.12);
+        if (y < -10) y = 30;
         posAttr.setY(i, y);
       }
       posAttr.needsUpdate = true;
-      this.snowPoints.rotation.y += dt * 0.03;
+      this.snowPoints.rotation.y += dt * 0.02;
     }
 
-    // Cascading waterfall mist particles
-    for (const wf of this.waterfallPoints) {
-      const posAttr = wf.points.geometry.getAttribute('position') as THREE.BufferAttribute;
+    // Waterfall droplets accelerate off the stone spouts down into the cloud sea
+    if (this.waterfallPoints) {
+      const posAttr = this.waterfallPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const seaY = MIST_Y[0] + 1.5;
       for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) - dt * 3.8;
-        if (y < wf.bottom.y) {
-          y = wf.top.y;
-          posAttr.setX(i, wf.top.x + (Math.random() - 0.5) * wf.width);
-          posAttr.setZ(i, wf.top.z + (Math.random() - 0.5) * 0.45);
+        const meta = this.waterfallMeta[i];
+        const wf = island.waterfalls[meta.fall];
+        let y = posAttr.getY(i);
+        y -= dt * meta.speed * (5 + (wf.topPos.y - y) * 0.5);
+        if (y < seaY) {
+          y = wf.topPos.y;
+          posAttr.setX(i, wf.topPos.x + (Math.random() - 0.5) * wf.width);
+          posAttr.setZ(i, wf.topPos.z + (Math.random() - 0.5) * wf.width);
         }
         posAttr.setY(i, y);
       }
       posAttr.needsUpdate = true;
     }
 
-    // Celebration 3D fireworks
-    if (this.scene && this.fireworks.length > 0) {
-      for (let i = this.fireworks.length - 1; i >= 0; i--) {
-        const fw = this.fireworks[i];
-        fw.life += dt;
-        if (fw.life >= fw.maxLife) {
-          this.scene.remove(fw.mesh);
-          (fw.mesh.material as THREE.Material).dispose();
-          this.fireworks.splice(i, 1);
-          continue;
+    // Expanding splash rings
+    if (this.splashRings) {
+      const anchors = island.fx.splashRings;
+      const o = this.tmpObj;
+      o.rotation.set(0, 0, 0);
+      for (let i = 0; i < anchors.length * 2; i++) {
+        const p = anchors[i >> 1];
+        const t = (elapsed * 0.55 + (i % 2) * 0.5 + (i >> 1) * 0.23) % 1;
+        const s = 0.25 + t * 0.95;
+        o.position.set(p.x, p.y + 0.02, p.z + 0.25);
+        o.scale.set(s, Math.max(0.01, 1 - t), s);
+        o.updateMatrix();
+        this.splashRings.setMatrixAt(i, o.matrix);
+      }
+      this.splashRings.instanceMatrix.needsUpdate = true;
+    }
+
+    this.updateParticles(dt);
+    this.updateEmotes(dt, camera);
+  }
+
+  private updatePeekPill(camera: THREE.PerspectiveCamera, island: IslandSpec): void {
+    const pill = this.peekPill;
+    if (!pill || !this.renderer) return;
+    const v = this.tmpVec.copy(island.cabinCutaway.pillAnchor).project(camera);
+    const w = this.renderer.domElement.clientWidth;
+    const h = this.renderer.domElement.clientHeight;
+    const onScreen = v.z < 1 && Math.abs(v.x) < 0.96 && Math.abs(v.y) < 0.96;
+    if (!onScreen) {
+      if (pill.style.display !== 'none') pill.style.display = 'none';
+      return;
+    }
+    if (pill.style.display === 'none') pill.style.display = 'block';
+    const x = (v.x * 0.5 + 0.5) * w;
+    const y = Math.max(10, Math.min(h - 128, (-v.y * 0.5 + 0.5) * h));
+    pill.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
+  }
+
+  private updateToys(dt: number, island: IslandSpec): void {
+    for (const toy of island.toys) {
+      const timer = Math.max(0, (this.toyTimers.get(toy.id) ?? 0) - dt);
+      if (this.toyTimers.has(toy.id)) this.toyTimers.set(toy.id, timer);
+      const active = timer > 0;
+      const p = active ? 1 - timer / 1.6 : 1;
+      if (toy.kind === 'fountain') {
+        // Hovering starlight droplet (leaps when the fountain is tapped)
+        for (const part of toy.animParts) {
+          const baseY = (part.userData.baseY as number) ?? part.position.y;
+          part.position.y = baseY + Math.sin(this.elapsed * 2.1) * 0.14 + (active ? Math.sin(p * Math.PI) * 1.1 : 0);
+          part.rotation.y += dt * (active ? 6 : 1.2);
         }
-        fw.vel.y -= 6.8 * dt;
-        fw.mesh.position.addScaledVector(fw.vel, dt);
-        const s = Math.max(0.05, 1 - fw.life / fw.maxLife);
-        fw.mesh.scale.setScalar(s);
+      } else if (toy.kind === 'snowmen') {
+        // Hats bounce & tip in a staggered wave
+        toy.animParts.forEach((part, i) => {
+          const baseY = (part.userData.baseY as number) ?? part.position.y;
+          const local = active ? Math.max(0, Math.min(1, p * 1.5 - i * 0.18)) : 1;
+          const bounce = local < 1 ? Math.abs(Math.sin(local * Math.PI * 2)) * (1 - local) : 0;
+          part.position.y = baseY + bounce * 0.75;
+          part.rotation.z = local < 1 ? Math.sin(local * Math.PI * 3) * 0.42 * (1 - local) : 0;
+        });
       }
     }
+  }
+
+  private updateParticles(dt: number): void {
+    const mesh = this.particleMesh;
+    if (!mesh) return;
+    for (const em of this.emitters) {
+      if (em.enabled && !em.enabled()) continue;
+      em.acc += em.rate * dt;
+      while (em.acc >= 1) {
+        em.acc -= 1;
+        em.emit();
+      }
+    }
+    const list = this.particles;
+    const arr = mesh.instanceMatrix.array as Float32Array;
+    let n = 0;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) continue;
+      const damp = Math.max(0, 1 - p.drag * dt);
+      p.vx *= damp;
+      p.vz *= damp;
+      p.vy = p.vy * damp - p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const t = p.life / p.maxLife;
+      const s = p.size * (1 + p.grow * t) * Math.min(1, t * 10) * Math.min(1, (1 - t) * 3.2);
+      // Axis-aligned voxel: write the scale/translation matrix directly
+      const o = n * 16;
+      arr[o] = s; arr[o + 1] = 0; arr[o + 2] = 0; arr[o + 3] = 0;
+      arr[o + 4] = 0; arr[o + 5] = s; arr[o + 6] = 0; arr[o + 7] = 0;
+      arr[o + 8] = 0; arr[o + 9] = 0; arr[o + 10] = s; arr[o + 11] = 0;
+      arr[o + 12] = p.x; arr[o + 13] = p.y; arr[o + 14] = p.z; arr[o + 15] = 1;
+      mesh.setColorAt(n, this.tmpColor.setHex(p.color));
+      list[n++] = p;
+    }
+    list.length = n;
+    mesh.count = n;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  }
+
+  private updateEmotes(dt: number, camera: THREE.PerspectiveCamera): void {
+    const run = (mesh: THREE.InstancedMesh | null, list: EmoteSprite[]): void => {
+      if (!mesh) return;
+      const o = this.tmpObj;
+      let n = 0;
+      let drawn = 0;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        s.life += dt;
+        if (s.life >= s.maxLife) continue;
+        list[n++] = s;
+        if (s.life < 0) continue; // staggered launch
+        s.y += s.vy * dt;
+        const t = s.life / s.maxLife;
+        const scale = s.size * Math.min(1, t * 7) * Math.min(1, (1 - t) * 3);
+        o.position.set(s.x + Math.sin(this.elapsed * 3 + s.phase) * 0.18, s.y, s.z);
+        o.quaternion.copy(camera.quaternion);
+        o.scale.setScalar(Math.max(0.001, scale));
+        o.updateMatrix();
+        mesh.setMatrixAt(drawn++, o.matrix);
+      }
+      list.length = n;
+      mesh.count = drawn;
+      mesh.instanceMatrix.needsUpdate = true;
+    };
+    run(this.heartMesh, this.hearts);
+    run(this.starMesh, this.stars);
+    this.tmpObj.quaternion.identity();
+    this.tmpObj.scale.setScalar(1);
   }
 
   public dispose(): void {
     this.disposed = true;
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.onKeyDown);
     this.resizeObserver?.disconnect();
     this.teardownRenderer();
-    this.fireworkGeo.dispose();
   }
 }
