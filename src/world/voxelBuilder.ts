@@ -46,6 +46,8 @@ export const voxelSharedUniforms = {
   uTime: { value: 0 },
   uSkyTint: { value: new THREE.Color(0xbfe3ff) },
   uGlowScale: { value: 1 },
+  /** v3.0 Pillar 3 — strength of the crawling water caustics (set per Sky Mood). */
+  uCaustics: { value: 0.5 },
 };
 
 export type VoxelMaterialKind = 'matte' | 'crystal' | 'gold' | 'emissive' | 'glass' | 'water';
@@ -114,6 +116,10 @@ export interface ClockHandsSpec {
   hourPivot: THREE.Group;
   minutePivot: THREE.Group;
   faceCenter: THREE.Vector3;
+  /** v3.0 Pillar 3 living landmark: hub of the exterior gear train on the tower's south face. */
+  gearCenter: THREE.Vector3;
+  /** v3.0 Pillar 3 living landmark: the pendulum hangs (and swings) from here. */
+  pendulumPivot: THREE.Vector3;
 }
 
 export interface EaselCanvasRef {
@@ -166,6 +172,8 @@ export interface PatrolGraphSpec {
 export interface IslandFxAnchors {
   chimneySmoke: THREE.Vector3;
   forgeSparks: THREE.Vector3;
+  /** v3.0 Pillar 3 living landmark: the Anvil Forge's ember bed (breathing hearth glow). */
+  forgeHearth: THREE.Vector3;
   cocoaSteam: THREE.Vector3;
   fireflyCenter: THREE.Vector3;
   fireflyRadius: number;
@@ -300,6 +308,7 @@ function patchWaterShimmer(mat: THREE.MeshPhysicalMaterial): void {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = voxelSharedUniforms.uTime;
     shader.uniforms.uSkyTint = voxelSharedUniforms.uSkyTint;
+    shader.uniforms.uCaustics = voxelSharedUniforms.uCaustics;
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
@@ -318,7 +327,7 @@ function patchWaterShimmer(mat: THREE.MeshPhysicalMaterial): void {
     shader.fragmentShader = shader.fragmentShader
       .replace(
         '#include <common>',
-        '#include <common>\nuniform float uTime;\nuniform vec3 uSkyTint;\nvarying vec3 vWaterPos;\nvarying vec3 vWaterN;',
+        '#include <common>\nuniform float uTime;\nuniform float uCaustics;\nuniform vec3 uSkyTint;\nvarying vec3 vWaterPos;\nvarying vec3 vWaterN;',
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -332,17 +341,27 @@ function patchWaterShimmer(mat: THREE.MeshPhysicalMaterial): void {
             float glint = pow(max(0.0, w1 * 0.62 + w2 * 0.38), 5.0);
             float fres = pow(1.0 - max(dot(normalize(normal), normalize(vViewPosition)), 0.0), 3.0);
             totalEmissiveRadiance += uSkyTint * (glint * 0.85 + fres * 0.42);
+            // v3.0 Pillar 3 caustics: two drifting ridge sets cross into a bright web that crawls
+            // slowly over the pond (still quantised to the 1/8u lattice, so it stays voxel-crisp).
+            vec2 cp = q.xz * 3.2;
+            float c1 = abs(sin(cp.x + sin(cp.y * 1.3 + uTime * 0.7) + uTime * 0.45));
+            float c2 = abs(sin(cp.y * 1.1 - sin(cp.x * 0.9 - uTime * 0.55) + uTime * 0.38));
+            float caustic = pow(1.0 - min(c1, c2), 6.0);
+            totalEmissiveRadiance += mix(uSkyTint, vec3(1.0), 0.35) * caustic * uCaustics;
           } else {
             float lane = floor((vWaterPos.x + vWaterPos.z) * 4.0 + 0.5);
             float seed = fract(sin(lane * 12.9898) * 43758.5453);
             float streak = fract(q.y * 0.42 + uTime * (0.75 + seed * 0.5) + seed);
             float foam = smoothstep(0.62, 1.0, streak);
             totalEmissiveRadiance += mix(uSkyTint, vec3(1.0), 0.6) * foam * 0.5;
+            // Caustic light bands ripple down the falling sheet of the waterfall
+            float band = pow(1.0 - abs(sin(q.y * 6.0 + uTime * 2.2 + seed * 6.2832)), 5.0);
+            totalEmissiveRadiance += uSkyTint * band * uCaustics * 0.45;
           }
         }`,
       );
   };
-  mat.customProgramCacheKey = () => 'voxel-water-shimmer';
+  mat.customProgramCacheKey = () => 'voxel-water-shimmer-caustics';
 }
 
 export function createVoxelMaterial(kind: VoxelMaterialKind): THREE.Material {

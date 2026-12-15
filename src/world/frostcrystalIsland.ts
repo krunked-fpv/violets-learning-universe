@@ -3639,25 +3639,27 @@ export function buildFrostcrystalIsland(
   const pipMesh = buildPropMesh(pipBoxes, { name: 'clock-pips', origin: [U / 2, U / 2, U / 2], castShadow: false });
   disposables.push(pipMesh.geometry);
   clockGroup.add(pipMesh);
+  // v3.0 Pillar 3 batch reclaim: the two hands used to be two meshes with a material each (2 draw
+  // batches). The pivots stay as the rotating transforms; the engine now draws the golden hands,
+  // the exterior gear train and the pendulum into the shared Meadow voxel pool (0 batches).
   const hourPivot = new THREE.Group();
+  hourPivot.name = 'clock-hour-pivot';
   hourPivot.position.z = 0.1;
-  const hourMat = new THREE.MeshStandardMaterial({ color: PAL.crystalDeep, roughness: 0.35 });
-  const hourGeo = new THREE.BoxGeometry(0.2, 0.62, 0.07);
-  const hourHand = new THREE.Mesh(hourGeo, hourMat);
-  hourHand.position.y = 0.25;
-  hourPivot.add(hourHand);
   clockGroup.add(hourPivot);
   const minutePivot = new THREE.Group();
+  minutePivot.name = 'clock-minute-pivot';
   minutePivot.position.z = 0.17;
-  const minuteMat = new THREE.MeshStandardMaterial({ color: PAL.roseDeep, roughness: 0.3 });
-  const minuteGeo = new THREE.BoxGeometry(0.13, 0.94, 0.06);
-  const minuteHand = new THREE.Mesh(minuteGeo, minuteMat);
-  minuteHand.position.y = 0.4;
-  minutePivot.add(minuteHand);
   clockGroup.add(minutePivot);
-  disposables.push(hourMat, hourGeo, minuteMat, minuteGeo);
   rootGroup.add(clockGroup);
-  const clockHands: ClockHandsSpec = { hourPivot, minutePivot, faceCenter: dialCenter.clone() };
+  // South face of the timber shaft, one cell behind the dial plane: the centre bay between the windows
+  const shaftFaceZ = dialCenter.z - 0.02 - U;
+  const clockHands: ClockHandsSpec = {
+    hourPivot,
+    minutePivot,
+    faceCenter: dialCenter.clone(),
+    gearCenter: new THREE.Vector3(dialCenter.x, dialCenter.y - 20 * U, shaftFaceZ + 0.07),
+    pendulumPivot: new THREE.Vector3(dialCenter.x, dialCenter.y - 9.6 * U, shaftFaceZ + 0.09),
+  };
 
   // ===== 8) Violet's live 3D Art Easel, framed on its own lantern-lit dais =====
   const easelGroup = new THREE.Group();
@@ -3685,6 +3687,9 @@ export function buildFrostcrystalIsland(
     opacity: 0.2,
     side: THREE.DoubleSide,
     depthWrite: false,
+    // v3.0 Pillar 3 batch reclaim: a soft, depth-write-free light column does not need the
+    // back-then-front double submission — both walls composite in one draw (1 batch, was 2).
+    forceSinglePass: true,
   });
   // The existing column carries the ignition prism, with no extra transparent layers.
   beamMat.onBeforeCompile = shader => {
@@ -4132,6 +4137,7 @@ export function buildFrostcrystalIsland(
     fx: {
       chimneySmoke: new THREE.Vector3((CABIN.x0 + 12) * U, 8.2, (CABIN.z0 - 1.5) * U),
       forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T1 + 8.15, FORGE.z - 1.6),
+      forgeHearth: new THREE.Vector3(FORGE.x + 0.3, T1 + 1.9, FORGE.z + 0.4),
       cocoaSteam,
       fireflyCenter: new THREE.Vector3(DOME.x, 1.5, DOME.z),
       fireflyRadius: 1.9,

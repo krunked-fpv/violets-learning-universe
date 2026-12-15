@@ -51,7 +51,10 @@ export type IconName =
   | 'flame'
   | 'backpack'
   | 'monitor'
-  | 'delete';
+  | 'delete'
+  | 'cape'
+  | 'wizardHat'
+  | 'wings';
 
 const PATHS: Record<IconName, string> = {
   gem: '<path d="M6 3h12l4 6-10 12L2 9l4-6z"/><path d="M2 9h20"/><path d="M12 21L8.5 9 10 3"/><path d="M12 21l3.5-12L14 3"/>',
@@ -104,6 +107,10 @@ const PATHS: Record<IconName, string> = {
   backpack: '<path d="M7 8a5 5 0 0 1 10 0"/><rect x="4.5" y="7.5" width="15" height="13" rx="3"/><path d="M8.5 13.5h7"/><path d="M9.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2"/>',
   monitor: '<rect x="3" y="4" width="18" height="12.5" rx="2"/><line x1="8.5" y1="20" x2="15.5" y2="20"/><line x1="12" y1="16.5" x2="12" y2="20"/>',
   delete: '<path d="M21 6H9.2L3.5 12l5.7 6H21a1.5 1.5 0 0 0 1.5-1.5v-9A1.5 1.5 0 0 0 21 6z"/><line x1="12.5" y1="9.5" x2="17.5" y2="14.5"/><line x1="17.5" y1="9.5" x2="12.5" y2="14.5"/>',
+  // v3.0 Pillar 3 Wearable Wardrobe
+  cape: '<path d="M8.5 4.5h7"/><path d="M8.5 4.5C6 9.5 4.5 14.5 4 20.5c2.6-1.3 5.3-1.3 8 0 2.7-1.3 5.4-1.3 8 0-.5-6-2-11-4.500-16"/><path d="M12 9.500l.8 1.700 1.900.2-1.400 1.300.4 1.800-1.700-.9-1.700.9.4-1.800-1.400-1.300 1.900-.2z"/>',
+  wizardHat: '<path d="M3 18.500c2.500 1.500 15.500 1.500 18 0"/><path d="M6.500 17.800L12.500 4l2 4.500-1.500.5 4.500 8.800"/><path d="M9 13.500h6.800"/><path d="M17.500 3.500v2.500M16.250 4.750h2.500"/>',
+  wings: '<path d="M12 8v11"/><path d="M12 9.500C10 6 6.500 4.500 3 5c0 4 1.500 7 5 8-2 .5-3 2-3 4 3 .5 5.500-.5 7-3.500"/><path d="M12 9.500c2-3.500 5.500-5 9-4.500 0 4-1.500 7-5 8 2 .5 3 2 3 4-3 .5-5.500-.5-7-3.500"/>',
 };
 
 export function icon(name: IconName, size = 18, className = ''): string {

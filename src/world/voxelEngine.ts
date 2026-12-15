@@ -5,8 +5,29 @@ import { Walker, companionTravel, companionTarget } from './violetWalk';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { PlacedBlock, QualityTierSetting, RenderDistanceSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
-import { MOSAIC_PALETTE } from '../state/storage';
+import type {
+  PlacedBlock,
+  QualityTierSetting,
+  RenderDistanceSetting,
+  ResolvedQualityTier,
+  SkyMode,
+  SkyMood,
+  WardrobeId,
+} from '../state/storage';
+import { MOSAIC_PALETTE, skyModeForMood } from '../state/storage';
+import {
+  CLOCK_GEAR_SPEED,
+  CLOCK_GOLD,
+  CLOCK_GOLD_PALE,
+  FIREFLY_GOLD,
+  FIREFLY_TEAL,
+  clockAngles,
+  domeFirefly,
+  forgeBreath,
+  pendulumAngle,
+  wallClockSeconds,
+} from './livingWorld';
+import { SKY_CRATE_HITS, SkyCrateField, drawSkyCrate, skyCrateConfetti, type SkyCrate } from './skyCrates';
 import { icon } from '../ui/icons';
 import {
   BUILD_PALETTE,
@@ -21,6 +42,7 @@ import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxe
 import { buildFrostcrystalIsland, type FrostcrystalIslandSpec } from './frostcrystalIsland';
 import {
   PetBedVisit,
+  PetZoomies,
   createVoxelPet,
   updateVoxelPetAnimation,
   type PetId,
@@ -36,9 +58,28 @@ interface WorldRewards {
   crownEquipped?: boolean;
   activePetId?: string;
   petHome?: boolean;
+  /** v3.0 Pillar 3: homework stations (1–5) whose Sky-Crate is waiting on the plaza. */
+  skyCrates?: readonly number[];
+  /** v3.0 Pillar 3: Wardrobe cosmetics Violet is wearing. */
+  wardrobe?: readonly WardrobeId[];
+}
+
+/** One waiting Sky-Crate, as the QA hook reports it. */
+export interface SkyCrateQa {
+  readonly arena: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly hits: number;
+  readonly hitsToSmash: number;
+  readonly landed: boolean;
 }
 
 export interface VoxelEngineCallbacks {
+  /** A pickaxe hit landed on a Sky-Crate (1, 2 … rising chime crunch) */
+  onCrateHit?: (hit: number, arena: number) => void;
+  /** The final hit shattered a Sky-Crate: bank the reward + unlock the next Wardrobe cosmetic */
+  onSmashCrate?: (arena: number) => void;
   onGear?: (gear: CameraGear) => void;
   onFootstep?: (type: PlacedBlock['type'], pitch: number) => void;
   onPickaxe?: (hit: number) => void;
@@ -163,6 +204,31 @@ export interface VoxelEngineQaSceneSnapshot {
     near: number;
     far: number;
   };
+  /** v3.0 Pillar 3 — Sky-Crates waiting on the plaza right now. */
+  readonly skyCrates?: readonly SkyCrateQa[];
+  /** v3.0 Pillar 3 — wearables really drawn on Violet this frame (all false in first person). */
+  readonly wardrobe?: { readonly crown: boolean; readonly cape: boolean; readonly hat: boolean; readonly wings: boolean };
+  /** v3.0 Pillar 3 — Ghibli Sky Mood + the light-shaft / caustic levels it drives. */
+  readonly atmosphere?: {
+    readonly skyMood: SkyMood;
+    readonly grade: string;
+    readonly shafts: boolean;
+    readonly shaftOpacity: number;
+    readonly caustics: number;
+    readonly snowDrift: number;
+  };
+  /** v3.0 Pillar 3 — living landmarks (Clocktower, Forge hearth, Snow-Dome swirl, Pip zoomies). */
+  readonly living?: {
+    readonly clockSeconds: number;
+    readonly minuteAngle: number;
+    readonly hourAngle: number;
+    readonly gearAngle: number;
+    readonly pendulum: number;
+    readonly forgeGlow: number;
+    readonly forgeEmbers: number;
+    readonly fireflies: number;
+    readonly pipZoomies: boolean;
+  };
   /** True once the Crown Vault is unlocked (5/5) and the Frostcrystal Crown is free */
   readonly crownVisible: boolean;
   /** Bridge to Completion, Crown Vault, Golden Beacon and Station Pin state */
@@ -220,7 +286,7 @@ interface VoxelParticle {
 }
 
 /** Dripping Pixels families (all share the one pooled voxel-particle InstancedMesh: 0 new batches). */
-export type ParticleKind = 'ghost-drip' | 'span-sparkle' | 'vault-shower' | 'build-snap';
+export type ParticleKind = 'ghost-drip' | 'span-sparkle' | 'vault-shower' | 'build-snap' | 'forge-ember' | 'crate-confetti';
 
 interface ParticleEmitter {
   rate: number;
@@ -287,7 +353,79 @@ interface SkyPalette {
   mistOpacity: [number, number];
 }
 
-const SKY: Record<SkyMode, SkyPalette> = {
+/**
+ * v3.0 Pillar 3 — the four hand-graded skies. `day` and `aurora` are the two base skies the HUD
+ * toggle has always switched between; `golden` (on the day base) and `twilight` (on the night
+ * base) are the two extra Ghibli Sky Mood grades.
+ */
+export type SkyGrade = SkyMode | 'golden' | 'twilight';
+
+/** Per-grade atmosphere FX: god-ray / aurora light shafts, sun bloom, caustics, snowfall drift. */
+interface SkyFx {
+  shaft: number;
+  shaftOpacity: number;
+  sunGlow: [number, number, number];
+  caustics: number;
+  /** Snowfall speed scale + sideways drift amplitude (world units / second). */
+  snowFall: number;
+  snowDrift: number;
+  aurora: boolean;
+  stars: boolean;
+}
+
+const SKY_FX: Record<SkyGrade, SkyFx> = {
+  day: { shaft: 0xfff3d2, shaftOpacity: 0.15, sunGlow: [0.2, 0.165, 0.1], caustics: 0.5, snowFall: 1, snowDrift: 0.22, aurora: false, stars: false },
+  // Low amber sun: long honeyed god-rays, slow lazy snowfall, the pond lit up with caustics
+  golden: { shaft: 0xffc56e, shaftOpacity: 0.3, sunGlow: [0.46, 0.27, 0.1], caustics: 0.85, snowFall: 0.6, snowDrift: 0.34, aurora: false, stars: false },
+  // Rose-violet dusk: first stars, faint pink shafts off the last light, lanterns carrying the scene
+  twilight: { shaft: 0xffa8c9, shaftOpacity: 0.1, sunGlow: [0.17, 0.085, 0.11], caustics: 0.6, snowFall: 0.75, snowDrift: 0.3, aurora: false, stars: true },
+  // Aurora curtains with soft mint light shafts falling out of them
+  aurora: { shaft: 0x8ff2e0, shaftOpacity: 0.085, sunGlow: [0.035, 0.04, 0.085], caustics: 0.7, snowFall: 1, snowDrift: 0.26, aurora: true, stars: true },
+};
+
+const SKY: Record<SkyGrade, SkyPalette> = {
+  // Golden Hour: honey-peach horizon under a soft periwinkle zenith, warm rim light on every edge
+  golden: {
+    zenith: 0x6f8fe0,
+    mid: 0xffc9a0,
+    horizon: 0xffe3b0,
+    below: 0xf5c6b8,
+    fog: 0xfbdcc0,
+    fogDensity: 0.0036,
+    hemiSky: 0xffe6c7,
+    hemiGround: 0xc79ad8,
+    hemiIntensity: 0.98,
+    sun: 0xffc27a,
+    sunIntensity: 2.7,
+    rim: 0xffa25e,
+    rimIntensity: 1.05,
+    exposure: 1.06,
+    glowScale: 0.95,
+    skyTint: 0xffe2b8,
+    mistColor: [0xffe9d2, 0xffd2c4],
+    mistOpacity: [0.92, 0.88],
+  },
+  // Cozy Twilight: rosy dusk band melting up into deep violet, windows and lanterns glowing
+  twilight: {
+    zenith: 0x1d1650,
+    mid: 0x5a3d9a,
+    horizon: 0xf09ab0,
+    below: 0x7a4f9e,
+    fog: 0x6b4a9c,
+    fogDensity: 0.0038,
+    hemiSky: 0xa893ea,
+    hemiGround: 0x3a2260,
+    hemiIntensity: 0.78,
+    sun: 0xffb9a0,
+    sunIntensity: 1.35,
+    rim: 0xff9a8a,
+    rimIntensity: 0.8,
+    exposure: 1.08,
+    glowScale: 1.6,
+    skyTint: 0xc9b4ff,
+    mistColor: [0x9a82d8, 0x7c63bd],
+    mistOpacity: [0.6, 0.52],
+  },
   // Sunlit Snow-Day: bright, airy Ghibli winter daylight under an azure-lavender zenith
   day: {
     zenith: 0x5f90ee,
@@ -350,26 +488,45 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Extrudes a tiny pixel-art pattern into one merged voxel geometry (hearts, stars). */
-function pixelGeometry(rows: string[], cell: number): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
+/** One horizontal run of lit pixels in a pixel-art sprite: centre offset + width, in world units. */
+interface PixelRun {
+  x: number;
+  y: number;
+  w: number;
+  cell: number;
+}
+
+/**
+ * v3.0 Pillar 3 batch reclaim — hearts & stars no longer own a draw batch each. A sprite is the
+ * same pixel pattern, cut into row-runs and written as boxes into the shared voxel-particle pool.
+ */
+function pixelRuns(rows: string[], cell: number): PixelRun[] {
+  const runs: PixelRun[] = [];
   const h = rows.length;
   const w = rows[0].length;
   for (let r = 0; r < h; r++) {
     for (let c = 0; c < w; c++) {
       if (rows[r][c] !== 'X') continue;
-      const g = new THREE.BoxGeometry(cell, cell, cell);
-      g.translate((c - (w - 1) / 2) * cell, ((h - 1) / 2 - r) * cell, 0);
-      parts.push(g);
+      let end = c;
+      while (end + 1 < w && rows[r][end + 1] === 'X') end++;
+      runs.push({ x: ((c + end) / 2 - (w - 1) / 2) * cell, y: ((h - 1) / 2 - r) * cell, w: (end - c + 1) * cell, cell });
+      c = end;
     }
   }
-  const merged = mergeGeometries(parts, false) ?? new THREE.BoxGeometry(cell, cell, cell);
-  for (const p of parts) p.dispose();
-  return merged;
+  return runs;
 }
 
 const HEART_ROWS = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
 const STAR_ROWS = ['...X...', '..XXX..', 'XXXXXXX', '.XXXXX.', '.XXXXX.', '.XX.XX.', 'X.....X'];
+const HEART_RUNS = pixelRuns(HEART_ROWS, 0.085);
+const STAR_RUNS = pixelRuns(STAR_ROWS, 0.08);
+const EMOTE_CAP = 28;
+const HEART_HEX = 0xff6fa8;
+const STAR_HEX = 0xffd45e;
+/** Dome fireflies ride the same pool: one glowing voxel + one soft halo voxel each. */
+const FIREFLY_COUNT = 16;
+/** Immediate-mode tail appended after the simulated particles (hearts, stars, fireflies). */
+const PARTICLE_TAIL = EMOTE_CAP * (HEART_RUNS.length + STAR_RUNS.length) + FIREFLY_COUNT * 2;
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -1460,6 +1617,16 @@ export class VoxelEngine {
   private readonly harvest = new HarvestField();
   private meadow?: MeadowBatch;
   private bedVisit = new PetBedVisit();
+  // v3.0 Pillar 3 — Sky-Crates, Pip zoomies, Sky Mood and living landmarks (all 0 new draw batches)
+  private crates = new SkyCrateField();
+  private zoomies = new PetZoomies();
+  private skyMood: SkyMood = 'auto';
+  private clockSeconds = wallClockSeconds();
+  private gearAngle = 0;
+  private forgeGlow = 0;
+  private fireflyHome: { center: THREE.Vector3; radius: number } | null = null;
+  private forgeLight: THREE.PointLight | null = null;
+  private shaftOpacity = 0;
   private nextCrackle = 0;
   private bedInvitation = 0;
   private hover: BuildPickHit | null = null;
@@ -1555,8 +1722,6 @@ export class VoxelEngine {
   private particles: VoxelParticle[] = [];
   private particleCapacity = 0;
   private emitters: ParticleEmitter[] = [];
-  private heartMesh: THREE.InstancedMesh | null = null;
-  private starMesh: THREE.InstancedMesh | null = null;
   private hearts: EmoteSprite[] = [];
   private stars: EmoteSprite[] = [];
   private toyTimers = new Map<string, number>();
@@ -1642,6 +1807,7 @@ export class VoxelEngine {
       qualityTier: QualityTierSetting;
       renderDistance?: RenderDistanceSetting;
       skyMode: SkyMode;
+      skyMood?: SkyMood;
       completedArenas: number[];
       unlockedPets: string[];
       unlockedDecor: string[];
@@ -1655,7 +1821,8 @@ export class VoxelEngine {
     this.rewards = initial;
     this.qualitySetting = initial.qualityTier;
     this.renderDistance = initial.renderDistance ?? 8;
-    this.skyMode = initial.skyMode;
+    this.skyMood = initial.skyMood ?? 'auto';
+    this.skyMode = skyModeForMood(this.skyMood, initial.skyMode);
     this.completedArenas = new Set(initial.completedArenas);
     this.unlockedPets = new Set(initial.unlockedPets);
     this.unlockedDecor = new Set(initial.unlockedDecor);
@@ -1969,6 +2136,27 @@ export class VoxelEngine {
         near: this.camera!.near,
         far: this.camera!.far,
       },
+      skyCrates: this.getSkyCrates(),
+      wardrobe: { ...(this.characters?.wardrobeShown ?? { crown: false, cape: false, hat: false, wings: false }) },
+      atmosphere: {
+        skyMood: this.skyMood,
+        grade: this.skyGrade,
+        shafts: !!this.sunbeamMesh?.visible,
+        shaftOpacity: Math.round(this.shaftOpacity * 1000) / 1000,
+        caustics: voxelSharedUniforms.uCaustics.value,
+        snowDrift: SKY_FX[this.skyGrade].snowDrift,
+      },
+      living: {
+        clockSeconds: this.clockSeconds,
+        minuteAngle: clockAngles(this.clockSeconds).minute,
+        hourAngle: clockAngles(this.clockSeconds).hour,
+        gearAngle: this.gearAngle,
+        pendulum: pendulumAngle(this.elapsed),
+        forgeGlow: this.forgeGlow,
+        forgeEmbers: this.particles.reduce((n, p) => n + (p.kind === 'forge-ember' ? 1 : 0), 0),
+        fireflies: this.fireflyHome ? FIREFLY_COUNT : 0,
+        pipZoomies: this.zoomies.active,
+      },
       crownVisible: this.vaultOpen > 0.5,
       progression: this.getProgressionSnapshot(),
       mosaicPixels: this.mosaicPixels,
@@ -2011,10 +2199,55 @@ export class VoxelEngine {
     }
   }
 
+  /** The HUD Day / Aurora toggle. Flipping the base sky hands the Sky Mood back to Auto. */
   public setSkyMode(mode: SkyMode): void {
+    if (skyModeForMood(this.skyMood, mode) !== mode) this.skyMood = 'auto';
     this.skyMode = mode;
     this.applySkyAppearance();
     this.loop.requestFrame();
+  }
+
+  /**
+   * v3.0 Pillar 3 — Ghibli Sky Mood. Auto keeps the Day / Aurora toggle (homework progress deepens
+   * the light shafts); Golden Hour, Cozy Twilight and Aurora each pin one graded showcase sky.
+   */
+  public setSkyMood(mood: SkyMood): void {
+    this.skyMood = mood;
+    this.skyMode = skyModeForMood(mood, this.skyMode);
+    this.applySkyAppearance();
+    this.loop.requestFrame();
+  }
+
+  public getSkyMood(): SkyMood {
+    return this.skyMood;
+  }
+
+  /** The graded palette in use: Auto follows the Day / Aurora base, a pinned mood names its own. */
+  private get skyGrade(): SkyGrade {
+    return this.skyMood === 'golden' ? 'golden' : this.skyMood === 'twilight' ? 'twilight' : this.skyMode;
+  }
+
+  /** v3.0 Pillar 3 — read-only list of the Sky-Crates waiting on the plaza (QA / demo hook). */
+  public getSkyCrates(): SkyCrateQa[] {
+    return this.crates.crates.map(c => ({
+      arena: c.arena,
+      x: Math.round(c.base.x * 100) / 100,
+      y: Math.round(c.base.y * 100) / 100,
+      z: Math.round(c.base.z * 100) / 100,
+      hits: c.hits,
+      hitsToSmash: SKY_CRATE_HITS,
+      landed: c.fall === 0,
+    }));
+  }
+
+  /**
+   * v3.0 Pillar 3 QA / demo hook — one Crystal-Pickaxe hit on a waiting Sky-Crate, through exactly
+   * the path a player's swing takes (wobble, sparkle, SFX, and on the last hit the shatter + reward
+   * callback). It cannot create a crate or skip hits: no waiting, landed crate → returns 0.
+   */
+  public whackSkyCrate(arena?: number): number {
+    const crate = this.crates.crates.find(c => c.fall === 0 && (arena === undefined || c.arena === arena));
+    return crate ? this.strikeCrate(crate, true) : 0;
   }
 
   public syncProgress(state: WorldRewards & {
@@ -2027,6 +2260,7 @@ export class VoxelEngine {
   }): void {
     if (state.completedArenas.some(i => !this.completedArenas.has(i))) this.regrowResources();
     this.rewards = state;
+    this.applyWardrobeAndCrates(true);
     this.completedArenas = new Set(state.completedArenas);
     this.unlockedPets = new Set(state.unlockedPets);
     this.unlockedDecor = new Set(state.unlockedDecor);
@@ -2362,8 +2596,8 @@ export class VoxelEngine {
     this.particleMesh = null;
     this.particles = [];
     this.emitters = [];
-    this.heartMesh = null;
-    this.starMesh = null;
+    this.fireflyHome = null;
+    this.forgeLight = null;
     this.hearts = [];
     this.stars = [];
     this.toyTimers.clear();
@@ -2580,6 +2814,12 @@ export class VoxelEngine {
       this.characters.wingsMesh,
       this.characters.wingsMesh.material,
     );
+    // v3.0 Pillar 3: waiting Sky-Crates sit on the plaza's real footing; Violet wears her Wardrobe
+    this.crates.seat((x,z) => island.walkMap.height(x,z));
+    this.applyWardrobeAndCrates(false);
+    this.forgeLight = island.lights.reduce<THREE.PointLight | null>((best, spec) =>
+      !best || spec.light.position.distanceToSquared(island.fx.forgeHearth) < best.position.distanceToSquared(island.fx.forgeHearth)
+        ? spec.light : best, null);
     const prompt = document.createElement('button');
     prompt.className = 'walk-prompt glass-capsule';
     prompt.hidden = true;
@@ -3159,33 +3399,20 @@ export class VoxelEngine {
     this.particleCapacity = ultra ? 760 : 340;
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
-    const mesh = new THREE.InstancedMesh(geo, mat, this.particleCapacity);
+    // v3.0 Pillar 3: emote hearts, emote stars and the Snow-Dome fireflies are an immediate-mode tail
+    // on this same InstancedMesh (2 draw batches reclaimed, nothing new added).
+    const mesh = new THREE.InstancedMesh(geo, mat, this.particleCapacity + PARTICLE_TAIL);
     mesh.name = 'voxel-particles';
     mesh.count = 0;
     mesh.frustumCulled = false;
     mesh.setColorAt(0, this.tmpColor.set(0xffffff));
     this.particleMesh = this.addFx(scene, mesh);
 
-    const heartGeo = pixelGeometry(HEART_ROWS, 0.085);
-    const heartMat = new THREE.MeshBasicMaterial({ color: 0xff6fa8, toneMapped: false });
-    const hearts = new THREE.InstancedMesh(heartGeo, heartMat, 28);
-    hearts.name = 'emote-hearts';
-    hearts.count = 0;
-    hearts.frustumCulled = false;
-    this.heartMesh = this.addFx(scene, hearts);
-
-    const starGeo = pixelGeometry(STAR_ROWS, 0.08);
-    const starMat = new THREE.MeshBasicMaterial({ color: 0xffd45e, toneMapped: false });
-    const stars = new THREE.InstancedMesh(starGeo, starMat, 28);
-    stars.name = 'emote-stars';
-    stars.count = 0;
-    stars.frustumCulled = false;
-    this.starMesh = this.addFx(scene, stars);
-
     const k = ultra ? 1 : 0.55;
     const night = (): boolean => this.skyMode === 'aurora';
     const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
     const fx = island.fx;
+    this.fireflyHome = { center: fx.fireflyCenter, radius: fx.fireflyRadius };
     const seaY = MIST_Y[0] + 2.4;
 
     this.emitters = [
@@ -3213,6 +3440,23 @@ export class VoxelEngine {
             rnd(1.2, 2.1), rnd(0.07, 0.12),
             [0xffb347, 0xff7a2e, 0xffe08a][Math.floor(Math.random() * 3)],
             0.15, 0.5, 0,
+            'forge-ember',
+          ),
+      },
+      // v3.0 Pillar 3 living Forge: each time the hearth breathes in, a puff of long-lived embers
+      // climbs out of the chimney and drifts off on the wind (same pooled particles, 0 batches)
+      {
+        rate: 9 * k,
+        acc: 0,
+        enabled: () => this.forgeGlow > 0.62,
+        emit: () =>
+          this.spawnParticle(
+            fx.forgeSparks.x + rnd(-0.18, 0.18), fx.forgeSparks.y + rnd(0, 0.3), fx.forgeSparks.z + rnd(-0.18, 0.18),
+            rnd(0.05, 0.6), rnd(1.6, 2.9), rnd(-0.25, 0.25),
+            rnd(2.0, 3.1), rnd(0.06, 0.1),
+            [0xff5a1f, 0xff9a3c, 0xffd166, 0xfff0b8][Math.floor(Math.random() * 4)],
+            -0.12, 0.35, -0.5,
+            'forge-ember',
           ),
       },
       // Steam off the hot cocoa cart
@@ -3228,19 +3472,20 @@ export class VoxelEngine {
             0, 0.3, 0.9,
           ),
       },
-      // Drifting golden firefly lights inside the glass conservatory
+      // v3.0 Pillar 3 living Snow-Dome: the fireflies themselves now swirl as a golden-teal vortex
+      // (drawn in updateEmotes); this emitter just leaves a fading glitter trail behind them
       {
         rate: 3.2 * k,
         acc: 0,
         emit: () => {
-          const a = Math.random() * Math.PI * 2;
-          const r = Math.sqrt(Math.random()) * fx.fireflyRadius;
+          const i = Math.floor(Math.random() * FIREFLY_COUNT);
+          const p = domeFirefly(i, this.elapsed, fx.fireflyCenter, fx.fireflyRadius, this.tmpVec);
           this.spawnParticle(
-            fx.fireflyCenter.x + Math.cos(a) * r, fx.fireflyCenter.y + rnd(-0.5, 1.3), fx.fireflyCenter.z + Math.sin(a) * r,
-            rnd(-0.22, 0.22), rnd(-0.08, 0.16), rnd(-0.22, 0.22),
-            rnd(2.4, 3.8), rnd(0.06, 0.09),
-            Math.random() > 0.4 ? 0xffe680 : 0xfff6c2,
-            0, 0, 0,
+            p.x, p.y, p.z,
+            rnd(-0.05, 0.05), rnd(-0.1, 0.02), rnd(-0.05, 0.05),
+            rnd(0.9, 1.5), rnd(0.035, 0.055),
+            i % 2 ? FIREFLY_TEAL : FIREFLY_GOLD,
+            0, 0, -0.6,
           );
         },
       },
@@ -3959,7 +4204,8 @@ export class VoxelEngine {
   private applySkyAppearance(): void {
     if (!this.scene) return;
     const isDay = this.skyMode === 'day';
-    const pal = SKY[this.skyMode];
+    const pal = SKY[this.skyGrade];
+    const fx = SKY_FX[this.skyGrade];
     this.scene.background = new THREE.Color(pal.fog);
     this.applyExploreFog();
     if (this.renderer) this.renderer.toneMappingExposure = pal.exposure;
@@ -3970,11 +4216,8 @@ export class VoxelEngine {
       (this.skyUniforms.uHorizon.value as THREE.Color).setHex(pal.horizon);
       (this.skyUniforms.uBelow.value as THREE.Color).setHex(pal.below);
       // Warm sun bloom by day; a faint cool moon-glow at night so the aurora still owns the sky
-      (this.skyUniforms.uSunGlow.value as THREE.Color).setRGB(
-        isDay ? 0.2 : 0.035,
-        isDay ? 0.165 : 0.04,
-        isDay ? 0.1 : 0.085,
-      );
+      // (Golden Hour swells it into a low amber sun; Cozy Twilight keeps a last rosy ember of it)
+      (this.skyUniforms.uSunGlow.value as THREE.Color).setRGB(fx.sunGlow[0], fx.sunGlow[1], fx.sunGlow[2]);
     }
     if (this.hemiLight) {
       this.hemiLight.color.setHex(pal.hemiSky);
@@ -3996,9 +4239,10 @@ export class VoxelEngine {
     voxelSharedUniforms.uGlowScale.value = pal.glowScale;
     voxelSharedUniforms.uSkyTint.value.setHex(pal.skyTint);
 
-    if (this.auroraMesh) this.auroraMesh.visible = !isDay;
-    if (this.starPoints) this.starPoints.visible = !isDay;
-    if (this.sunbeamMesh) this.sunbeamMesh.visible = isDay;
+    voxelSharedUniforms.uCaustics.value = fx.caustics;
+    if (this.auroraMesh) this.auroraMesh.visible = fx.aurora;
+    if (this.starPoints) this.starPoints.visible = fx.stars;
+    this.applyLightShafts();
     if (this.snowPoints) (this.snowPoints.material as THREE.PointsMaterial).opacity = isDay ? 0.85 : 0.7;
     if (this.waterfallPoints) {
       (this.waterfallPoints.material as THREE.PointsMaterial).color.setHex(isDay ? 0xf2fbff : 0xbfc4ff);
@@ -4011,6 +4255,25 @@ export class VoxelEngine {
     this.writeProgressionUniforms(this.elapsed);
   }
 
+  /**
+   * v3.0 Pillar 3 — soft translucent light shafts on the one existing `sunbeams` mesh (0 new
+   * batches): daytime sunbeams, honeyed Golden Hour god-rays, a faint rosy Twilight glow and mint
+   * shafts falling out of the Aurora. In Auto the shafts deepen with every Star earned; at night
+   * they only appear once the first Star is in, so the opening aurora sky stays as it always was.
+   */
+  private applyLightShafts(): void {
+    const mesh = this.sunbeamMesh;
+    if (!mesh) return;
+    const fx = SKY_FX[this.skyGrade];
+    const progress = Math.min(1, this.completedArenas.size / 5);
+    const level = this.skyMood !== 'auto' ? 1 : this.skyMode === 'day' ? 1 + 0.35 * progress : progress;
+    this.shaftOpacity = fx.shaftOpacity * level;
+    const uniforms = (mesh.material as THREE.ShaderMaterial).uniforms;
+    (uniforms.uColor.value as THREE.Color).setHex(fx.shaft);
+    uniforms.uOpacity.value = this.shaftOpacity;
+    mesh.visible = this.shaftOpacity > 0.001;
+  }
+
   /** Point lights glow softly by day and carry the scene at night (hearth/forge flicker gently). */
   private refreshLightLevels(elapsed: number): void {
     if (!this.island) return;
@@ -4021,7 +4284,9 @@ export class VoxelEngine {
         spec.flicker > 0
           ? 1 + spec.flicker * (Math.sin(elapsed * 9.1 + i * 2.3) * 0.5 + Math.sin(elapsed * 14.7 + i) * 0.5) * 0.6
           : 1;
-      spec.light.intensity = base * flicker;
+      // v3.0 Pillar 3 living Forge: the ember-coal light swells and ebbs with the hearth's breath
+      const breath = spec.light === this.forgeLight ? 0.72 + 0.6 * this.forgeGlow : 1;
+      spec.light.intensity = base * flicker * breath;
     });
     if (this.beaconLight) {
       this.beaconLight.color.setHex(this.readyCheckDone ? 0xfbbf24 : 0xf472b6);
@@ -4037,6 +4302,7 @@ export class VoxelEngine {
       return;
     }
 
+    this.applyLightShafts(); // Auto · Progress: every Star deepens the light shafts
     // Landmark gems: starlight gold once mastered, warm rose-gold on the next quest,
     // a sleepy pale frost on every other unfinished station (the Launchpad keeps its own colours)
     for (const lm of this.island.landmarks) {
@@ -4157,7 +4423,7 @@ export class VoxelEngine {
 
   private applyExploreFog(): void {
     if (!this.scene) return;
-    const pal = SKY[this.skyMode];
+    const pal = SKY[this.skyGrade];
     if (this.exploring) {
       const [near, far] = EXPLORE_FOG_RANGE[this.renderDistance];
       if (this.scene.fog instanceof THREE.Fog) {
@@ -4319,7 +4585,10 @@ export class VoxelEngine {
     } else if (pet) {
       label = 'Pet ' + pet.name;
       this.interact = () => {
-        if (pet.id === 'pip') this.bedInvitation = this.elapsed + 12;
+        if (pet.id === 'pip') {
+          this.bedInvitation = this.elapsed + 12;
+          this.startPipZoomies();
+        }
         pet.triggerChirp();
         this.spawnEmotes(pet.root.position,3,1);
         this.callbacks.onTapPet(pet.id,pet.name);
@@ -4360,6 +4629,12 @@ export class VoxelEngine {
       const hops = this.completedArenas.size === 5 || (!!this.rewards.vaultClaimed && t % 8 < 2);
       const headingToBed = !!bed && pet.id === 'pip';
       updateVoxelPetAnimation(pet,dt,t,hops,active || headingToBed ? undefined : this.petContext ?? undefined);
+      // Joyful Zoomies: a brief happy circling hop; afterwards the follow / Pet-Bed logic resumes
+      if (pet.root.visible && this.zoomies.step(pet,w.map,dt,t,at =>
+        this.spawnEmotes(at.clone().setY(at.y+pet.height*0.6),1,1,0.5))) {
+        if (active) this.petDestination = '';
+        continue;
+      }
       if (pet.root.visible && this.bedVisit.step(pet,w.map,bed,dt,t)) {
         if (active) this.petDestination = '';
         if (this.bedVisit.sleeping) {
@@ -4417,8 +4692,117 @@ export class VoxelEngine {
       const pack = this.characters!.root.position.clone();
       pack.y += 0.88;
       this.harvest.advance(dt,pack,loot => this.callbacks.onCollect?.(loot));
-      this.meadow?.draw(this.harvest,this.placedBlocks,this.hover,nap,t,this.camera);
+      this.meadow?.draw(this.harvest,this.placedBlocks,this.hover,nap,t,this.camera,this.drawLivingWorld);
     }
+  }
+
+  /** Sky-Crates waiting on the plaza + the Wardrobe Violet is wearing, from the persisted rewards. */
+  private applyWardrobeAndCrates(animate: boolean): void {
+    this.crates.sync(this.rewards.skyCrates ?? [],animate);
+    const worn = this.rewards.wardrobe ?? [];
+    this.characters?.setWardrobe({ cape: worn.includes('cape'), hat: worn.includes('hat'), wings: worn.includes('wings') });
+  }
+
+  /** Living landmarks that keep time on the frame clock (the tower starts on the real time of day). */
+  private updateLivingLandmarks(dt: number, island: FrostcrystalIslandSpec): void {
+    this.clockSeconds = (this.clockSeconds + dt) % 86400;
+    this.gearAngle = (this.gearAngle + dt*CLOCK_GEAR_SPEED) % (Math.PI*2);
+    const { hour, minute } = clockAngles(this.clockSeconds);
+    island.clockHands.minutePivot.rotation.z = -minute;
+    island.clockHands.hourPivot.rotation.z = -hour;
+    this.forgeGlow = forgeBreath(this.elapsed);
+    // A new crate waits in the sky until any Star lock-in cinematic is over, so its drop is seen
+    if (this.isCelebrating()) return;
+    for (const crate of this.crates.advance(dt)) {
+      this.harvest.ripples.push({ origin: crate.base.clone(), age: 0, star: true });
+      this.callbacks.onCrateHit?.(0,crate.arena);
+    }
+  }
+
+  /**
+   * v3.0 Pillar 3 — everything alive that rides the two shared Meadow pools (0 new draw batches):
+   * the Clocktower's golden hands, gear train and pendulum, the Forge's breathing hearth glow and
+   * every waiting Sky-Crate with its golden sky-beam.
+   */
+  private drawLivingWorld = (pen: MeadowBatch): void => {
+    const island = this.island, camera = this.camera;
+    if (!island || !camera) return;
+    const t = this.elapsed;
+    const { hour, minute } = clockAngles(this.clockSeconds);
+    const clock = island.clockHands, dial = clock.faceCenter;
+    const hand = (z: number, a: number, length: number, width: number, depth: number, reach: number): void => {
+      const s = Math.sin(a), c = Math.cos(a);
+      pen.box(CLOCK_GOLD,dial.x+s*reach,dial.y+c*reach,dial.z+z,width,length,depth,-a,0,1.2);
+      const tip = reach + length*0.5;
+      pen.box(CLOCK_GOLD_PALE,dial.x+s*tip,dial.y+c*tip,dial.z+z,width*1.3,width*1.3,depth,Math.PI/4-a,0,1.5);
+    };
+    hand(clock.hourPivot.position.z,hour,0.62,0.2,0.07,0.25);
+    hand(clock.minutePivot.position.z,minute,0.94,0.13,0.06,0.4);
+    // Exterior gear train on the shaft: a six-tooth wheel driving a smaller counter-turning pinion
+    const g = clock.gearCenter, ga = this.gearAngle;
+    for (let k = 0; k < 3; k++) pen.box(CLOCK_GOLD,g.x,g.y,g.z,0.86,0.15,0.1,ga+k*Math.PI/3,0,1.1);
+    pen.box(CLOCK_GOLD_PALE,g.x,g.y,g.z+0.03,0.3,0.3,0.12,ga,0,1.3);
+    const px = g.x+0.6, py = g.y+0.36, pa = 0.4-ga*1.75;
+    for (let k = 0; k < 2; k++) pen.box(CLOCK_GOLD_PALE,px,py,g.z,0.5,0.12,0.09,pa+k*Math.PI/2,0,1.1);
+    pen.box(CLOCK_GOLD,px,py,g.z+0.03,0.18,0.18,0.11,pa,0,1.3);
+    // Pendulum swinging under the snow-eave
+    const P = clock.pendulumPivot, swing = pendulumAngle(t), L = 1.45;
+    const bx = P.x+Math.sin(swing)*L, by = P.y-Math.cos(swing)*L;
+    pen.box(0xb8862b,P.x,P.y,P.z,0.26,0.14,0.14);
+    pen.box(CLOCK_GOLD,(P.x+bx)/2,(P.y+by)/2,P.z,0.07,L,0.06,swing,0,1.1);
+    pen.box(CLOCK_GOLD,bx,by,P.z+0.02,0.34,0.34,0.1,swing+Math.PI/4,0,1.25);
+    pen.box(CLOCK_GOLD_PALE,bx,by,P.z+0.05,0.15,0.15,0.1,swing+Math.PI/4,0,1.6);
+    // Anvil Forge: the ember bed breathes (the forge point light breathes with it)
+    const hearth = island.fx.forgeHearth, breath = this.forgeGlow;
+    pen.glow(0xff7a2e,hearth.x,hearth.y+0.2,hearth.z,2.4+2.2*breath,camera);
+    pen.glow(0xffc04d,hearth.x,hearth.y,hearth.z,1+1.1*breath,camera);
+    for (const crate of this.crates.crates) drawSkyCrate(pen,crate,t,camera);
+  };
+
+  private startPipZoomies(): void {
+    const pip = this.pets.find(p => p.id === 'pip' && p.root.visible);
+    const w = this.walker;
+    if (!pip || !w) return;
+    this.bedVisit.wake(pip);
+    const p = pip.root.position;
+    const beside = this.exploring && Math.hypot(p.x-w.position.x,p.z-w.position.z) < 3.2;
+    this.zoomies.start(pip,beside ? w.position.clone() : undefined);
+    this.spawnEmotes(p.clone().setY(p.y+pip.height*0.7),2,2,0.7);
+    this.loop.requestFrame();
+  }
+
+  /** The Sky-Crate Violet can whack right now: under her aim, or simply the one she walked up to. */
+  private crateTarget(): SkyCrate | undefined {
+    if (!this.exploring || !this.walker) return;
+    const aimed = this.crates.pick(this.raycaster.ray,Infinity);
+    if (aimed && this.withinReach(aimed.base)) return aimed;
+    return this.crates.nearest(this.walker.position,2.3);
+  }
+
+  /** One Crystal-Pickaxe hit: wobble + sparkle flash + chime; the last hit is the confetti shatter. */
+  private strikeCrate(crate: SkyCrate, demo = false): number {
+    const hits = this.crates.strike(crate);
+    if (!hits) return 0;
+    const origin = crate.base.clone();
+    origin.y += 0.55;
+    const smashed = hits >= SKY_CRATE_HITS;
+    const colors = skyCrateConfetti();
+    this.harvest.whack(origin,colors,smashed ? 9 : 0);
+    this.spawnEmotes(origin,0,smashed ? 6 : 1+hits,smashed ? 1.1 : 0.6);
+    const w = this.walker;
+    if (w && this.exploring && !demo) w.heading = Math.atan2(crate.base.x-w.position.x,crate.base.z-w.position.z);
+    this.callbacks.onCrateHit?.(hits,crate.arena);
+    if (smashed) {
+      for (let i = 0; i < 70; i++) {
+        const a = i*2.399963, out = 1.2+(i%7)*0.5;
+        this.spawnParticle(origin.x,origin.y,origin.z,Math.cos(a)*out,2.2+(i%9)*0.45,Math.sin(a)*out,
+          1.1+(i%5)*0.16,0.09+(i%4)*0.03,colors[i%colors.length],6.5,0.6,-0.4,'crate-confetti');
+      }
+      this.startPipZoomies();
+      this.callbacks.onSmashCrate?.(crate.arena);
+    }
+    this.loop.requestFrame();
+    return hits;
   }
 
   public igniteBeacon(finish: () => void): void {
@@ -4541,14 +4925,20 @@ export class VoxelEngine {
     camera.updateMatrixWorld();
     this.raycaster.setFromCamera(this.aim,camera);
     const mining = this.resourceTarget();
+    const crate = mining ? undefined : this.crateTarget();
     if (this.exploring && this.prompt) {
-      this.prompt.classList.toggle('resource-prompt',!!mining);
+      this.prompt.classList.toggle('resource-prompt',!!mining || !!crate);
       if (mining) {
         const name = { geode:'Crystal Geode', vein:'Amethyst Vein', log:'Star-Pine Log' }[mining.kind];
         const label = name + '   ' + '◆'.repeat(mining.hits) + '◇'.repeat(3-mining.hits);
         this.prompt.hidden = false;
         if (this.prompt.textContent !== label) this.prompt.textContent = label;
         this.interact = () => this.strikeResource(mining);
+      } else if (crate) {
+        const label = 'Sky-Crate   ' + '◆'.repeat(crate.hits) + '◇'.repeat(SKY_CRATE_HITS-crate.hits);
+        this.prompt.hidden = false;
+        if (this.prompt.textContent !== label) this.prompt.textContent = label;
+        this.interact = () => { this.strikeCrate(crate); };
       } else this.updatePrompt(island,this.walker.position);
     }
     if (this.buildMode) {
@@ -4562,6 +4952,11 @@ export class VoxelEngine {
     const node = this.resourceTarget();
     if (node) {
       this.strikeResource(node);
+      return true;
+    }
+    const crate = this.crateTarget();
+    if (crate) {
+      this.strikeCrate(crate);
       return true;
     }
     const action = this.pointerButton === 2 || !this.buildMode ? 'mine' : this.buildTool;
@@ -4740,7 +5135,10 @@ export class VoxelEngine {
     if (data.petId) {
       const pet = this.pets.find((p) => p.id === data.petId);
       if (pet) {
-        if (pet.id === 'pip') this.bedInvitation = this.elapsed + 12;
+        if (pet.id === 'pip') {
+          this.bedInvitation = this.elapsed + 12;
+          this.startPipZoomies();
+        }
         pet.triggerChirp();
         this.spawnEmotes(this.tmpVec.copy(pet.root.position).setY(pet.root.position.y + pet.height + 0.3), 4, 4);
         this.callbacks.onTapPet(pet.id, pet.name);
@@ -5271,12 +5669,8 @@ export class VoxelEngine {
       lm.spireEmissiveMeshRef.position.y = Math.sin(elapsed * 2.4 + i) * 0.28;
     }
 
-    // Real-time animated Frost-Clock hands!
-    const now = new Date();
-    const mins = now.getMinutes() + now.getSeconds() / 60;
-    const hrs = (now.getHours() % 12) + mins / 60;
-    island.clockHands.minutePivot.rotation.z = -(mins / 60) * Math.PI * 2;
-    island.clockHands.hourPivot.rotation.z = -(hrs / 12) * Math.PI * 2;
+    // Living landmarks: golden Frost-Clock hands, gear train + pendulum, breathing Forge, Sky-Crate drops
+    this.updateLivingLandmarks(dt, island);
 
     // Bridge spans, frost veils, Golden Beacon, Vault lock, the hovering Crown and any Star lock-in cinematic
     this.updateProgression(dt, elapsed);
@@ -5316,10 +5710,15 @@ export class VoxelEngine {
     // Floating snow sparkles
     if (this.snowPoints) {
       const posAttr = this.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+      // v3.0 Pillar 3: gentle drifting snowfall. Each flake sways on its own slow zero-mean breeze
+      // (so the cloud never wanders off) and the Sky Mood sets how lazily it falls.
+      const snow = SKY_FX[this.skyGrade];
       for (let i = 0; i < posAttr.count; i++) {
-        let y = posAttr.getY(i) - dt * (0.9 + (i % 5) * 0.12);
+        let y = posAttr.getY(i) - dt * (0.9 + (i % 5) * 0.12) * snow.snowFall;
         if (y < -10) y = 30;
         posAttr.setY(i, y);
+        posAttr.setX(i, posAttr.getX(i) + dt * snow.snowDrift * Math.sin(elapsed * 0.35 + i * 0.7));
+        posAttr.setZ(i, posAttr.getZ(i) + dt * snow.snowDrift * 0.6 * Math.cos(elapsed * 0.27 + i * 1.3));
       }
       posAttr.needsUpdate = true;
       this.snowPoints.rotation.y += dt * 0.02;
@@ -5484,12 +5883,19 @@ export class VoxelEngine {
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
+  /**
+   * Immediate-mode tail of the shared voxel-particle pool: camera-facing emote hearts & stars
+   * (pixel-art row runs) and the swirling Snow-Dome fireflies. Runs right after updateParticles,
+   * so the tail starts at the live particle count — one draw batch for all of it.
+   */
   private updateEmotes(dt: number, camera: THREE.PerspectiveCamera): void {
-    const run = (mesh: THREE.InstancedMesh | null, list: EmoteSprite[]): void => {
-      if (!mesh) return;
-      const o = this.tmpObj;
+    const mesh = this.particleMesh;
+    if (!mesh) return;
+    const o = this.tmpObj;
+    const cap = mesh.instanceMatrix.count;
+    let at = mesh.count;
+    const run = (list: EmoteSprite[], runs: readonly PixelRun[], hex: number): void => {
       let n = 0;
-      let drawn = 0;
       for (let i = 0; i < list.length; i++) {
         const s = list[i];
         s.life += dt;
@@ -5498,21 +5904,53 @@ export class VoxelEngine {
         if (s.life < 0) continue; // staggered launch
         s.y += s.vy * dt;
         const t = s.life / s.maxLife;
-        const scale = s.size * Math.min(1, t * 7) * Math.min(1, (1 - t) * 3);
-        o.position.set(s.x + Math.sin(this.elapsed * 3 + s.phase) * 0.18, s.y, s.z);
-        o.quaternion.copy(camera.quaternion);
-        o.scale.setScalar(Math.max(0.001, scale));
-        o.updateMatrix();
-        mesh.setMatrixAt(drawn++, o.matrix);
+        const scale = Math.max(0.001, s.size * Math.min(1, t * 7) * Math.min(1, (1 - t) * 3));
+        const sx = s.x + Math.sin(this.elapsed * 3 + s.phase) * 0.18;
+        this.tmpColor.setHex(hex);
+        for (const r of runs) {
+          if (at >= cap) break;
+          o.position.set(r.x * scale, r.y * scale, 0).applyQuaternion(camera.quaternion);
+          o.position.x += sx;
+          o.position.y += s.y;
+          o.position.z += s.z;
+          o.quaternion.copy(camera.quaternion);
+          o.scale.set(r.w * scale, r.cell * scale, r.cell * scale);
+          o.updateMatrix();
+          mesh.setMatrixAt(at, o.matrix);
+          mesh.setColorAt(at++, this.tmpColor);
+        }
       }
       list.length = n;
-      mesh.count = drawn;
-      mesh.instanceMatrix.needsUpdate = true;
     };
-    run(this.heartMesh, this.hearts);
-    run(this.starMesh, this.stars);
-    this.tmpObj.quaternion.identity();
-    this.tmpObj.scale.setScalar(1);
+    run(this.hearts, HEART_RUNS, HEART_HEX);
+    run(this.stars, STAR_RUNS, STAR_HEX);
+    o.quaternion.identity();
+    // Living landmark: golden-teal fireflies swirl inside the Insect Snow-Dome
+    const home = this.fireflyHome;
+    if (home) {
+      const t = this.elapsed;
+      for (let i = 0; i < FIREFLY_COUNT && at + 1 < cap; i++) {
+        const p = domeFirefly(i, t, home.center, home.radius, this.tmpVec);
+        const twinkle = 0.7 + 0.3 * Math.sin(t * 5.2 + i * 1.9);
+        const s = 0.075 * twinkle;
+        this.tmpColor.setHex(i % 2 ? FIREFLY_TEAL : FIREFLY_GOLD);
+        o.position.copy(p);
+        o.scale.setScalar(s);
+        o.updateMatrix();
+        mesh.setMatrixAt(at, o.matrix);
+        mesh.setColorAt(at++, this.tmpColor);
+        // A thin cross-bar flips between wide and tall so each light reads as a twinkle
+        const wide = Math.sin(t * 3.1 + i) > 0;
+        o.scale.set(wide ? s * 2.6 : s * 0.4, wide ? s * 0.4 : s * 2.6, s * 0.4);
+        o.updateMatrix();
+        mesh.setMatrixAt(at, o.matrix);
+        mesh.setColorAt(at++, this.tmpColor.setHex(i % 2 ? 0xd9fff6 : 0xfff6c2));
+      }
+    }
+    o.scale.setScalar(1);
+    mesh.count = at;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
   }
 
   public dispose(): void {

@@ -18,10 +18,19 @@ import {
   migrateStateToActiveWeek,
   saveUniverseState,
   tryAwardArenaStar,
+  applySkyMood,
+  nextWardrobeUnlock,
+  smashSkyCrate,
+  toggleSkyMode,
+  toggleWardrobe,
+  SKY_MOOD_LABELS,
+  WARDROBE_LABELS,
   type QualityTierSetting,
   type RenderDistanceSetting,
   type SignOffDay,
+  type SkyMood,
   type UniverseState,
+  type WardrobeId,
 } from './state/storage';
 import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
 import {
@@ -33,7 +42,14 @@ import {
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
-import { VoxelEngine, chimePitch, firstUnfinishedArena, type CameraGear, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
+import {
+  VoxelEngine,
+  chimePitch,
+  firstUnfinishedArena,
+  type CameraGear,
+  type SkyCrateQa,
+  type VoxelEngineQaSceneSnapshot,
+} from './world/voxelEngine';
 import {
   BLUEPRINT_GEM_BONUS,
   blueprintProgress,
@@ -69,6 +85,12 @@ export interface VioletQaSnapshot {
   readonly petHome: boolean;
   readonly tier: 'ultra-4k' | 'tablet-cozy' | '2d-safe';
   readonly skyMode: 'day' | 'aurora';
+  /** v3.0 Pillar 3 — Ghibli Sky Mood, waiting Sky-Crates and the Wearable Wardrobe. */
+  readonly skyMood: SkyMood;
+  readonly skyCrates: readonly SkyCrateQa[];
+  readonly wardrobeUnlocked: readonly WardrobeId[];
+  readonly wardrobeEquipped: readonly WardrobeId[];
+  readonly nextWardrobeUnlock: WardrobeId | null;
   readonly renderDistance: RenderDistanceSetting;
   readonly totalChunks: number;
   readonly visibleChunks: number;
@@ -152,6 +174,14 @@ declare global {
   interface Window {
     __VIOLET_QA__?: {
       readonly getState: () => VioletQaSnapshot;
+      /** v3.0 Pillar 3 — read-only: the Sky-Crates waiting on the plaza right now. */
+      readonly getSkyCrates: () => readonly SkyCrateQa[];
+      /**
+       * v3.0 Pillar 3 demo hook — one real Crystal-Pickaxe hit on a waiting Sky-Crate (same code
+       * path as a player's swing). Returns the hit number, or 0 when no landed crate is waiting.
+       * It cannot conjure a crate or a reward: a crate only exists after a station is completed.
+       */
+      readonly whackSkyCrate: (arena?: number) => number;
     };
     __KRUNKED_QA__?: {
       readonly getState: () => KrunkedQaSnapshot;
@@ -318,6 +348,8 @@ function bootUniverse(): void {
     vaultClaimed: state.vaultClaimed,
     crownEquipped: state.crownEquipped,
     petHome: currentBlueprintProgress()?.complete ?? false,
+    skyCrates: state.skyCrates,
+    wardrobe: state.wardrobeEquipped,
   });
 
   const revealVault = () => {
@@ -612,6 +644,13 @@ function bootUniverse(): void {
         commitState({ ...state, crownEquipped: wearing });
         toast(wearing ? 'Frostcrystal Crown on — sparkle on, Violet!' : 'Crown resting safely in the Vault.', 'sparkle');
       },
+      onToggleWardrobe: (id: WardrobeId) => {
+        const next = toggleWardrobe(state, id);
+        if (next === state) return;
+        commitState(next);
+        const wearing = next.wardrobeEquipped.includes(id);
+        toast(`${WARDROBE_LABELS[id]} ${wearing ? 'on — looking magical, Violet!' : 'tucked away in the wardrobe.'}`, 'sparkle');
+      },
       onClose: () => closeOverlay(false),
     });
   };
@@ -660,6 +699,12 @@ function bootUniverse(): void {
         const label = distance === 4 ? 'Near · 4×' : distance === 8 ? 'Mid · 8×' : 'Far · 16×';
         toast(`Explore view distance: ${label}`, 'sparkle');
       },
+      onChangeSkyMood: (mood: SkyMood) => {
+        commitState(applySkyMood(state, mood));
+        engine.setSkyMood(mood);
+        cozyOst.setMode(state.skyMode === 'aurora' ? 'aurora' : 'day');
+        toast(`Sky Mood: ${SKY_MOOD_LABELS[mood]}`, 'sparkle');
+      },
       onToggleSfx: () => toggleMasterAudio(),
       getAudioPrefs: () => audioCore.getPrefs(),
       onToggleMusic: () => {
@@ -688,6 +733,7 @@ function bootUniverse(): void {
             ? next
             : migrateStateToActiveWeek(next, cartridge.weekId);
         commitState(aligned);
+        engine.setSkyMood(aligned.skyMood);
         engine.setSkyMode(aligned.skyMode);
         cozyOst.setMode(aligned.skyMode === 'aurora' ? 'aurora' : 'day');
         engine.setQualityTier(aligned.qualityTier);
@@ -729,6 +775,18 @@ function bootUniverse(): void {
       },
       onFootstep: (type,hz) => type === 'star_bounce' ? sfx.playSoftBoing() : sfx.playChimeNote(hz),
       onPickaxe: hit => sfx.playPickaxe(hit),
+      // v3.0 Pillar 3 — Sky-Crates: every hit chimes; the shatter banks the reward in one commit
+      onCrateHit: hit => sfx.playSkyCrate(hit),
+      onSmashCrate: (arena) => {
+        const result = smashSkyCrate(state, arena);
+        if (!result.smashed) return;
+        commitState(result.state);
+        if (result.unlocked) {
+          sfx.playWardrobeUnlock();
+          toast(`Unlocked: ${WARDROBE_LABELS[result.unlocked]}!`, 'gold');
+        }
+        toast(`Sky-Crate smashed  ·  +${result.gems} Gems  ·  +${result.blocks} Blocks`, 'sparkle');
+      },
       onHearth: () => sfx.playHearth(),
       onCollect: ({ blocks, gems }) => {
         commitState(collectHarvest(state,blocks,gems));
@@ -847,6 +905,7 @@ function bootUniverse(): void {
       qualityTier: state.qualityTier,
       renderDistance: state.renderDistance,
       skyMode: state.skyMode,
+      skyMood: state.skyMood,
       completedArenas: state.completedArenas,
       unlockedPets: state.unlockedPets,
       unlockedDecor: state.unlockedDecor,
@@ -877,8 +936,10 @@ function bootUniverse(): void {
         fuelNudge: currentFuelNudge(),
       }),
       onToggleSky: () => {
+        // Flipping Day / Aurora by hand releases any pinned Sky Mood back to Auto · Progress
         const nextSky = state.skyMode === 'aurora' ? 'day' : 'aurora';
-        commitState({ ...state, skyMode: nextSky });
+        commitState(toggleSkyMode(state));
+        engine.setSkyMood('auto');
         engine.setSkyMode(nextSky);
         cozyOst.setMode(nextSky === 'aurora' ? 'aurora' : 'day');
       },
@@ -945,6 +1006,11 @@ function bootUniverse(): void {
       petHome: tel.petHome,
       tier: tel.tier,
       skyMode: tel.skyMode,
+      skyMood: state.skyMood,
+      skyCrates: Object.freeze(engine.getSkyCrates()),
+      wardrobeUnlocked: Object.freeze([...state.wardrobeUnlocked]),
+      wardrobeEquipped: Object.freeze([...state.wardrobeEquipped]),
+      nextWardrobeUnlock: nextWardrobeUnlock(state),
       renderDistance: tel.renderDistance,
       totalChunks: tel.totalChunks,
       visibleChunks: tel.visibleChunks,
@@ -968,9 +1034,14 @@ function bootUniverse(): void {
     });
   };
 
-  // Strictly read-only QA telemetry hooks (NO mutation or cheat methods)
+  // QA telemetry hooks are read-only (NO cheat methods). v3.0 Pillar 3 adds one demo action,
+  // `whackSkyCrate`: a single real pickaxe swing at a crate that is already waiting. It runs the
+  // player's own code path and cannot mint a crate, a Gem or a cosmetic — a station must still be
+  // completed to earn the crate, and it still takes every hit to break it.
   window.__VIOLET_QA__ = Object.freeze({
     getState: readVioletSnapshot,
+    getSkyCrates: () => Object.freeze(engine.getSkyCrates()),
+    whackSkyCrate: (arena?: number) => engine.whackSkyCrate(arena),
   });
 
   window.__KRUNKED_QA__ = Object.freeze({

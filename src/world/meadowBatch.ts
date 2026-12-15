@@ -15,12 +15,12 @@ export class MeadowBatch {
   private readonly voxels = new THREE.InstancedMesh(
     new THREE.BoxGeometry(),
     new THREE.MeshStandardMaterial({ roughness: 0.42 }),
-    MAX_PLACED_BLOCKS * 27 + 1400,
+    MAX_PLACED_BLOCKS * 27 + 1800,
   );
   private readonly lights = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(),
     new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
-    MAX_PLACED_BLOCKS + 96,
+    MAX_PLACED_BLOCKS + 128,
   );
   private readonly face = new THREE.InstancedBufferAttribute(new Float32Array(this.lights.count),1);
 
@@ -57,8 +57,14 @@ export class MeadowBatch {
     }
   }
 
-  private box(hex: number, x: number, y: number, z: number, w: number, h = w, d = w, roll = 0, yaw = 0, light = 1) {
+  /**
+   * v3.0 Pillar 3: the pens are public so Sky-Crates, the Clocktower's golden hands / gear /
+   * pendulum and the Forge hearth glow ride these two pools instead of owning draw batches.
+   * Only valid inside the `extras` callback of `draw`.
+   */
+  box(hex: number, x: number, y: number, z: number, w: number, h = w, d = w, roll = 0, yaw = 0, light = 1) {
     const o = this.cube, m = this.voxels;
+    if (m.count >= m.instanceMatrix.count) return;
     o.position.set(x,y,z);
     o.rotation.set(0,yaw,roll,'YXZ');
     o.scale.set(w,h,d);
@@ -67,8 +73,22 @@ export class MeadowBatch {
     m.setColorAt(m.count++,this.color.setHex(hex).multiplyScalar(light));
   }
 
-  private glow(color: number, x: number, y: number, z: number, size: number, camera: THREE.Camera, normal?: THREE.Vector3) {
+  /** A tall, soft light shaft: an upright quad that only turns about Y to face the camera. */
+  beam(color: number, x: number, y: number, z: number, width: number, height: number, camera: THREE.Camera) {
     const o = this.cube, m = this.lights;
+    if (m.count >= m.instanceMatrix.count) return;
+    o.position.set(x,y,z);
+    o.rotation.set(0,Math.atan2(camera.position.x-x,camera.position.z-z),0);
+    o.scale.set(width,height,1);
+    o.updateMatrix();
+    m.setMatrixAt(m.count,o.matrix);
+    this.face.setX(m.count,0);
+    m.setColorAt(m.count++,this.color.setHex(color));
+  }
+
+  glow(color: number, x: number, y: number, z: number, size: number, camera: THREE.Camera, normal?: THREE.Vector3) {
+    const o = this.cube, m = this.lights;
+    if (m.count >= m.instanceMatrix.count) return;
     o.position.set(x,y,z);
     if (normal) o.quaternion.setFromUnitVectors(front,normal);
     else o.quaternion.copy(camera.quaternion);
@@ -197,8 +217,9 @@ export class MeadowBatch {
   }
 
   draw(field: HarvestField, blocks: readonly PlacedBlock[], hover: BuildPickHit | null,
-    sleeping: THREE.Vector3 | undefined, t: number, camera: THREE.Camera): void {
+    sleeping: THREE.Vector3 | undefined, t: number, camera: THREE.Camera, extras?: (pen: MeadowBatch) => void): void {
     this.voxels.count = this.lights.count = 0;
+    extras?.(this);
     for (const n of field.nodes) this.node(n,t,camera);
     for (const b of blocks) if (b.type === 'cozy_pet_bed' || b.type === 'crackling_hearth') this.furniture(b,t,camera);
     for (const { age, origin, velocity, color, size, duration } of field.shards) {

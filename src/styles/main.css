@@ -6852,6 +6852,52 @@ mark.pip-clue-sentence {
   color: #fef3c7;
 }
 
+/* v3.0 Pillar 3 Wearable Wardrobe: one compact row of switch tiles under the Crown (zero-scroll) */
+.wardrobe-shelf {
+  margin-top: 6px;
+  gap: 8px;
+}
+
+.wardrobe-tile {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 7px 8px 7px 10px;
+  gap: 8px;
+}
+
+.wardrobe-tile.is-worn {
+  border-color: rgba(196, 181, 253, 0.8);
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.2), rgba(244, 114, 182, 0.13));
+}
+
+.wardrobe-tile.is-locked {
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: calc(var(--hit) + 16px);
+  opacity: 0.8;
+}
+
+.wardrobe-tile .shelf-tile-text strong {
+  font-size: 0.88rem;
+}
+
+.wardrobe-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--hit);
+  min-height: var(--hit);
+  padding: 0 4px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.wardrobe-toggle:focus-visible {
+  outline: 2px solid #fde68a;
+  outline-offset: 2px;
+}
+
 .shelf-subhead {
   display: flex;
   align-items: center;
@@ -7014,6 +7060,31 @@ mark.pip-clue-sentence {
 
 .hub-audio-card {
   grid-area: audio;
+}
+
+/* v3.0 Pillar 3: the right-hand System column stacks Audio + Sky Mood. It spans both rows and is
+   shorter than the Graphics + Transfer column, so the sheet stays zero-scroll at 1280x720. */
+.hub-side-col {
+  grid-area: audio;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hub-side-col > .glass-subcard {
+  margin: 0;
+  min-width: 0;
+  padding: 12px 14px;
+}
+
+.sky-mood-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.sky-mood-row .pill-btn {
+  justify-content: center;
 }
 
 .hub-reset-card {

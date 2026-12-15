@@ -1,11 +1,15 @@
 import { sfx } from '../audio/sfx';
 import {
+  SKY_MOODS,
+  SKY_MOOD_LABELS,
   createEmptyCoachRadar,
+  isSkyMood,
   type CoachRadarData,
   type QualityTierSetting,
   type RenderDistanceSetting,
   type ResolvedQualityTier,
   type SignOffDay,
+  type SkyMood,
   type UniverseState,
 } from '../state/storage';
 import { exportStateJson, importStateJson } from '../state/syncCode';
@@ -24,6 +28,8 @@ export interface ParentHubCallbacks {
   onToggleSignOff: (day: SignOffDay) => void;
   onChangeQualityTier: (tier: QualityTierSetting) => void;
   onChangeRenderDistance?: (distance: RenderDistanceSetting) => void;
+  /** v3.0 Pillar 3: Ghibli Sky Mood (Auto · Progress / Golden Hour / Cozy Twilight / Aurora) */
+  onChangeSkyMood?: (mood: SkyMood) => void;
   /** Master audio (same as the top-right Speaker icon) */
   onToggleSfx?: () => void;
   /** Per-device Music / SFX channel mix (persisted in localStorage) */
@@ -375,6 +381,7 @@ export function mountParentHub(
               ${renderGpuRowHtml()}
             </section>
 
+            <div class="hub-side-col">
             <section class="glass-subcard audio-mix-card hub-audio-card">
               <div class="card-tag">${icon('volume', 14)} AUDIO</div>
               <p class="muted-note">Speaker icon = master switch. Music whispers during Focus Studios &amp; spoken words.</p>
@@ -403,6 +410,19 @@ export function mountParentHub(
                   .join('')}
               </div>
             </section>
+
+            <section class="glass-subcard hub-sky-card">
+              <div class="card-tag">${icon('moon', 14)} SKY MOOD</div>
+              <p class="muted-note">Auto follows the Day / Aurora toggle and glows brighter with every Star.</p>
+              <div class="tier-btn-row sky-mood-row" role="group" aria-label="Sky Mood">
+                ${SKY_MOODS.map(
+                  (mood) => `
+                  <button type="button" class="pill-btn ${state.skyMood === mood ? 'gold' : 'secondary'}" data-sky-mood="${mood}" aria-pressed="${state.skyMood === mood}">${SKY_MOOD_LABELS[mood]}</button>
+                `,
+                ).join('')}
+              </div>
+            </section>
+            </div>
 
             <section class="glass-subcard transfer-reset-card hub-reset-card">
               <div class="card-tag">TRANSFER &amp; RESET</div>
@@ -501,6 +521,17 @@ export function mountParentHub(
         sfx.playTap();
         cb.onChangeRenderDistance?.(next);
         render();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-sky-mood]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mood = btn.dataset.skyMood;
+        if (!isSkyMood(mood)) return;
+        sfx.playTap();
+        cb.onChangeSkyMood?.(mood);
+        render();
+        container.querySelector<HTMLButtonElement>(`[data-sky-mood="${mood}"]`)?.focus();
       });
     });
 

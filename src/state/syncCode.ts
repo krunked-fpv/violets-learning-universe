@@ -54,6 +54,11 @@ export function encodeSyncCode(state: UniverseState): string {
     decks: state.savedBuilds,
     vault: state.vaultClaimed,
     crown: state.crownEquipped,
+    // v3.0 Pillar 3: waiting Sky-Crates, Wardrobe unlocks + what Violet is wearing, Sky Mood
+    crates: state.skyCrates,
+    wu: state.wardrobeUnlocked,
+    we: state.wardrobeEquipped,
+    mood: state.skyMood,
     bp: state.buildPlan,
     bc: state.blueprintsCompleted,
     so: [
@@ -186,6 +191,11 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
       savedBuilds: parsed.decks as UniverseState['savedBuilds'],
       vaultClaimed: parsed.vault === true,
       crownEquipped: parsed.crown === true,
+      // Older codes carry none of these: sanitizeState defaults them (no crates, empty wardrobe, Auto)
+      skyCrates: parsed.crates as UniverseState['skyCrates'],
+      wardrobeUnlocked: parsed.wu as UniverseState['wardrobeUnlocked'],
+      wardrobeEquipped: parsed.we as UniverseState['wardrobeEquipped'],
+      skyMood: parsed.mood as UniverseState['skyMood'],
       buildPlan: parsed.bp as UniverseState['buildPlan'],
       blueprintsCompleted: Array.isArray(parsed.bc) ? (parsed.bc as UniverseState['blueprintsCompleted']) : [],
       signOffs: {
