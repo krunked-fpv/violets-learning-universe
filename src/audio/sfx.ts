@@ -580,6 +580,20 @@ class SfxEngine {
     this.tone(420, 0.09, { peak: 0.07, endFreq: 960, wet: 0.2 });
     this.bell(1318.5, 0.5, 0.035, 0.08);
   }
+
+  /** Soft shimmering wind chime when Violet unfolds her Crystal Wings in mid-air. */
+  public playCrystalGlideStart(): void {
+    this.noise(0.45, { peak: 0.022, filter: 'bandpass', freq: 1100, endFreq: 2400, q: 1.1, attack: 0.06, wet: 0.45 });
+    const chime = [1046.5, 1318.5, 1568.0, 2093.0];
+    chime.forEach((n, i) => this.bell(n, 0.65, 0.032, i * 0.045, XYLO_PARTIALS, 0.48));
+  }
+
+  /** Gentle snow-puff + celesta touch when touching down from a Crystal-Wing glide. */
+  public playSoftLanding(): void {
+    this.noise(0.14, { peak: 0.035, filter: 'lowpass', freq: 950, endFreq: 340, attack: 0.008, wet: 0.16 });
+    this.tone(240, 0.09, { type: 'triangle', peak: 0.05, endFreq: 165, attack: 0.005, lowpass: 800, wet: 0.12 });
+    this.bell(880, 0.35, 0.02, 0.02, XYLO_PARTIALS, 0.3);
+  }
 }
 
 export const sfx = new SfxEngine();

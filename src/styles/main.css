@@ -819,18 +819,22 @@ code {
   transition: transform 0.16s var(--spring), border-color 0.16s ease, background 0.16s ease;
 }
 
-.locked-slot { opacity: 0.45; cursor: default; }
+.locked-slot { opacity: 0.52; cursor: default; }
 .crown-lock {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 29%;
+  grid-column: 8 / 11;
+  justify-self: stretch;
+  align-self: center;
   text-align: center;
-  background: #392655;
-  border-radius: 12px;
+  background: rgba(57, 38, 85, 0.94);
+  border: 1px solid rgba(255, 224, 152, 0.36);
+  border-radius: 10px;
   color: #ffedbc;
-  font-size: 0.72rem;
-  padding: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  padding: 4px 10px;
+  pointer-events: none;
 }
 
 .travel-gear button, .walk-prompt {
@@ -6914,8 +6918,40 @@ mark.pip-clue-sentence {
     'reset audio';
 }
 
+.hub-grid-system > .glass-subcard {
+  padding: 12px 14px;
+}
+
+.hub-grid-system .muted-note {
+  margin: 2px 0 6px;
+}
+
 .hub-gfx-card {
   grid-area: gfx;
+}
+
+.render-dist-block {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.render-dist-tag {
+  margin-bottom: 5px;
+}
+
+.hub-gfx-card .gpu-diag-row {
+  margin-top: 7px;
+}
+
+.hub-gfx-card .gpu-diag-row .gpu-diag-name {
+  margin: 0 0 2px;
+  font-size: 0.78rem;
+}
+
+.hub-gfx-card .gpu-diag-row .gpu-diag-tip {
+  font-size: 0.76rem;
+  line-height: 1.3;
 }
 
 .hub-audio-card {
@@ -6943,11 +6979,17 @@ mark.pip-clue-sentence {
 }
 
 .hub-reset-card .reset-divider {
-  margin: 10px 0 4px;
+  margin: 7px 0 4px;
 }
 
 .hub-grid-system .tier-btn-row {
   gap: 6px;
+}
+
+.hub-grid-system .tier-btn-row .pill-btn {
+  min-height: 38px;
+  padding: 0 10px;
+  font-size: 0.8rem;
 }
 
 .hub-timer-card .sheet-timer-readout {

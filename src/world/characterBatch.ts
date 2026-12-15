@@ -6,6 +6,10 @@ import type { Walker } from './violetWalk';
 /** Adds one voxel box (in 0.085-unit avatar space) to the shared instanced batch. */
 type Cube = (pivot: THREE.Object3D, color: number, x: number, y: number, z: number, w: number, h: number, d: number) => void;
 
+export const VIOLET_AVATAR_UNIT = 0.085;
+/** Chibi Violet's standing height from sneaker soles (y=0) to top of blonde hair cap (22.4 avatar units = 1.904u). */
+export const VIOLET_STANDING_HEIGHT = 22.4 * VIOLET_AVATAR_UNIT;
+
 /** v2.5 Wave B chibi palette: blonde layers, big sparkly eyes, pastel-pink top, lavender gingham, purple+pink sneakers. */
 export const VIOLET_PALETTE = {
   skin: 0xffd3b0,
@@ -36,6 +40,15 @@ export const VIOLET_PALETTE = {
   crownPoint: 0xffda38,
   crownGem: 0x63faff,
   crownHeartGem: 0xff7fc8,
+  pickHandle: 0x9b6240,
+  pickCrystal: 0xb86bff,
+  pickCrystalHi: 0x7dd3fc,
+  pickRose: 0xff85c8,
+  lanternGlow: 0xffe999,
+  wingOuter: 0xd966ff,
+  wingMid: 0xf472b6,
+  wingTip: 0xfbcfe8,
+  wingCyan: 0x9be7ff,
 } as const;
 
 const P = VIOLET_PALETTE;
@@ -134,25 +147,102 @@ function buildCrown(cube: Cube, crown: THREE.Object3D): void {
   }
 }
 
-/** One dynamic cube batch for the articulated avatar, six pairs of eyes and hearth. */
+/** First-person chibi sleeve + hand + glowing miniature Frostcrystal Lantern (lower-left). */
+function buildFpLeftArm(cube: Cube, arm: THREE.Object3D): void {
+  // Puffy pastel-pink sleeve + cuff + chibi forearm/hand reaching forward into the 88 deg FoV
+  cube(arm, P.top, 0, -0.5, 2.2, 2.5, 2.6, 3.6);
+  cube(arm, P.collar, 0, -0.5, 0.1, 2.3, 2.3, 0.8);
+  cube(arm, P.skin, 0, -0.4, -1.3, 1.8, 1.8, 2.2);
+  cube(arm, P.skin, 0.2, -0.2, -2.5, 2.0, 1.9, 1.4);
+  // Miniature Frostcrystal Lantern held in left hand
+  cube(arm, P.crownBand, 0.3, 1.0, -2.8, 1.1, 0.35, 1.1);
+  cube(arm, P.crownPoint, 0.3, 1.75, -2.8, 0.35, 1.3, 0.35);
+  cube(arm, P.crownBand, 0.3, 2.35, -2.8, 1.6, 0.45, 1.6);
+  cube(arm, P.bowLavender, 0.3, 2.8, -2.8, 1.0, 0.55, 1.0);
+  cube(arm, P.lanternGlow, 0.3, 1.15, -2.8, 1.3, 1.7, 1.3);
+  cube(arm, P.crownBand, 0.3, 0.15, -2.8, 1.6, 0.4, 1.6);
+}
+
+/** First-person chibi sleeve + hand + glowing Crystal Pickaxe (lower-right, Pillar 2 ready!). */
+function buildFpRightArm(cube: Cube, arm: THREE.Object3D): void {
+  cube(arm, P.top, 0, -0.5, 2.2, 2.5, 2.6, 3.6);
+  cube(arm, P.collar, 0, -0.5, 0.1, 2.3, 2.3, 0.8);
+  cube(arm, P.skin, 0, -0.4, -1.3, 1.8, 1.8, 2.2);
+  cube(arm, P.skin, -0.2, -0.2, -2.5, 2.0, 1.9, 1.4);
+  // Glowing Crystal Pickaxe gripped snugly in right hand
+  cube(arm, P.pickHandle, -0.35, -1.1, -2.7, 0.72, 2.2, 0.72);
+  cube(arm, P.crownBand, -0.35, -2.2, -2.7, 0.9, 0.5, 0.9);
+  cube(arm, P.pickHandle, -0.35, 1.4, -2.9, 0.72, 3.4, 0.72);
+  cube(arm, P.crownPoint, -0.35, 3.1, -3.0, 1.1, 0.9, 1.1);
+  // Faceted amethyst + rose + ice-crystal curved twin pickaxe head
+  cube(arm, P.pickCrystal, -0.35, 3.8, -3.0, 1.1, 1.1, 1.4);
+  cube(arm, P.pickCrystal, -0.35, 3.55, -4.3, 0.95, 1.0, 1.5);
+  cube(arm, P.pickRose, -0.35, 3.05, -5.5, 0.85, 0.9, 1.3);
+  cube(arm, P.pickCrystalHi, -0.35, 2.45, -6.4, 0.7, 0.75, 1.0);
+  cube(arm, P.pickCrystal, -0.35, 3.55, -1.7, 0.95, 1.0, 1.5);
+  cube(arm, P.pickRose, -0.35, 3.05, -0.6, 0.85, 0.9, 1.3);
+  cube(arm, P.pickCrystalHi, -0.35, 2.45, 0.25, 0.7, 0.75, 1.0);
+}
+
+/** One translucent glowing purple-pink Crystal Wing (11 closed voxel prism feathers, mirrored by side). */
+function buildCrystalWing(cube: Cube, wing: THREE.Object3D, side: number): void {
+  const s = side;
+  // Golden-amethyst root clasp
+  cube(wing, P.crownPoint, s * 1.1, 0.4, -0.25, 1.8, 1.6, 0.9);
+  // Upper sweeping primary crystal plumes
+  cube(wing, P.wingOuter, s * 3.6, 1.7, -0.45, 3.8, 2.5, 0.85);
+  cube(wing, P.wingMid, s * 7.2, 3.2, -0.65, 4.2, 2.4, 0.8);
+  cube(wing, P.wingTip, s * 10.8, 4.7, -0.85, 4.0, 2.0, 0.72);
+  cube(wing, P.wingCyan, s * 13.8, 5.9, -0.95, 3.0, 1.5, 0.65);
+  // Mid crystalline fan feathers
+  cube(wing, P.wingMid, s * 4.8, 0.1, -0.55, 4.6, 2.2, 0.8);
+  cube(wing, P.wingOuter, s * 8.9, 1.3, -0.75, 4.4, 2.0, 0.74);
+  cube(wing, P.wingTip, s * 12.1, 2.2, -0.85, 3.0, 1.6, 0.65);
+  // Lower scalloped butterfly-crystal lobe
+  cube(wing, P.wingOuter, s * 3.4, -2.1, -0.45, 3.6, 2.6, 0.8);
+  cube(wing, P.wingMid, s * 6.4, -3.3, -0.6, 3.4, 2.2, 0.72);
+  cube(wing, P.wingTip, s * 8.8, -4.2, -0.75, 2.4, 1.6, 0.65);
+}
+
+/** One dynamic cube batch for the articulated avatar, six pairs of eyes and hearth, plus 1st-person body & Crystal Wings. */
 export class CharacterBatch {
   readonly root = new THREE.Group();
   readonly mesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+  /** 1st-person body viewmodel (bobbing sleeves/hands, Crystal Pickaxe, Frostcrystal Lantern, look-down gingham legs & sneakers). Strictly visible in explore-1p. */
+  readonly firstPersonMesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
+  /** Translucent glowing purple-pink Crystal Wings unfolded when gliding in mid-air (1 FrontSide draw batch). */
+  readonly wingsMesh: THREE.InstancedMesh<THREE.BoxGeometry, THREE.MeshStandardMaterial>;
   private limbs: THREE.Group[] = [];
   private boxes: CharacterBox[] = [];
   private crown = new THREE.Group();
   private hearth = new THREE.Group();
+  // 1st-person viewmodel rigs (camera-space arms + world-space look-down legs)
+  private fpCamRig = new THREE.Group();
+  private fpLeftArm = new THREE.Group();
+  private fpRightArm = new THREE.Group();
+  private fpLegsRig = new THREE.Group();
+  private fpLegs: THREE.Group[] = [];
+  private fpBoxes: CharacterBox[] = [];
+  // Crystal-Wing Glide rigs (attached behind Violet in 3P or framing periphery in 1P)
+  private wingsRig = new THREE.Group();
+  private wingL = new THREE.Group();
+  private wingR = new THREE.Group();
+  private wingBoxes: CharacterBox[] = [];
   private matrix = new THREE.Matrix4();
+  private tmpForward = new THREE.Vector3();
   /** Violet's own boxes (head..crown), before the hearth and pet eyes. */
   readonly violetBoxCount: number;
+  /** Count of camera-space arm/tool boxes in firstPersonMesh (followed by look-down leg boxes). */
+  readonly firstPersonArmBoxCount: number;
 
   constructor(private pets: VoxelPetInstance[]) {
-    const unit = 0.085;
-    const cube: Cube = (pivot, color, x, y, z, w, h, d) => {
-      const local = new THREE.Matrix4().makeScale(w*unit, h*unit, d*unit)
-        .setPosition(x*unit, y*unit, z*unit);
-      this.boxes.push({ pivot, local, color });
+    const unit = VIOLET_AVATAR_UNIT;
+    const makeCube = (target: CharacterBox[]): Cube => (pivot, color, x, y, z, w, h, d) => {
+      const local = new THREE.Matrix4().makeScale(w * unit, h * unit, d * unit)
+        .setPosition(x * unit, y * unit, z * unit);
+      target.push({ pivot, local, color });
     };
+    const cube = makeCube(this.boxes);
     const body = this.root;
     buildHead(cube, body);
     buildHair(cube, body);
@@ -178,28 +268,95 @@ export class CharacterBatch {
     cube(this.hearth,0xffec9a,0,4,0, 2,3,3.2);
     cube(this.hearth,0x974358,0,6,0, 4,1,4);
     for (const pet of pets) this.boxes.push(...collectEyes(pet));
-    this.mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(),
-      new THREE.MeshStandardMaterial({ roughness: 0.68 }), this.boxes.length);
+    const sharedGeo = new THREE.BoxGeometry();
+    const sharedMat = new THREE.MeshStandardMaterial({ roughness: 0.68 });
     // A soft fill keeps the pastels legible on the shaded side of the aurora scene.
-    this.mesh.material.onBeforeCompile = shader => {
+    sharedMat.onBeforeCompile = shader => {
       shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
         '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * 0.55;');
     };
+    this.mesh = new THREE.InstancedMesh(sharedGeo, sharedMat, this.boxes.length);
     this.mesh.name = 'violet-and-companions';
     this.mesh.frustumCulled = false;
     this.mesh.castShadow = true;
     const color = new THREE.Color();
     this.boxes.forEach((b,i) => this.mesh.setColorAt(i, color.setHex(b.color)));
+
+    // --- 1st-person body viewmodel (shares sharedMat -> 1 extra opaque batch!) ---
+    const fpCube = makeCube(this.fpBoxes);
+    this.fpCamRig.add(this.fpLeftArm, this.fpRightArm);
+    buildFpLeftArm(fpCube, this.fpLeftArm);
+    buildFpRightArm(fpCube, this.fpRightArm);
+    this.firstPersonArmBoxCount = this.fpBoxes.length;
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Group();
+      this.fpLegsRig.add(leg);
+      this.fpLegs.push(leg);
+      leg.position.set(side * 1.9 * unit, 7 * unit, 0);
+      buildLeg(fpCube, leg);
+    }
+    this.firstPersonMesh = new THREE.InstancedMesh(sharedGeo, sharedMat, this.fpBoxes.length);
+    this.firstPersonMesh.name = 'violet-first-person-body';
+    this.firstPersonMesh.frustumCulled = false;
+    this.firstPersonMesh.castShadow = false;
+    this.firstPersonMesh.visible = false;
+    this.firstPersonMesh.count = 0;
+    this.fpBoxes.forEach((b, i) => this.firstPersonMesh.setColorAt(i, color.setHex(b.color)));
+
+    // --- Translucent glowing purple-pink Crystal Wings (FrontSide closed voxel prisms -> 1 batch!) ---
+    const wingCube = makeCube(this.wingBoxes);
+    this.wingsRig.add(this.wingL, this.wingR);
+    buildCrystalWing(wingCube, this.wingL, -1);
+    buildCrystalWing(wingCube, this.wingR, 1);
+    const wingMat = new THREE.MeshStandardMaterial({
+      roughness: 0.16,
+      metalness: 0.12,
+      transparent: true,
+      opacity: 0.84,
+      depthWrite: false,
+      side: THREE.FrontSide,
+    });
+    wingMat.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>',
+        '#include <emissivemap_fragment>\n totalEmissiveRadiance += diffuseColor.rgb * 0.92;');
+    };
+    this.wingsMesh = new THREE.InstancedMesh(sharedGeo, wingMat, this.wingBoxes.length);
+    this.wingsMesh.name = 'violet-crystal-wings';
+    this.wingsMesh.frustumCulled = false;
+    this.wingsMesh.castShadow = false;
+    this.wingsMesh.renderOrder = 3;
+    this.wingsMesh.visible = false;
+    this.wingsMesh.count = 0;
+    this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, color.setHex(b.color)));
   }
 
-  update(walker: Walker, t: number, first: boolean, crowned: boolean, home: boolean, building: boolean): void {
+  update(
+    walker: Walker,
+    t: number,
+    first: boolean,
+    crowned: boolean,
+    home: boolean,
+    building: boolean,
+    camera?: THREE.Camera,
+  ): void {
+    const unit = VIOLET_AVATAR_UNIT;
+    const walkBob = walker.moving && !walker.lift ? Math.abs(Math.sin(t * 11)) * 0.07 : 0;
+    const wingOpen = walker.wingOpen ?? 0;
+    const gliding = Boolean(walker.gliding);
     this.root.position.copy(walker.position);
-    this.root.position.y += walker.lift + (walker.moving ? Math.abs(Math.sin(t*11))*0.07 : 0);
+    this.root.position.y += walker.lift + walkBob;
     this.root.rotation.y = building ? 0.38 : walker.heading;
+    this.root.rotation.x = !building && wingOpen > 0.02 ? wingOpen * 0.2 : 0;
     if (building) this.root.position.copy(TERRACE_CENTER).add(new THREE.Vector3(-3.7,0,0));
     this.limbs.forEach((limb,i) => {
-      limb.rotation.x = (walker.moving ? Math.sin(t*11)*0.48 : 0) * ([1,-1,-1,1][i]);
-      if (i%2) limb.rotation.z = (i===1 ? -1 : 1) * (walker.lift ? 1.3 : 0.1);
+      if (wingOpen > 0.05 && !building) {
+        // Joyful buoyant glide pose: arms sweep slightly wide, legs trail softly behind
+        limb.rotation.x = i % 2 === 0 ? -0.35 * wingOpen + Math.sin(t * 6 + i) * 0.06 : -0.25 * wingOpen;
+        if (i % 2) limb.rotation.z = (i === 1 ? -1 : 1) * (0.45 + 0.55 * wingOpen);
+      } else {
+        limb.rotation.x = (walker.moving ? Math.sin(t*11)*0.48 : 0) * ([1,-1,-1,1][i]);
+        if (i%2) limb.rotation.z = (i===1 ? -1 : 1) * (walker.lift ? 1.3 : 0.1);
+      }
     });
     this.root.updateMatrixWorld();
     this.hearth.updateMatrixWorld();
@@ -213,5 +370,110 @@ export class CharacterBatch {
       this.mesh.setMatrixAt(i,this.matrix);
     });
     this.mesh.instanceMatrix.needsUpdate = true;
+
+    // --- Update 1st-person body viewmodel (strictly visible in explore-1p!) ---
+    if (first && !building) {
+      this.firstPersonMesh.visible = true;
+      this.firstPersonMesh.count = this.fpBoxes.length;
+      if (camera) {
+        camera.updateMatrixWorld();
+        this.fpCamRig.position.copy(camera.position);
+        this.fpCamRig.quaternion.copy(camera.quaternion);
+        camera.getWorldDirection(this.tmpForward);
+      } else {
+        this.fpCamRig.position.set(walker.position.x, walker.position.y + walker.lift + 1.39, walker.position.z);
+        this.fpCamRig.rotation.set(0, walker.heading + Math.PI, 0);
+        this.tmpForward.set(Math.sin(walker.heading), 0, Math.cos(walker.heading));
+      }
+      const stride = walker.moving && !walker.lift ? Math.sin(t * 11) : 0;
+      const idleBreathe = Math.sin(t * 2.2) * 0.008;
+      const jumpDip = walker.lift > 0 ? THREE.MathUtils.clamp(-walker.velocity * 0.012, -0.06, 0.05) : 0;
+      const glideLift = wingOpen * 0.04;
+      // Lower-left sleeve + Frostcrystal Lantern
+      this.fpLeftArm.position.set(
+        -0.44 - Math.abs(stride) * 0.015,
+        -0.37 + stride * 0.028 + idleBreathe + jumpDip + glideLift,
+        -0.48 + stride * 0.025,
+      );
+      this.fpLeftArm.rotation.set(0.24 + stride * 0.09, 0.26, -0.14 - wingOpen * 0.14);
+      this.fpLeftArm.scale.setScalar(0.68);
+      // Lower-right sleeve + glowing Crystal Pickaxe (Pillar 2 ready!)
+      this.fpRightArm.position.set(
+        0.46 + Math.abs(stride) * 0.015,
+        -0.38 - stride * 0.03 + idleBreathe + jumpDip + glideLift,
+        -0.50 - stride * 0.025,
+      );
+      this.fpRightArm.rotation.set(0.18 - stride * 0.12, -0.32, 0.14 + wingOpen * 0.14);
+      this.fpRightArm.scale.setScalar(0.68);
+
+      // World-space lavender gingham pants & purple-pink sneakers stepping right beneath the camera
+      const flatLen = Math.hypot(this.tmpForward.x, this.tmpForward.z);
+      const bodyYaw = flatLen > 0.001 ? Math.atan2(this.tmpForward.x, this.tmpForward.z) : walker.heading;
+      const backStep = 0.05;
+      this.fpLegsRig.position.set(
+        walker.position.x - (flatLen > 0.001 ? (this.tmpForward.x / flatLen) * backStep : 0),
+        walker.position.y + walker.lift + walkBob,
+        walker.position.z - (flatLen > 0.001 ? (this.tmpForward.z / flatLen) * backStep : 0),
+      );
+      this.fpLegsRig.rotation.set(0, bodyYaw, 0);
+      this.fpLegs.forEach((leg, idx) => {
+        if (wingOpen > 0.05) {
+          leg.rotation.x = -0.32 * wingOpen;
+        } else {
+          leg.rotation.x = (walker.moving ? Math.sin(t * 11) * 0.48 : 0) * (idx === 0 ? 1 : -1);
+        }
+      });
+
+      this.fpCamRig.updateMatrixWorld(true);
+      this.fpLegsRig.updateMatrixWorld(true);
+      this.fpBoxes.forEach(({ pivot, local }, i) => {
+        this.matrix.multiplyMatrices(pivot.matrixWorld, local);
+        this.firstPersonMesh.setMatrixAt(i, this.matrix);
+      });
+      this.firstPersonMesh.instanceMatrix.needsUpdate = true;
+    } else {
+      this.firstPersonMesh.visible = false;
+      this.firstPersonMesh.count = 0;
+    }
+
+    // --- Update translucent glowing purple-pink Crystal Wings ---
+    if (wingOpen > 0.01 && !building) {
+      this.wingsMesh.visible = true;
+      this.wingsMesh.count = this.wingBoxes.length;
+      const flutter = Math.sin(t * (gliding ? 7.8 : 5.2)) * (gliding ? 0.14 : 0.06);
+      if (first) {
+        // 1st-person: glowing crystal wingtips framing the left/right periphery of the 88 deg FoV
+        this.wingsRig.position.copy(this.fpCamRig.position);
+        this.wingsRig.quaternion.copy(this.fpCamRig.quaternion);
+        this.wingL.position.set(-0.56, 0.14, -0.44);
+        this.wingR.position.set(0.56, 0.14, -0.44);
+        this.wingL.rotation.set(0.08, -(0.45 + flutter), -0.14);
+        this.wingR.rotation.set(0.08, 0.45 + flutter, 0.14);
+        const s = 0.56 * wingOpen;
+        this.wingL.scale.setScalar(s);
+        this.wingR.scale.setScalar(s);
+      } else {
+        // 3rd-person: full luminous purple-pink Crystal Wings sweeping backward & upward from Violet's shoulders!
+        this.wingsRig.position.copy(this.root.position);
+        this.wingsRig.rotation.copy(this.root.rotation);
+        this.wingL.position.set(-1.3 * unit, 10.6 * unit, -2.9 * unit);
+        this.wingR.position.set(1.3 * unit, 10.6 * unit, -2.9 * unit);
+        const sweep = 0.24 + (1 - wingOpen) * 0.92;
+        this.wingL.rotation.set(0.1, -(sweep + flutter), -(0.12 * wingOpen + flutter * 0.35));
+        this.wingR.rotation.set(0.1, sweep + flutter, 0.12 * wingOpen + flutter * 0.35);
+        const s = 0.32 + 0.92 * wingOpen;
+        this.wingL.scale.set(s, s, s);
+        this.wingR.scale.set(s, s, s);
+      }
+      this.wingsRig.updateMatrixWorld(true);
+      this.wingBoxes.forEach(({ pivot, local }, i) => {
+        this.matrix.multiplyMatrices(pivot.matrixWorld, local);
+        this.wingsMesh.setMatrixAt(i, this.matrix);
+      });
+      this.wingsMesh.instanceMatrix.needsUpdate = true;
+    } else {
+      this.wingsMesh.visible = false;
+      this.wingsMesh.count = 0;
+    }
   }
 }

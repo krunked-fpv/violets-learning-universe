@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   VOXEL_UNIT,
+  WORLD_CHUNK_SIZE,
   VoxelBuilder,
   aoLevelFromOpenCount,
   buildPropGeometry,
@@ -12,6 +13,7 @@ import {
   createPropMaterial,
   shadeVoxelColor,
   voxelSharedUniforms,
+  type ChunkedMeshController,
   type ClockHandsSpec,
   type IslandLandmark,
   type IslandLightSpec,
@@ -228,7 +230,7 @@ const T3 = 9.5;
  * plus the detached BUILDER'S WING islet off the south rim that carries the 12x12 Build Terrace.
  */
 const AX = -2; // promenade axis: plaza, grand stairs, aurora arch and the Builder's bridge
-const PLAZA = { x: AX, z: 4.5, r: 3.75 };
+const PLAZA = { x: AX, z: 4.5, r: 4.75 };
 const QUARRY = { x: 20.5, z: 0.5 };
 const FORGE = { x: 21.5, z: -9.5 };
 const DOME = { x: 16.5, z: 10.5 };
@@ -286,12 +288,12 @@ function wingField(x: number, z: number): number {
 }
 
 function mainOutlineField(x: number, z: number): number {
-  let f = ell(x, z, 0, 1, 15, 12.5);
-  f = smax(f, ell(x, z, -15.5, 5.5, 9.5, 8.5), 1.4); // west cozy sanctuary wing
-  f = smax(f, ell(x, z, 17, -5, 10.5, 10.5), 1.4); // east adventure ridge
-  f = smax(f, ell(x, z, 15.5, 9.5, 7.5, 6.5), 1.4); // conservatory lawn
+  let f = ell(x, z, 0, 1, 15.8, 12.9);
+  f = smax(f, ell(x, z, -16.1, 5.5, 10.4, 9.0), 1.4); // west cozy sanctuary wing
+  f = smax(f, ell(x, z, 17.5, -5, 11.2, 11.0), 1.4); // east adventure ridge
+  f = smax(f, ell(x, z, 16.0, 9.7, 8.2, 7.0), 1.4); // conservatory lawn
   f = smax(f, ell(x, z, -1.5, -10, 11.5, 8.2), 1.4); // summit massif
-  f = smax(f, ell(x, z, -0.5, 10.5, 10, 5.7), 1.4); // south promenade
+  f = smax(f, ell(x, z, -0.5, 10.6, 10.6, 5.8), 1.4); // south promenade
   const n = (vnoise2(x * 0.45 + 11.3, z * 0.45 + 7.9) - 0.5) * 1.1;
   const chunk = (hash2(Math.floor(x / 0.75) + 90, Math.floor(z / 0.75) + 40) - 0.5) * 0.4;
   return f + n + chunk;
@@ -357,18 +359,18 @@ function inForecourt(x: number, z: number): boolean {
 /** Built-up ground that must stay verified-flat: no broken ledges, talus or drift mounds. */
 function isCalmGround(x: number, z: number, pathD: number, qr: number): boolean {
   return (
-    pathD < 1.1 ||
+    pathD < 1.35 ||
     qr < 5 ||
     ell(x, z, FORGE.x + 0.8, FORGE.z + 1.5, 6.4, 5.6) > 0 ||
     Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 1.4 ||
     inRect(x, z, WX + 1.8, WX + 5.2, -11.5, 1.2) || // spring, cascades & channel
     inRect(x, z, 8.8, 18.4, -12.4, -4.4) || // clocktower + market
-    inRect(x, z, AX - 3.75, AX + 3.75, -10.6, 1.0) || // grand stairs + aurora arch
+    inRect(x, z, AX - 4.0, AX + 4.0, -10.6, 1.0) || // grand stairs + aurora arch
     inRect(x, z, -0.5, 4.5, -14.3, -10.9) || // summit stairs
     inRect(x, z, -22.9, -6.9, 0, 12.7) || // cabin, forecourt + easel dais
-    Math.hypot(x - DOME.x, z - DOME.z) < 4.4 ||
+    Math.hypot(x - DOME.x, z - DOME.z) < 4.6 ||
     Math.hypot(x - FOUNTAIN_POS.x, z - FOUNTAIN_POS.z) < 2.7 ||
-    inRect(x, z, 12.7, 15.8, -4.3, 0.6) || // east stairs
+    inRect(x, z, 12.5, 16.0, -4.3, 0.6) || // east stairs
     inRect(x, z, -10.9, -5.9, -3.1, 1.9) || // snowman glade
     ell(x, z, 9, 4.6, 6.2, 5.6) > 0 // lagoon shore
   );
@@ -446,9 +448,9 @@ function surfaceAt(x: number, z: number): Surf {
   }
 
   // Carved stairs with stone curbs. Grand stairs climb the promenade axis: plaza -> tier 1 -> tier 2.
-  if (z >= -3.25 && z < -0.25 && x >= AX - 1.75 && x < AX + 1.75) {
+  if (z >= -3.25 && z < -0.25 && x >= AX - 2.0 && x < AX + 2.0) {
     const sh = stairRise(-0.25 - z, T1);
-    if (x >= AX - 1.5 && x < AX + 1.5) {
+    if (x >= AX - 1.75 && x < AX + 1.75) {
       h = sh;
       kind = K_STAIR;
     } else {
@@ -456,9 +458,9 @@ function surfaceAt(x: number, z: number): Surf {
       kind = K_CURB;
     }
   }
-  if (z >= -9.0 && z < -6.0 && x >= AX - 1.75 && x < AX + 1.75) {
+  if (z >= -9.0 && z < -6.0 && x >= AX - 2.0 && x < AX + 2.0) {
     const sh = T1 + stairRise(-6.0 - z, T2 - T1);
-    if (x >= AX - 1.5 && x < AX + 1.5) {
+    if (x >= AX - 1.75 && x < AX + 1.75) {
       h = sh;
       kind = K_STAIR;
     } else {
@@ -478,9 +480,9 @@ function surfaceAt(x: number, z: number): Surf {
     }
   }
   // East stairs: lagoon shore -> market shelf
-  if (z >= -3.5 && z < -0.5 && x >= 13.25 && x < 15.25) {
+  if (z >= -3.5 && z < -0.5 && x >= 13.0 && x < 15.5) {
     const sh = stairRise(-0.5 - z, T1);
-    if (x >= 13.5 && x < 15.0) {
+    if (x >= 13.25 && x < 15.25) {
       h = sh;
       kind = K_STAIR;
     } else {
@@ -535,7 +537,7 @@ function surfaceAt(x: number, z: number): Surf {
   if (kind === K_SNOW) {
     if (h === 0 && Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r) kind = K_PLAZA;
     else if (h === 0 && inForecourt(x, z)) kind = K_PATH;
-    else if (pathD < 0.5) kind = K_PATH;
+    else if (pathD < 0.85) kind = K_PATH;
   }
   return { h, kind, water: NaN, deep: 0 };
 }
@@ -751,8 +753,8 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
   const ultra = lod === 'ultra';
   const s = ultra ? 1 : 2;
   const cu = s * U;
-  const minI = Math.floor(-27.5 / cu);
-  const maxI = Math.ceil(29.5 / cu);
+  const minI = Math.floor(-28.5 / cu);
+  const maxI = Math.ceil(30.5 / cu);
   const minJ = Math.floor(-20.5 / cu);
   const maxJ = Math.ceil(30 / cu);
   const w = maxI - minI + 1;
@@ -951,8 +953,8 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     if (!tvb.hasCell(ci, k, cj)) emit(ci, k, cj, PAL.snow, MI, true);
   }
 
-  // Greedy-merge on the LOD lattice, then express the boxes on the 0.25u grid
-  const merged = tvb.computeMergedBoxes();
+  // Greedy-merge on the LOD lattice clamped to spatial chunk borders, then express on the 0.25u grid
+  const merged = tvb.computeMergedBoxes(Math.max(1, Math.round(WORLD_CHUNK_SIZE / cu)));
   const shift = ((s - 1) * U) / 2;
   for (const b of merged) {
     b.cx = b.cx * s + shift;
@@ -1043,9 +1045,9 @@ function pine(ctx: SculptCtx, x: number, y: number, z: number, size: number): vo
   const { vb, ultra } = ctx;
   const cedar = hash3(x, 101, z) > 0.62;
   const tw = size >= 3 ? 2 : 1;
-  const th = (cedar ? 2 : 3) + size;
-  const tiers = (cedar ? 2 : 3) + size;
-  const rBase = (cedar ? 3.0 : 2.1) + size * (cedar ? 1.5 : 1.35);
+  const th = (cedar ? 4 : 5) + size;
+  const tiers = (cedar ? 3 : 4) + size;
+  const rBase = (cedar ? 3.2 : 2.3) + size * (cedar ? 1.55 : 1.4);
   const cx = x + tw / 2;
   const cz = z + tw / 2;
   const topY = y + th + tiers * 3;
@@ -1270,8 +1272,8 @@ function sculptForge(ctx: SculptCtx): void {
   const cx = G(FORGE.x);
   const cz = G(FORGE.z);
   const y0 = FORGE_Y;
-  const ro = [13, 16, 11];
-  const ri = [10, 13, 9];
+  const ro = [14, 19, 12];
+  const ri = [11, 16, 10];
   const cut = cz + 6; // open geode slice faces the lagoon
 
   for (let gx = cx - ro[0]; gx < cx + ro[0]; gx++) {
@@ -1325,11 +1327,11 @@ function sculptForge(ctx: SculptCtx): void {
     if (hot !== 2) vb.setCell(gx, y0 + 2, cz - 5, PAL.ember, EM);
   }
   vb.fillGrid(cx - 2, y0 + 7, cz - 8, cx + 2, y0 + 10, cz - 5, PAL.slateDark, MS);
-  vb.fillGrid(cx - 2, y0 + 10, cz - 8, cx + 1, y0 + 27, cz - 5, PAL.slate, MS);
-  for (let gy = 12; gy < 27; gy += 5) vb.fillGrid(cx - 2, y0 + gy, cz - 8, cx + 1, y0 + gy + 1, cz - 5, PAL.slateDark, MS);
-  vb.fillGrid(cx - 3, y0 + 27, cz - 9, cx + 2, y0 + 28, cz - 4, PAL.creamDark, MS);
-  vb.fillGrid(cx - 2, y0 + 28, cz - 8, cx + 1, y0 + 29, cz - 5, PAL.emberDeep, EM);
-  vb.fillGrid(cx - 3, y0 + 28, cz - 9, cx + 2, y0 + 29, cz - 8, PAL.snow, MI);
+  vb.fillGrid(cx - 2, y0 + 10, cz - 8, cx + 1, y0 + 30, cz - 5, PAL.slate, MS);
+  for (let gy = 12; gy < 30; gy += 5) vb.fillGrid(cx - 2, y0 + gy, cz - 8, cx + 1, y0 + gy + 1, cz - 5, PAL.slateDark, MS);
+  vb.fillGrid(cx - 3, y0 + 30, cz - 9, cx + 2, y0 + 31, cz - 4, PAL.creamDark, MS);
+  vb.fillGrid(cx - 2, y0 + 31, cz - 8, cx + 1, y0 + 32, cz - 5, PAL.emberDeep, EM);
+  vb.fillGrid(cx - 3, y0 + 31, cz - 9, cx + 2, y0 + 32, cz - 8, PAL.snow, MI);
 
   // Chunky anvil on an oak stump in front of the cave mouth
   const ax = cx + 1;
@@ -1385,7 +1387,7 @@ function sculptForge(ctx: SculptCtx): void {
 // LANDMARK 2 — FROST-CLOCKTOWER & SNOW-VILLAGE MARKET
 // ---------------------------------------------------------------------------
 const TOWER_BASE_Y = G(T1);
-const TOWER_DIAL_Y = TOWER_BASE_Y + 29; // dial centre (cells)
+const TOWER_DIAL_Y = TOWER_BASE_Y + 33; // dial centre (cells)
 
 function sculptClockTower(ctx: SculptCtx): void {
   const { vb, ultra } = ctx;
@@ -1393,25 +1395,26 @@ function sculptClockTower(ctx: SculptCtx): void {
   const cz = G(TOWER.z);
   const y0 = TOWER_BASE_Y;
 
-  // Masonry plinth
+  // Masonry plinth (generously scaled relative to Chibi Violet)
   for (let gx = cx - 7; gx < cx + 7; gx++) {
     for (let gz = cz - 7; gz < cz + 7; gz++) {
       const shell = gx === cx - 7 || gx === cx + 6 || gz === cz - 7 || gz === cz + 6;
-      for (let gy = y0; gy < y0 + 6; gy++) {
+      for (let gy = y0; gy < y0 + 9; gy++) {
         const h = ultra ? hash3((gx + (gy & 1)) >> 1, gy, (gz + (gy & 1)) >> 1) : 0;
         vb.setCell(gx, gy, gz, shell ? tone3(PAL.cream, PAL.creamLight, PAL.creamDark, h) : PAL.creamDark, shell ? MS : MI);
       }
     }
   }
   vb.fillGrid(cx - 8, y0, cz - 8, cx + 8, y0 + 1, cz + 8, PAL.creamDark, MS);
-  // Arched door facing the market terrace
-  vb.fillGrid(cx - 2, y0 + 1, cz + 6, cx + 2, y0 + 5, cz + 7, PAL.timberDark, MI);
-  vb.fillGrid(cx - 1, y0 + 1, cz + 6, cx + 1, y0 + 5, cz + 7, PAL.timber, MI);
-  vb.setCell(cx, y0 + 3, cz + 7, PAL.gold, GDM);
+  // Tall arched door facing the market terrace (taller than Violet!)
+  vb.fillGrid(cx - 2, y0 + 1, cz + 6, cx + 2, y0 + 9, cz + 7, PAL.timberDark, MI);
+  vb.fillGrid(cx - 1, y0 + 1, cz + 6, cx + 1, y0 + 8, cz + 7, PAL.timber, MI);
+  vb.setCell(cx, y0 + 4, cz + 7, PAL.gold, GDM);
+  vb.fillGrid(cx - 1, y0 + 8, cz + 7, cx + 1, y0 + 9, cz + 8, PAL.gold, GDM);
 
   // Timber-and-frost shaft
-  timberFrameBox(vb, cx - 6, y0 + 6, cz - 6, cx + 6, y0 + 21, cz + 6, [y0 + 6, y0 + 13, y0 + 20]);
-  for (const wy of [y0 + 8, y0 + 15]) {
+  timberFrameBox(vb, cx - 6, y0 + 9, cz - 6, cx + 6, y0 + 25, cz + 6, [y0 + 9, y0 + 17, y0 + 24]);
+  for (const wy of [y0 + 11, y0 + 19]) {
     casedWindow(vb, 'z', cz + 5, 1, cx - 5, wy, 3, 4);
     casedWindow(vb, 'z', cz + 5, 1, cx + 2, wy, 3, 4);
     casedWindow(vb, 'x', cx + 5, 1, cz - 1, wy, 3, 4);
@@ -1437,10 +1440,10 @@ function sculptClockTower(ctx: SculptCtx): void {
       }
     }
   };
-  eave(y0 + 21, 9);
+  eave(y0 + 25, 9);
 
   // Belfry clock stage
-  timberFrameBox(vb, cx - 7, y0 + 23, cz - 7, cx + 7, y0 + 36, cz + 7, [y0 + 23, y0 + 35]);
+  timberFrameBox(vb, cx - 7, y0 + 27, cz - 7, cx + 7, y0 + 40, cz + 7, [y0 + 27, y0 + 39]);
   // Recessed warm dial surround on all four faces (live hands sit on the south face)
   // Richer bezel: dark timber surround, a warm-gold inner ring in the wall plane and a proud
   // polished-gold outer ring set with rose gems at 12 / 3 / 6 / 9.
@@ -1465,11 +1468,11 @@ function sculptClockTower(ctx: SculptCtx): void {
       }
     }
   }
-  eave(y0 + 36, 10);
+  eave(y0 + 40, 10);
 
   // Steep stepped spire roof with snow shoulders
   let r = 8;
-  let gy = y0 + 38;
+  let gy = y0 + 42;
   while (r >= 1) {
     for (let k = 0; k < 2; k++) {
       const col = (r + k) % 2 === 0 ? PAL.shingle : PAL.shingleDark;
@@ -1591,7 +1594,7 @@ function sculptQuarry(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 4 — GLASS INSECT SNOW-DOME
 // ---------------------------------------------------------------------------
-const DOME_R = 11;
+const DOME_R = 12;
 
 function sculptDome(ctx: SculptCtx): void {
   const { vb, ultra } = ctx;
@@ -1619,8 +1622,8 @@ function sculptDome(ctx: SculptCtx): void {
         const az = Math.abs(dz);
         // Clean rib-work: four paired cardinal meridians, four single-voxel diagonals, three hoops
         const rib = ax < 1 || az < 1 || Math.abs(ax - az) < 0.5 || gy === 2 || gy === 7 || gy === 11;
-        // Door arch faces the lagoon footbridge (west)
-        const door = dx < -DOME_R + 4 && az < 2.5 && gy < 8;
+        // Grand conservatory door arch faces the lagoon footbridge (west, taller than Violet!)
+        const door = dx < -DOME_R + 4 && az < 2.8 && gy < 11;
         if (door) continue;
         if (rib) vb.setCell(gx, gy, gz, PAL.frostIron, MI);
         else vb.setCell(gx, gy, gz, PAL.glass, GL);
@@ -1628,11 +1631,11 @@ function sculptDome(ctx: SculptCtx): void {
     }
   }
   // Door frame
-  for (let gy = 1; gy < 9; gy++) {
+  for (let gy = 1; gy < 12; gy++) {
     vb.setCell(cx - DOME_R, gy, cz - 3, PAL.frostIron, MI);
     vb.setCell(cx - DOME_R, gy, cz + 2, PAL.frostIron, MI);
   }
-  vb.fillGrid(cx - DOME_R, 8, cz - 3, cx - DOME_R + 1, 9, cz + 3, PAL.frostIron, MI);
+  vb.fillGrid(cx - DOME_R, 11, cz - 3, cx - DOME_R + 1, 12, cz + 3, PAL.frostIron, MI);
 
   // Sunlit botanical interior: blossom tree, ferns, mossy stones, framed blossom bed
   vb.fillGrid(cx + 1, 1, cz - 1, cx + 2, 6, cz, PAL.timber, MI);
@@ -1689,7 +1692,7 @@ function sculptDome(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 5 — COZY CABIN (static shell + dollhouse interior) & SLIDING ROOF
 // ---------------------------------------------------------------------------
-const CABIN = { x0: -80, x1: -58, z0: 6, z1: 24, wallTop: 10 };
+const CABIN = { x0: -80, x1: -58, z0: 6, z1: 24, wallTop: 13 };
 
 function sculptCabin(ctx: SculptCtx): void {
   const { vb } = ctx;
@@ -1718,18 +1721,18 @@ function sculptCabin(ctx: SculptCtx): void {
   for (const [px, pz, dx, dz] of [[x0, z1 - 1, -1, 0], [x1 - 1, z1 - 1, 1, 0], [x0, z0, -1, 0], [x1 - 1, z0, 1, 0]] as [number, number, number, number][]) {
     for (let gy = 2; gy < wallTop; gy += 2) vb.setCell(px + dx, gy, pz + dz, PAL.timberLight, MI);
   }
-  // Front door (recessed leaf, glowing pane, gold knob) + cased, amber-muntined windows
-  vb.fillGrid(X(8), 1, z1 - 1, X(13), 9, z1, PAL.timberDark, MI);
-  vb.fillGrid(X(9), 1, z1 - 1, X(12), 8, z1, 0x8f5a3a, MI);
-  vb.fillGrid(X(10), 5, z1 - 1, X(11), 7, z1, PAL.warmGlow, EM);
-  vb.fillGrid(X(7), 1, z1, X(8), 9, z1 + 1, PAL.timberDark, MI); // proud door jambs + lintel
-  vb.fillGrid(X(13), 1, z1, X(14), 9, z1 + 1, PAL.timberDark, MI);
-  vb.fillGrid(X(7), 9, z1, X(14), 10, z1 + 1, PAL.timberDark, MI);
-  vb.setCell(X(11), 4, z1, PAL.gold, GDM);
-  casedWindow(vb, 'z', z1 - 1, 1, X(1), 3, 5, 5);
-  casedWindow(vb, 'z', z1 - 1, 1, X(15), 3, 5, 5);
-  casedWindow(vb, 'x', x1 - 1, 1, z0 + 6, 3, 5, 5);
-  casedWindow(vb, 'x', x0, -1, z0 + 6, 3, 5, 5);
+  // Front door (tall generous storybook doorway relative to Chibi Violet!) + cased windows
+  vb.fillGrid(X(8), 1, z1 - 1, X(13), 11, z1, PAL.timberDark, MI);
+  vb.fillGrid(X(9), 1, z1 - 1, X(12), 10, z1, 0x8f5a3a, MI);
+  vb.fillGrid(X(10), 6, z1 - 1, X(11), 8, z1, PAL.warmGlow, EM);
+  vb.fillGrid(X(7), 1, z1, X(8), 11, z1 + 1, PAL.timberDark, MI); // proud door jambs + lintel
+  vb.fillGrid(X(13), 1, z1, X(14), 11, z1 + 1, PAL.timberDark, MI);
+  vb.fillGrid(X(7), 11, z1, X(14), 12, z1 + 1, PAL.timberDark, MI);
+  vb.setCell(X(11), 5, z1, PAL.gold, GDM);
+  casedWindow(vb, 'z', z1 - 1, 1, X(1), 4, 5, 5);
+  casedWindow(vb, 'z', z1 - 1, 1, X(15), 4, 5, 5);
+  casedWindow(vb, 'x', x1 - 1, 1, z0 + 6, 4, 5, 5);
+  casedWindow(vb, 'x', x0, -1, z0 + 6, 4, 5, 5);
 
   // --- Dollhouse interior (revealed by the roof cutaway) ---
   // Stone fireplace with crackling amber coals
@@ -1798,8 +1801,8 @@ function sculptCabin(ctx: SculptCtx): void {
   vb.setCell(sx + 4, 5, z0 + 4, PAL.creamDark, MI);
 
   // --- Curling stone chimney up the back gable ---
-  for (let gy = 0; gy < 27; gy++) {
-    const jog = gy >= 17 ? 1 : 0;
+  for (let gy = 0; gy < 30; gy++) {
+    const jog = gy >= 20 ? 1 : 0;
     for (let gx = X(9) + jog; gx < X(13) + jog; gx++) {
       for (let gz = z0 - 3; gz < z0; gz++) {
         const h = ctx.ultra ? hash3((gx + (gy & 1)) >> 1, gy, gz) : 0;
@@ -1807,16 +1810,16 @@ function sculptCabin(ctx: SculptCtx): void {
       }
     }
   }
-  vb.fillGrid(X(9), 27, z0 - 4, X(15), 28, z0 + 1, PAL.creamDark, MS);
-  vb.fillGrid(X(10), 28, z0 - 4, X(12), 29, z0 - 2, PAL.snow, MI);
-  vb.fillGrid(X(11), 28, z0 - 2, X(13), 29, z0 - 1, PAL.indigoDark, MI);
+  vb.fillGrid(X(9), 30, z0 - 4, X(15), 31, z0 + 1, PAL.creamDark, MS);
+  vb.fillGrid(X(10), 31, z0 - 4, X(12), 32, z0 - 2, PAL.snow, MI);
+  vb.fillGrid(X(11), 31, z0 - 2, X(13), 32, z0 - 1, PAL.indigoDark, MI);
 
   // --- Front porch: deck, posts, rails, firewood under the eaves, a warm bracket lantern ---
   for (let gx = x0; gx < x1; gx++) {
     vb.fillGrid(gx, 0, z1, gx + 1, 1, z1 + 4, ((gx - x0) >> 1) % 2 === 0 ? PAL.plank : PAL.timberLight, MI);
   }
   for (const px of [x0, x1 - 1]) {
-    vb.fillGrid(px, 1, z1 + 3, px + 1, 11, z1 + 4, PAL.timberDark, MI);
+    vb.fillGrid(px, 1, z1 + 3, px + 1, 14, z1 + 4, PAL.timberDark, MI);
     vb.fillGrid(px, 3, z1, px + 1, 4, z1 + 3, PAL.timber, MI); // side rail
     vb.fillGrid(px, 1, z1 + 1, px + 1, 3, z1 + 2, PAL.timber, MI);
   }
@@ -1827,8 +1830,8 @@ function sculptCabin(ctx: SculptCtx): void {
       vb.setCell(gx, gy, z1 + 3, end ? PAL.plank : PAL.timberLight, MI);
     }
   }
-  vb.setCell(X(14), 8, z1 + 1, PAL.timberDark, MI); // bracket lantern beside the door
-  vb.setCell(X(14), 7, z1 + 1, PAL.warmGlow, EM);
+  vb.setCell(X(14), 10, z1 + 1, PAL.timberDark, MI); // bracket lantern beside the door
+  vb.setCell(X(14), 9, z1 + 1, PAL.warmGlow, EM);
   planter(ctx, x0 + 1, 0, z1 + 5, 6, true, [PAL.rose, PAL.roseLight, PAL.crystalPale]);
   planter(ctx, x1 - 7, 0, z1 + 5, 6, true, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
 
@@ -1914,8 +1917,8 @@ interface WalkPatch {
   height: (x: number, z: number) => number;
 }
 
-const MAIN_BRIDGE = { x0: 24, len: 12, z0: 39, z1: 46, profile: [0, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 0] };
-const T1_BRIDGE = { x0: 19, len: 10, z0: -20, z1: -15, profile: [0, 1, 1, 1, 1, 1, 1, 1, 1, 0] };
+const MAIN_BRIDGE = { x0: 24, len: 12, z0: 38, z1: 47, profile: [0, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 0] };
+const T1_BRIDGE = { x0: 19, len: 10, z0: -21, z1: -14, profile: [0, 1, 1, 1, 1, 1, 1, 1, 1, 0] };
 
 function sculptArchBridge(
   ctx: SculptCtx,
@@ -2038,11 +2041,11 @@ function sculptToys(ctx: SculptCtx): void {
   vb.fillGrid(60, -3, 22, 63, -1, 25, PAL.creamLight, MS);
   vb.fillGrid(59, -1, 20, 61, 0, 21, PAL.snow, MI);
 
-  // Plaza planters + lamp posts set back on the diagonals (clear of the pet patrol ring)
+  // Plaza planters + lamp posts set back on the diagonals (clear of the wider promenade & patrol ring)
   const pcx = G(PLAZA.x);
   const pcz = G(PLAZA.z);
-  planter(ctx, pcx - 17, 0, pcz - 14, 6, false, [PAL.rose, PAL.crystalPale, PAL.roseLight]);
-  planter(ctx, pcx + 14, 0, pcz - 14, 6, false, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
+  planter(ctx, pcx - 20, 0, pcz - 16, 6, false, [PAL.rose, PAL.crystalPale, PAL.roseLight]);
+  planter(ctx, pcx + 17, 0, pcz - 16, 6, false, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
 }
 
 /**
@@ -2090,9 +2093,9 @@ function sculptBuildersWing(ctx: SculptCtx): void {
     boulder(ctx, cx + 18, 0, cz + 6, 2, PAL.slateLight, PAL.slate);
   }
 
-  // --- Short glowing crystal-lantern bridge back to the promenade ---
-  const bx0 = G(AX) - 3;
-  const bx1 = G(AX) + 3;
+  // --- Generous glowing crystal-lantern bridge back to the promenade ---
+  const bx0 = G(AX) - 4;
+  const bx1 = G(AX) + 4;
   const bz0 = G(WING_BRIDGE.z0);
   const bz1 = G(WING_BRIDGE.z1);
   for (let gz = bz0; gz < bz1; gz++) {
@@ -2205,18 +2208,18 @@ function treeAllowed(x: number, z: number): boolean {
   if (ell(x, z, FORGE.x + 0.8, FORGE.z + 1.4, 6.2, 5.4) > 0) return false; // forge + smithy yard
   if (ell(x, z, 9, 4.6, 6.0, 5.4) > 0) return false; // cove lagoon + shore
   if (inRect(x, z, -9.6, 13.6, 6.4, 16.4)) return false; // open promenade, fountain plinth, footbridge
-  if (Math.hypot(x - DOME.x, z - DOME.z) < 4.2) return false;
+  if (Math.hypot(x - DOME.x, z - DOME.z) < 4.6) return false;
   if (Math.hypot(x - QUARRY.x, z - QUARRY.z) < 5.2) return false;
   if (inRect(x, z, 8.6, 18.6, -13.0, -3.0)) return false; // clocktower + market
-  if (inRect(x, z, AX - 4.2, AX + 4.2, -11.2, 1.4)) return false; // grand stairs + aurora arch overlook
+  if (inRect(x, z, AX - 4.4, AX + 4.4, -11.2, 1.4)) return false; // grand stairs + aurora arch overlook
   if (Math.hypot(x - 3.2 - WX, z + 9.7) < 2.6) return false; // spring
   if (inRect(x, z, WX + 1.6, WX + 5.4, -8.8, 1.4)) return false; // cascades
   if (inRect(x, z, -11.1, -5.8, -3.3, 2.1)) return false; // snowman trio glade
   if (inRect(x, z, -0.8, 4.8, -14.5, -10.6)) return false; // summit stairs
-  if (inRect(x, z, 12.6, 15.9, -4.4, 0.8)) return false; // east stairs
+  if (inRect(x, z, 12.4, 16.1, -4.4, 0.8)) return false; // east stairs
   if (Math.hypot(x - SUMMIT.x, z - SUMMIT.z) < 3.1) return false; // summit crag
   if (inRect(x, z, -12.0, -5.8, -17.2, -8.4)) return false; // Bridge to Completion landing + Hero Overlook sightline
-  for (const p of PATHS) if (polyDist(x, z, p) < 1.2) return false;
+  for (const p of PATHS) if (polyDist(x, z, p) < 1.55) return false;
   return true;
 }
 
@@ -2257,8 +2260,8 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
       const x = (ix + 0.5) * cell + (hash3(ix, 23, iz) - 0.5) * 1.4;
       const z = (iz + 0.5) * cell + (hash3(ix, 29, iz) - 0.5) * 1.4;
       if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.5)) continue;
-      if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 1.6)) continue;
-      if (hash3(ix, 31, iz) > (ultra ? 0.96 : 0.3)) continue;
+      if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 1.9)) continue;
+      if (hash3(ix, 31, iz) > (ultra ? 0.68 : 0.22)) continue;
       const sf = surfaceAt(x, z);
       let size = 1 + Math.floor(hash3(ix, 37, iz) * 2.6);
       if (z > 7.5) continue;
@@ -2617,22 +2620,22 @@ function sculptLanternGarlands(vb: VoxelBuilder): void {
     vb.setCell(gx, base + h, gz, PAL.gold, GDM);
     vb.fillGrid(gx, base + h - 2, gz, gx + 1, base + h, gz + 1, PAL.roseGold, EM);
   };
-  // Plaza ring
+  // Plaza ring (tall airy festival lanterns framing the widened plaza well above Violet & chase camera)
   const pcx = G(PLAZA.x);
   const pcz = G(PLAZA.z);
-  const c: [number, number][] = [[pcx - 13, pcz - 13], [pcx + 12, pcz - 13], [pcx + 12, pcz + 12], [pcx - 13, pcz + 12]];
-  for (const [gx, gz] of c) post(gx, gz, 0, 13);
+  const c: [number, number][] = [[pcx - 19, pcz - 19], [pcx + 18, pcz - 19], [pcx + 18, pcz + 18], [pcx - 19, pcz + 18]];
+  for (const [gx, gz] of c) post(gx, gz, 0, 17);
   for (let i = 0; i < 4; i++) {
     const a = c[i];
     const b = c[(i + 1) % 4];
-    garland(a[0], a[1], b[0], b[1], 12, 3);
+    garland(a[0], a[1], b[0], b[1], 16, 2);
   }
-  // Lagoon footbridge rails
+  // Lagoon footbridge rails (raised overhead for clear Explore sightlines)
   const { x0, len, z0, z1 } = MAIN_BRIDGE;
   for (const gz of [z0 - 1, z1]) {
-    post(x0 - 1, gz, 0, 10);
-    post(x0 + len, gz, 0, 10);
-    garland(x0 - 1, gz, x0 + len, gz, 9, 2);
+    post(x0 - 1, gz, 0, 13);
+    post(x0 + len, gz, 0, 13);
+    garland(x0 - 1, gz, x0 + len, gz, 12, 2);
   }
 }
 
@@ -3032,6 +3035,7 @@ export interface ProgressionWorldSpec {
 export interface FrostcrystalIslandSpec extends IslandSpec {
   progression: ProgressionWorldSpec;
   walkMap: WalkMap;
+  chunkController: ChunkedMeshController;
 }
 
 const PROGRESSION_FX_VERTEX = /* glsl */ `
@@ -3544,7 +3548,7 @@ export function buildFrostcrystalIsland(
     bridgeWalkPatch(T1_BRIDGE, G(T1)),
     { x0: cx0 * U, x1: cx1 * U, z0: cz1 * U, z1: (cz1 + 4) * U, height: () => U },
     // Builder's crystal-lantern bridge: flush deck between the amethyst kerbs
-    { x0: AX - 0.5, x1: AX + 0.5, z0: WING_BRIDGE.z0, z1: WING_BRIDGE.z1, height: () => 0 },
+    { x0: AX - 0.75, x1: AX + 0.75, z0: WING_BRIDGE.z0, z1: WING_BRIDGE.z1, height: () => 0 },
   ];
   const walkHeightAt = (x: number, z: number): number => {
     for (const p of walkPatches) {
@@ -3612,11 +3616,11 @@ export function buildFrostcrystalIsland(
   }
   const patrolGraph: PatrolGraphSpec = { nodes, edges: PATROL_EDGES, verified: issues.length === 0, issues };
 
-  // ===== 5) Craft pass + InstancedMesh build =====
+  // ===== 5) Craft pass + spatially chunked InstancedMesh build =====
   if (ultra) vb.finishDetail({ ao: true, cull: true, isSolidExternal: solidExt });
   else vb.finishDetail({ cull: true, isSolidExternal: solidExt });
   vb.addPremergedBoxes(terrain.boxes);
-  const built = vb.build('frostcrystal-island');
+  const built = vb.build('frostcrystal-island', { chunkSize: WORLD_CHUNK_SIZE });
   built.group.position.setScalar(U / 2); // cell g spans [g, g + 1] * U
   rootGroup.add(built.group);
 
@@ -3628,8 +3632,8 @@ export function buildFrostcrystalIsland(
   roofGroup.add(propFrom(pb, { name: 'cabin-roof-mesh' }));
   const cabinX = ((CABIN.x0 + CABIN.x1) / 2) * U;
   const cabinZ = ((CABIN.z0 + CABIN.z1) / 2) * U;
-  const roofCollider = invisibleBox(6.6, 3.6, 6.1);
-  roofCollider.position.set(cabinX, 4.3, cabinZ + 0.5);
+  const roofCollider = invisibleBox(6.6, 3.8, 6.1);
+  roofCollider.position.set(cabinX, 5.0, cabinZ + 0.5);
   roofCollider.userData = { cabinRoof: true };
   roofGroup.add(roofCollider);
   rootGroup.add(roofGroup);
@@ -3945,9 +3949,9 @@ export function buildFrostcrystalIsland(
       icon: '🕰️',
       color: '#fbbf24',
       hex: PAL.gold,
-      pos: [TOWER.x + 4.6, T1 + 4.6, TOWER.z + 2.8],
-      box: [TOWER.x + 2.1, T1 + 7.2, TOWER.z + 1.2, 8.6, 14.6, 5.8],
-      look: [TOWER.x + 1.4, T1 + 5.2, TOWER.z + 1.0],
+      pos: [TOWER.x + 4.6, T1 + 5.6, TOWER.z + 2.8],
+      box: [TOWER.x + 2.1, T1 + 7.8, TOWER.z + 1.2, 8.6, 15.8, 5.8],
+      look: [TOWER.x + 1.4, T1 + 5.8, TOWER.z + 1.0],
       az: 0.24,
       dist: 27,
     },
@@ -3987,8 +3991,8 @@ export function buildFrostcrystalIsland(
       icon: '🎨',
       color: '#f472b6',
       hex: PAL.rose,
-      pos: [cabinX, 7.7, cabinZ - 0.3],
-      box: [cabinX, 1.2, cabinZ + 0.7, 6, 2.4, 5.6],
+      pos: [cabinX, 8.5, cabinZ - 0.3],
+      box: [cabinX, 1.5, cabinZ + 0.7, 6, 3.0, 5.6],
       look: [cabinX + 1.6, 1.8, cabinZ + 0.6],
       az: 0.12,
       dist: 19,
@@ -4085,11 +4089,11 @@ export function buildFrostcrystalIsland(
     rootGroup,
     landmarks,
     stationVeils: [
-      { arenaIndex: 1, base: [FORGE.x + 0.4, T1, FORGE.z + 0.2], extent: [4.7, 8.0, 4.0] },
-      { arenaIndex: 2, base: [TOWER.x + 1.6, T1, TOWER.z + 1.0], extent: [5.4, 15.8, 4.2] },
+      { arenaIndex: 1, base: [FORGE.x + 0.4, T1, FORGE.z + 0.2], extent: [4.8, 8.8, 4.2] },
+      { arenaIndex: 2, base: [TOWER.x + 1.6, T1, TOWER.z + 1.0], extent: [5.4, 17.0, 4.2] },
       { arenaIndex: 3, base: [QUARRY.x, 0, QUARRY.z - 0.4], extent: [4.3, 5.0, 3.9] },
-      { arenaIndex: 4, base: [DOME.x, 0, DOME.z], extent: [3.6, 4.8, 3.6] },
-      { arenaIndex: 5, base: [cabinX, 0, cabinZ + 0.3], extent: [4.5, 7.2, 4.3] },
+      { arenaIndex: 4, base: [DOME.x, 0, DOME.z], extent: [3.9, 5.2, 3.9] },
+      { arenaIndex: 5, base: [cabinX, 0, cabinZ + 0.3], extent: [4.5, 8.0, 4.3] },
     ],
     disposables,
   });
@@ -4142,18 +4146,19 @@ export function buildFrostcrystalIsland(
       closedPos: new THREE.Vector3(0, 0, 0),
       openPos: roofOpen,
       hitCollider: roofCollider,
-      pillAnchor: new THREE.Vector3(cabinX, 6.9, CABIN.z1 * U + 0.1),
+      pillAnchor: new THREE.Vector3(cabinX, 7.7, CABIN.z1 * U + 0.1),
       cameraPos: new THREE.Vector3(cutTarget.x + 2.4, cutTarget.y + 14.5, cutTarget.z + 9.5),
       cameraTarget: cutTarget,
     },
     toys,
     patrolGraph,
     walkMap,
+    chunkController: built.chunkController!,
     walkHeightAt,
     cascades,
     fx: {
-      chimneySmoke: new THREE.Vector3((CABIN.x0 + 12) * U, 7.4, (CABIN.z0 - 1.5) * U),
-      forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T1 + 7.4, FORGE.z - 1.6),
+      chimneySmoke: new THREE.Vector3((CABIN.x0 + 12) * U, 8.2, (CABIN.z0 - 1.5) * U),
+      forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T1 + 8.15, FORGE.z - 1.6),
       cocoaSteam,
       fireflyCenter: new THREE.Vector3(DOME.x, 1.5, DOME.z),
       fireflyRadius: 1.9,

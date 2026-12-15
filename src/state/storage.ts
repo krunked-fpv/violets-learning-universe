@@ -8,6 +8,8 @@ import {
 
 export type QualityTierSetting = 'auto' | 'ultra-4k' | 'tablet-cozy' | '2d-safe';
 export type ResolvedQualityTier = 'ultra-4k' | 'tablet-cozy' | '2d-safe';
+export type RenderDistanceSetting = 4 | 8 | 16;
+export const RENDER_DISTANCES = [4, 8, 16] as const;
 export type SkyMode = 'day' | 'aurora';
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
 
@@ -135,6 +137,7 @@ export interface UniverseState {
   signOffs: Record<SignOffDay, boolean>;
   skyMode: SkyMode;
   qualityTier: QualityTierSetting;
+  renderDistance: RenderDistanceSetting;
   sfxMuted: boolean;
   /** Compact 256-char palette index string for 16x16 Voxel Mosaic easel */
   mosaicPixels: string;
@@ -234,6 +237,7 @@ export function createDefaultState(
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
     skyMode: 'aurora',
     qualityTier: 'auto',
+    renderDistance: 8,
     sfxMuted: false,
     mosaicPixels: createStarterMosaic(),
     dailyBoards: createEmptyDailyBoards(),
@@ -492,6 +496,11 @@ export function sanitizeState(raw: unknown): UniverseState {
       ? r.qualityTier
       : 'auto';
 
+  const renderDistance: RenderDistanceSetting =
+    r.renderDistance === 4 || r.renderDistance === 8 || r.renderDistance === 16
+      ? r.renderDistance
+      : 8;
+
   const skyMode: SkyMode = r.skyMode === 'day' || r.skyMode === 'aurora' ? r.skyMode : 'aurora';
 
   const lastActiveDate =
@@ -543,6 +552,7 @@ export function sanitizeState(raw: unknown): UniverseState {
     signOffs,
     skyMode,
     qualityTier,
+    renderDistance,
     sfxMuted: Boolean(r.sfxMuted),
     mosaicPixels: mosaic,
     dailyBoards,

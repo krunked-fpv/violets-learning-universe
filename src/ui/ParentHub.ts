@@ -3,6 +3,7 @@ import {
   createEmptyCoachRadar,
   type CoachRadarData,
   type QualityTierSetting,
+  type RenderDistanceSetting,
   type ResolvedQualityTier,
   type SignOffDay,
   type UniverseState,
@@ -22,6 +23,7 @@ export interface ParentHubCallbacks {
   getGpuInfo?: () => ParentHubGpuInfo | null;
   onToggleSignOff: (day: SignOffDay) => void;
   onChangeQualityTier: (tier: QualityTierSetting) => void;
+  onChangeRenderDistance?: (distance: RenderDistanceSetting) => void;
   /** Master audio (same as the top-right Speaker icon) */
   onToggleSfx?: () => void;
   /** Per-device Music / SFX channel mix (persisted in localStorage) */
@@ -352,6 +354,24 @@ export function mountParentHub(
                   )
                   .join('')}
               </div>
+              <div class="render-dist-block">
+                <div class="card-tag render-dist-tag">RENDER DISTANCE (EXPLORE)</div>
+                <div class="tier-btn-row" role="group" aria-label="Explore Render Distance">
+                  ${(
+                    [
+                      { id: 4, label: 'Near · 4×' },
+                      { id: 8, label: 'Mid · 8×' },
+                      { id: 16, label: 'Far · 16×' },
+                    ] as { id: RenderDistanceSetting; label: string }[]
+                  )
+                    .map(
+                      (d) => `
+                    <button type="button" class="pill-btn ${state.renderDistance === d.id ? 'gold' : 'secondary'}" data-render-distance="${d.id}" aria-pressed="${state.renderDistance === d.id}">${d.label}</button>
+                  `,
+                    )
+                    .join('')}
+                </div>
+              </div>
               ${renderGpuRowHtml()}
             </section>
 
@@ -470,6 +490,16 @@ export function mountParentHub(
       btn.addEventListener('click', () => {
         sfx.playTap();
         cb.onChangeQualityTier(btn.dataset.tier as QualityTierSetting);
+        render();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-render-distance]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = Number(btn.dataset.renderDistance) as RenderDistanceSetting;
+        if (next !== 4 && next !== 8 && next !== 16) return;
+        sfx.playTap();
+        cb.onChangeRenderDistance?.(next);
         render();
       });
     });

@@ -86,8 +86,8 @@ const EM: VoxelAddOptions = { material: 'emissive', detail: 'micro' };
 let wingMaterial: THREE.MeshStandardMaterial | null = null;
 function getIceWingMaterial(): THREE.MeshStandardMaterial {
   if (!wingMaterial) {
-    wingMaterial = createPropMaterial({ transparent: true, opacity: 0.62, roughness: 0.25 });
-    wingMaterial.side = THREE.DoubleSide;
+    wingMaterial = createPropMaterial({ transparent: true, opacity: 0.66, roughness: 0.25 });
+    wingMaterial.side = THREE.FrontSide;
   }
   return wingMaterial;
 }
@@ -289,9 +289,9 @@ function buildPip(body: THREE.Group, tail: THREE.Group): PetBuild {
     eyes: eyes(body, [0, 14, 7], 2, 2, 3, 0x1e1033),
     parts: { tail },
     heightCells: 23,
-    scale: 1.2,
+    scale: 0.68,
     walkSpeed: 1.5,
-    hopHeight: 0.34,
+    hopHeight: 0.28,
   };
 }
 
@@ -354,7 +354,7 @@ function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
     eyes: eyes(body, [0, 8, 9], 3, 2, 3, 0x1e1033),
     parts: { tail, gills },
     heightCells: 12,
-    scale: 1.5,
+    scale: 1.24,
     walkSpeed: 0.95,
     hopHeight: 0.14,
   };
@@ -419,9 +419,9 @@ function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
     eyes: eyeMesh,
     parts: { head, wingL: wing(-1), wingR: wing(1) },
     heightCells: 25,
-    scale: 1.2,
+    scale: 0.64,
     walkSpeed: 1.05,
-    hopHeight: 0.26,
+    hopHeight: 0.22,
   };
 }
 
@@ -481,7 +481,7 @@ function buildWaddles(body: THREE.Group, wings: THREE.Group): PetBuild {
     eyes: eyes(body, [0, 17, 5], 1, 2, 2, 0x0f172a),
     parts: { wingL: flipper(-1), wingR: flipper(1) },
     heightCells: 25,
-    scale: 1.26,
+    scale: 0.64,
     walkSpeed: 0.85,
     hopHeight: 0.1,
   };
@@ -541,9 +541,9 @@ function buildClover(body: THREE.Group, tail: THREE.Group): PetBuild {
     eyes: eyes(body, [0, 13, 7], 2, 2, 3, 0x1e1033),
     parts: { tail, ears },
     heightCells: 26,
-    scale: 1.2,
+    scale: 0.64,
     walkSpeed: 1.3,
-    hopHeight: 0.42,
+    hopHeight: 0.34,
   };
 }
 
@@ -641,9 +641,9 @@ function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
     eyes: eyes(body, [0, 14, 8], 2, 2, 3, 0x2e1065, { sclera: 0xffffff }),
     parts: { tail, wingL: wing(-1), wingR: wing(1) },
     heightCells: 21,
-    scale: 1.25,
+    scale: 0.74,
     walkSpeed: 1.15,
-    hopHeight: 0.3,
+    hopHeight: 0.26,
   };
 }
 
@@ -703,7 +703,7 @@ export function createVoxelPet(
 
   // Click/tap collider so Violet can tap any pet to make it chirp & spin-hop!
   const hitCollider = new THREE.Mesh(
-    new THREE.SphereGeometry(Math.max(0.8, height * 0.62) / build.scale, 8, 8),
+    new THREE.SphereGeometry(Math.max(0.65, height * 0.68) / build.scale, 8, 8),
     new THREE.MeshBasicMaterial({ visible: false }),
   );
   hitCollider.position.set(0, (height * 0.5) / build.scale, 0);

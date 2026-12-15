@@ -64,6 +64,7 @@ export function encodeSyncCode(state: UniverseState): string {
     ],
     sk: state.skyMode === 'day' ? 'd' : 'a',
     qt: state.qualityTier,
+    rd: state.renderDistance,
     sm: state.sfxMuted ? 1 : 0,
     mx: state.mosaicPixels,
     db: {
@@ -195,6 +196,7 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
       },
       skyMode: parsed.sk === 'd' ? 'day' : 'aurora',
       qualityTier: parsed.qt as UniverseState['qualityTier'],
+      renderDistance: parsed.rd as UniverseState['renderDistance'],
       sfxMuted: Boolean(parsed.sm),
       mosaicPixels: typeof parsed.mx === 'string' ? parsed.mx : undefined,
       dailyBoards,

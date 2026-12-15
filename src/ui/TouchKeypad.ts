@@ -8,7 +8,63 @@ export interface TouchKeypadOptions {
   suffix?: string;
   submitLabel?: string;
   allowColon?: boolean;
+  /** Automatically inserts `:` as digits are entered (`930` -> `9:30`, `1215` -> `12:15`). */
+  autoColon?: boolean;
   onSubmit: (value: string) => void;
+}
+
+/**
+ * Pure key-step reducer for H:MM auto-colon entry (keyboard or keypad).
+ * - Typing digits auto-inserts `:` (`930` -> `9:30`, `1215` -> `12:15`).
+ * - Manual `:` works cleanly and never doubles (`9:30` -> `9:30`, `9::30` -> `9:30`).
+ * - Backspace removes a digit and strips any trailing `:` so editing never sticks.
+ */
+export function stepTimeInput(current: string, key: string): string {
+  if (key === 'clear') return '';
+  if (key === 'back') {
+    if (!current) return '';
+    let next = current.slice(0, -1);
+    if (next.endsWith(':')) next = next.slice(0, -1);
+    return next;
+  }
+  if (key === ':') {
+    if (!current || current.includes(':')) return current;
+    if (current.length === 1) return `${current}:`;
+    if (current.length === 2) {
+      const hr = Number(current);
+      if (hr >= 10 && hr <= 12) return `${current}:`;
+      return `${current[0]}:${current[1]}`;
+    }
+    return current;
+  }
+  if (/^[0-9]$/.test(key)) {
+    if (!current.includes(':')) {
+      if (current.length === 0 || current.length === 1) return current + key;
+      if (current.length === 2) return `${current[0]}:${current[1]}${key}`;
+      return current;
+    }
+    const [hr, min] = current.split(':');
+    if (min.length < 2) return `${hr}:${min}${key}`;
+    if (hr.length === 1 && min.length === 2) {
+      const candidateHr = Number(`${hr}${min[0]}`);
+      if (candidateHr >= 10 && candidateHr <= 12) {
+        return `${hr}${min[0]}:${min[1]}${key}`;
+      }
+    }
+    return current;
+  }
+  return current;
+}
+
+/** Formats a raw time entry string using the exact same auto-colon rules. */
+export function formatAutoColon(raw: string): string {
+  let acc = '';
+  for (const ch of raw.trim()) {
+    if (ch === ':' || /^[0-9]$/.test(ch)) {
+      acc = stepTimeInput(acc, ch);
+    }
+  }
+  return acc;
 }
 
 export interface TouchKeypadController {
@@ -29,6 +85,7 @@ export interface TouchKeypadController {
 export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadController {
   const maxDigits = opts.maxDigits ?? 3;
   const allowColon = Boolean(opts.allowColon);
+  const autoColon = Boolean(opts.autoColon && allowColon);
   let current = '';
 
   const root = document.createElement('div');
@@ -83,7 +140,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     }
     if (key === 'back') {
       sfx.playTap();
-      current = current.slice(0, -1);
+      current = autoColon ? stepTimeInput(current, 'back') : current.slice(0, -1);
       renderDisplay();
       return;
     }
@@ -97,7 +154,14 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       return;
     }
     if (key === ':') {
-      if (allowColon && !current.includes(':') && current.length >= 1) {
+      if (autoColon) {
+        const next = stepTimeInput(current, ':');
+        if (next !== current) {
+          sfx.playTap();
+          current = next;
+          renderDisplay();
+        }
+      } else if (allowColon && !current.includes(':') && current.length >= 1) {
         sfx.playTap();
         current += ':';
         renderDisplay();
@@ -105,6 +169,15 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       return;
     }
     if (/^[0-9]$/.test(key)) {
+      if (autoColon) {
+        const next = stepTimeInput(current, key);
+        if (next !== current) {
+          sfx.playTap();
+          current = next;
+          renderDisplay();
+        }
+        return;
+      }
       const limit = allowColon ? maxDigits + 1 : maxDigits;
       if (current.length < limit) {
         sfx.playTap();

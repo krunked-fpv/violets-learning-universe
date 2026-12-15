@@ -101,9 +101,9 @@ export function companionTarget(w: Walker): Vector3 {
   const p = w.position;
   // Stand just off the heel on wide ground. Tuck in single-file on narrow spans.
   const s = Math.sin(w.heading), c = Math.cos(w.heading);
-  for (const side of [1.2,-1.2,0]) {
-    const x = p.x - s*0.92 - c*side;
-    const z = p.z - c*0.92 + s*side;
+  for (const side of [0.95,-0.95,0]) {
+    const x = p.x - s*0.85 - c*side;
+    const z = p.z - c*0.85 + s*side;
     const h = w.map.height(x,z);
     if (Math.abs(h-p.y) <= 1) return new Vector3(x,h,z);
   }
@@ -114,14 +114,26 @@ export function companionTravel(distance: number, dt: number): number {
   return Math.min(distance, dt * Math.max(6, distance * 2));
 }
 
+export const GLIDE_GRAVITY = 3.2;
+export const NORMAL_GRAVITY = 17;
+export const GLIDE_MAX_DESCENT = -1.35;
+
 export class Walker {
   readonly position: Vector3;
   heading = Math.PI;
   lift = 0;
   velocity = 0;
   moving = false;
+  gliding = false;
+  /** Smooth 0..1 Crystal-Wing unfold factor driven by glide state. */
+  wingOpen = 0;
+  /** True on the exact tick Violet touches down after being airborne. */
+  justLanded = false;
+  /** True when the touch-down came out of a Crystal-Wing glide. */
+  landedFromGlide = false;
   private contact?: PlacedBlock;
   private path: Vector3[] = [];
+  private wasGliding = false;
 
   constructor(readonly map: WalkMap, readonly spawn: Vector3) {
     this.position = spawn.clone();
@@ -143,8 +155,14 @@ export class Walker {
 
   step(dt: number, dx: number, dz: number, glide: boolean): PlacedBlock | undefined {
     const p = this.position;
+    this.justLanded = false;
+    this.landedFromGlide = false;
     if (this.map.height(p.x, p.z) < -100) {
       p.copy(this.spawn);
+      this.lift = 0;
+      this.velocity = 0;
+      this.gliding = false;
+      this.wasGliding = false;
       this.stop();
     }
     if (dx || dz) this.path = [];
@@ -153,9 +171,15 @@ export class Walker {
       dx = goal.x - p.x;
       dz = goal.z - p.z;
     }
+    const wasAirborne = this.lift > 0.02;
+    const glideNow = glide && this.lift > 0.05 && this.velocity <= 1.2;
+    this.gliding = glideNow;
+    if (glideNow) this.wasGliding = true;
     const len = Math.hypot(dx, dz);
-    const travel = Math.min(dt * 4.6, goal ? len : Infinity);
+    const speed = glideNow ? 5.8 : 4.6;
+    const travel = Math.min(dt * speed, goal ? len : Infinity);
     this.moving = false;
+    const absYBefore = p.y + this.lift;
     if (len > 0.001) {
       this.heading = Math.atan2(dx, dz);
       const steps = Math.ceil(travel / 0.1);
@@ -163,17 +187,46 @@ export class Walker {
         const x = p.x + dx / len * travel / steps;
         const z = p.z + dz / len * travel / steps;
         const h = this.map.height(p.x, p.z);
-        if (Math.abs(this.map.height(x, p.z) - h) <= 1) p.x = x;
-        if (Math.abs(this.map.height(p.x, z) - this.map.height(p.x, p.z)) <= 1) p.z = z;
+        const hx = this.map.height(x, p.z);
+        const canCross = (nextH: number, curH: number): boolean => {
+          if (nextH < -100) return false; // Hard rim clamp: never enter the void!
+          if (Math.abs(nextH - curH) <= 1) return true;
+          // Airborne leap/glide: allow soaring off upper terraces onto lower valid ground
+          return this.lift > 0.05 && nextH <= absYBefore + 0.35;
+        };
+        if (canCross(hx, h)) p.x = x;
+        const curH = this.map.height(p.x, p.z);
+        const hz = this.map.height(p.x, z);
+        if (canCross(hz, curH)) p.z = z;
       }
       this.moving = true;
     }
     if (goal && Math.hypot(p.x-goal.x,p.z-goal.z) < 0.005) this.path.shift();
     const ground = this.map.height(p.x, p.z);
-    p.y = Math.max(ground - 0.02, p.y + (ground - p.y) * (1 - Math.exp(-24 * dt)));
-    this.velocity -= (glide && this.velocity < 0 ? 5 : 17) * dt;
+    if (this.lift > 0.05 && ground > -100 && Math.abs(ground - p.y) > 0.5) {
+      // Seamless altitude handoff when gliding across a terrace drop!
+      this.lift = Math.max(0, absYBefore - ground);
+      p.y = ground;
+    } else {
+      p.y = Math.max(ground - 0.02, p.y + (ground - p.y) * (1 - Math.exp(-24 * dt)));
+    }
+    const grav = glideNow ? GLIDE_GRAVITY : NORMAL_GRAVITY;
+    this.velocity -= grav * dt;
+    if (glideNow && this.velocity < GLIDE_MAX_DESCENT) {
+      this.velocity = Math.max(GLIDE_MAX_DESCENT, this.velocity + 24 * dt);
+      if (this.velocity < GLIDE_MAX_DESCENT) this.velocity = GLIDE_MAX_DESCENT;
+    }
     this.lift = Math.max(0, this.lift + dt * this.velocity);
+    const wingGoal = this.gliding && this.lift > 0.05 ? 1 : 0;
+    this.wingOpen += (wingGoal - this.wingOpen) * (1 - Math.exp(-dt * (wingGoal ? 16 : 11)));
+    if (this.wingOpen < 0.004 && !wingGoal) this.wingOpen = 0;
     if (this.lift > 0) return;
+    if (wasAirborne) {
+      this.justLanded = true;
+      this.landedFromGlide = this.wasGliding;
+    }
+    this.gliding = false;
+    this.wasGliding = false;
     this.velocity = 0;
     const block = this.map.blockAt(p.x, p.z);
     if (block === this.contact) return;

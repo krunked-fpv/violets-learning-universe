@@ -3,7 +3,7 @@ import { Walker, companionTravel, companionTarget } from './violetWalk';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { PlacedBlock, QualityTierSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
+import type { PlacedBlock, QualityTierSetting, RenderDistanceSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
 import { MOSAIC_PALETTE } from '../state/storage';
 import { icon } from '../ui/icons';
 import {
@@ -52,14 +52,45 @@ export interface VoxelEngineCallbacks {
   onVaultOpened?: () => void;
   /** The Crown Vault was tapped (unlocked = joyful sparkle burst, locked = shows what is still missing) */
   onTapVault?: (unlocked: boolean, builtCount: number) => void;
+  /** Violet unfolded her translucent Crystal Wings in mid-air */
+  onGlideStart?: () => void;
+  /** Violet touched down gently from a Crystal-Wing glide */
+  onGlideLand?: () => void;
+}
+
+export const FIRST_PERSON_FOV = 88;
+export const EXPLORE_CULL_RADIUS: Record<RenderDistanceSetting, number> = {
+  4: 15.5,
+  8: 27.5,
+  16: 120,
+};
+export const EXPLORE_FOG_RANGE: Record<RenderDistanceSetting, readonly [number, number]> = {
+  4: [7, 20],
+  8: [17, 35],
+  16: [48, 135],
+};
+
+/** Euclidean distance in XZ from point (x, z) to the closest point on a chunk's AABB (0 when inside). */
+export function chunkDistanceToPoint(
+  chunk: { readonly minX: number; readonly maxX: number; readonly minZ: number; readonly maxZ: number },
+  x: number,
+  z: number,
+): number {
+  const dx = x < chunk.minX ? chunk.minX - x : x > chunk.maxX ? x - chunk.maxX : 0;
+  const dz = z < chunk.minZ ? chunk.minZ - z : z > chunk.maxZ ? z - chunk.maxZ : 0;
+  return Math.hypot(dx, dz);
 }
 
 export interface VoxelEngineTelemetry {
   gear: CameraGear;
-  violet: { x: number; y: number; z: number; crowned: boolean } | null;
+  violet: { x: number; y: number; z: number; crowned: boolean; gliding: boolean } | null;
   petHome: boolean;
   tier: ResolvedQualityTier;
   skyMode: SkyMode;
+  renderDistance: RenderDistanceSetting;
+  totalChunks: number;
+  visibleChunks: number;
+  cameraFov: number;
   instanceCount: number;
   heroCount: number;
   microCount: number;
@@ -128,6 +159,12 @@ export interface VoxelEngineQaSceneSnapshot {
     readonly tx: number;
     readonly ty: number;
     readonly tz: number;
+    readonly fov: number;
+  };
+  readonly chunks: {
+    readonly total: number;
+    readonly visible: number;
+    readonly renderDistance: RenderDistanceSetting;
   };
 }
 
@@ -1387,6 +1424,10 @@ export class VoxelEngine {
   private qualitySetting: QualityTierSetting = 'auto';
   private activeTier: ResolvedQualityTier = 'ultra-4k';
   private skyMode: SkyMode = 'aurora';
+  private renderDistance: RenderDistanceSetting = 8;
+  private totalChunks = 0;
+  private visibleChunks = 0;
+  private wasGliding = false;
   private completedArenas = new Set<number>();
   private unlockedPets = new Set<string>(['pip']);
   private unlockedDecor = new Set<string>();
@@ -1403,8 +1444,8 @@ export class VoxelEngine {
   private rewards: WorldRewards = {};
   private keys = new Set<string>();
   private yaw = 0;
-  private pitch = 0.12;
-  private zoom = 6.4;
+  private pitch = 0.08;
+  private zoom = 5.6;
   private drag?: { x: number; y: number };
   private prompt?: HTMLButtonElement;
   private interact?: () => void;
@@ -1432,7 +1473,14 @@ export class VoxelEngine {
     this.container.closest('.universe-stage')?.classList.toggle('walking',this.exploring);
     this.clearInput();
     this.walker?.stop();
+    if (gear === 'explore-3p') {
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -0.22, 1.0);
+    } else if (gear === 'explore-1p') {
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -0.85, 1.32);
+    }
     if (this.controls) this.controls.enabled = !this.exploring && !gear.startsWith('swoop') && gear !== 'bridge-cinematic';
+    this.updateChunkCulling();
+    this.applyExploreFog();
     this.refreshPinVisibility();
     if (this.prompt) this.prompt.hidden = true;
     this.callbacks.onGear?.(gear);
@@ -1556,6 +1604,7 @@ export class VoxelEngine {
     callbacks: VoxelEngineCallbacks,
     initial: WorldRewards & {
       qualityTier: QualityTierSetting;
+      renderDistance?: RenderDistanceSetting;
       skyMode: SkyMode;
       completedArenas: number[];
       unlockedPets: string[];
@@ -1569,6 +1618,7 @@ export class VoxelEngine {
     this.callbacks = callbacks;
     this.rewards = initial;
     this.qualitySetting = initial.qualityTier;
+    this.renderDistance = initial.renderDistance ?? 8;
     this.skyMode = initial.skyMode;
     this.completedArenas = new Set(initial.completedArenas);
     this.unlockedPets = new Set(initial.unlockedPets);
@@ -1604,10 +1654,22 @@ export class VoxelEngine {
     const pos = this.buildMode ? this.characters?.root.position : this.walker?.position;
     return {
       gear: this.gear,
-      violet: pos ? { x: pos.x, y: pos.y + (this.buildMode ? 0 : this.walker?.lift ?? 0), z: pos.z, crowned: !!this.rewards.crownEquipped } : null,
+      violet: pos
+        ? {
+            x: pos.x,
+            y: pos.y + (this.buildMode ? 0 : this.walker?.lift ?? 0),
+            z: pos.z,
+            crowned: !!this.rewards.crownEquipped,
+            gliding: !this.buildMode && Boolean(this.walker?.gliding),
+          }
+        : null,
       petHome: !!this.rewards.petHome,
       tier: this.activeTier,
       skyMode: this.skyMode,
+      renderDistance: this.renderDistance,
+      totalChunks: this.totalChunks,
+      visibleChunks: this.visibleChunks,
+      cameraFov: Math.round((this.camera?.fov ?? 44) * 10) / 10,
       instanceCount: t?.instanceCount ?? 0,
       heroCount: t?.heroCount ?? 0,
       microCount: t?.microCount ?? 0,
@@ -1724,7 +1786,8 @@ export class VoxelEngine {
 
   /** Strictly read-only viewport projections & live scene metrics for QA observation. */
   public getQaSceneSnapshot(): VoxelEngineQaSceneSnapshot {
-    const emptyCam = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 };
+    const emptyCam = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0, fov: 44 };
+    const chunkInfo = { total: this.totalChunks, visible: this.visibleChunks, renderDistance: this.renderDistance };
     const offScreen: QaProjectedPoint = { x: -1, y: -1, onScreen: false };
 
     if (this.activeTier === '2d-safe' && this.fallbackCanvas) {
@@ -1753,6 +1816,7 @@ export class VoxelEngine {
         mosaicPixels: this.mosaicPixels,
         render: this.renderQaState(),
         camera: emptyCam,
+        chunks: chunkInfo,
       };
     }
 
@@ -1772,6 +1836,7 @@ export class VoxelEngine {
         mosaicPixels: this.mosaicPixels,
         render: this.renderQaState(),
         camera: emptyCam,
+        chunks: chunkInfo,
       };
     }
 
@@ -1867,8 +1932,25 @@ export class VoxelEngine {
         tx: Math.round((tgt?.x ?? 0) * 100) / 100,
         ty: Math.round((tgt?.y ?? 0) * 100) / 100,
         tz: Math.round((tgt?.z ?? 0) * 100) / 100,
+        fov: Math.round(cam.fov * 10) / 10,
       },
+      chunks: chunkInfo,
     };
+  }
+
+  public setRenderDistance(distance: RenderDistanceSetting): void {
+    this.renderDistance = distance;
+    this.updateChunkCulling();
+    this.applyExploreFog();
+    this.loop.requestFrame();
+  }
+
+  public getRenderDistance(): RenderDistanceSetting {
+    return this.renderDistance;
+  }
+
+  public getCameraFov(): number {
+    return this.camera?.fov ?? 44;
   }
 
   public setQualityTier(setting: QualityTierSetting): void {
@@ -2400,6 +2482,8 @@ export class VoxelEngine {
     const island = buildFrostcrystalIsland(this.mosaicPixels, { lod: ultra ? 'ultra' : 'cozy' });
     scene.add(island.group);
     this.island = island;
+    this.totalChunks = island.chunkController.totalChunks;
+    this.visibleChunks = island.chunkController.totalChunks;
 
     // 12x12x8 Minecraft Build Terrace, seated flush on the island's sculpted Builder's Wing (3 batches including grid)
     const terrace = new BuildTerrace3D(ultra);
@@ -2425,7 +2509,13 @@ export class VoxelEngine {
     this.walker = new Walker(island.walkMap, island.patrolGraph.nodes[13]);
     this.characters = new CharacterBatch(this.pets);
     this.addFx(scene, this.characters.mesh);
-    this.engineDisposables.push(this.characters.mesh);
+    scene.add(this.characters.firstPersonMesh, this.characters.wingsMesh);
+    this.engineDisposables.push(
+      this.characters.mesh,
+      this.characters.firstPersonMesh,
+      this.characters.wingsMesh,
+      this.characters.wingsMesh.material,
+    );
     const prompt = document.createElement('button');
     prompt.className = 'walk-prompt glass-capsule';
     prompt.hidden = true;
@@ -3791,7 +3881,7 @@ export class VoxelEngine {
     const isDay = this.skyMode === 'day';
     const pal = SKY[this.skyMode];
     this.scene.background = new THREE.Color(pal.fog);
-    this.scene.fog = new THREE.FogExp2(pal.fog, pal.fogDensity);
+    this.applyExploreFog();
     if (this.renderer) this.renderer.toneMappingExposure = pal.exposure;
 
     if (this.skyUniforms) {
@@ -3948,19 +4038,68 @@ export class VoxelEngine {
     this.setGear(this.gear === 'explore-3p' ? 'explore-1p' : 'explore-3p');
   }
 
+  private applyExploreFog(): void {
+    if (!this.scene) return;
+    const pal = SKY[this.skyMode];
+    if (this.exploring) {
+      const [near, far] = EXPLORE_FOG_RANGE[this.renderDistance];
+      if (this.scene.fog instanceof THREE.Fog) {
+        this.scene.fog.color.setHex(pal.fog);
+        this.scene.fog.near = near;
+        this.scene.fog.far = far;
+      } else {
+        this.scene.fog = new THREE.Fog(pal.fog, near, far);
+      }
+    } else {
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.color.setHex(pal.fog);
+        this.scene.fog.density = pal.fogDensity;
+      } else {
+        this.scene.fog = new THREE.FogExp2(pal.fog, pal.fogDensity);
+      }
+    }
+  }
+
+  private updateChunkCulling(): void {
+    const island = this.island;
+    if (!island) {
+      this.totalChunks = 0;
+      this.visibleChunks = 0;
+      return;
+    }
+    const cc = island.chunkController;
+    this.totalChunks = cc.totalChunks;
+    if (!this.exploring || !this.walker) {
+      const res = cc.showAll();
+      this.visibleChunks = res.visibleChunks;
+      for (const sat of island.satellites) sat.group.visible = true;
+      return;
+    }
+    const radius = EXPLORE_CULL_RADIUS[this.renderDistance];
+    const vx = this.walker.position.x;
+    const vz = this.walker.position.z;
+    const res = cc.applyVisibility((chunk) => chunkDistanceToPoint(chunk, vx, vz) <= radius);
+    this.visibleChunks = res.visibleChunks;
+    for (const sat of island.satellites) {
+      sat.group.visible = Math.hypot(sat.basePos.x - vx, sat.basePos.z - vz) <= radius + 8;
+    }
+  }
+
   private walkPose(first: boolean) {
     const w = this.walker!;
     const target = w.position.clone();
-    target.y += w.lift + (first ? 1.39 : 1.05);
+    target.y += w.lift + (first ? 1.39 : 1.18);
     const back = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     if (first) {
       const pos = target.clone();
-      target.addScaledVector(back,-1);
-      target.y -= this.pitch;
+      const cosP = Math.cos(this.pitch);
+      const sinP = Math.sin(this.pitch);
+      target.addScaledVector(back, -cosP);
+      target.y -= sinP;
       return { pos, target };
     }
     const pos = target.clone().addScaledVector(back, this.zoom);
-    pos.y += this.zoom * (0.37 + this.pitch);
+    pos.y += this.zoom * (0.32 + this.pitch);
     // Raise the chase boom over rising terraces, even when walking downhill.
     for (let d = 0.5; d <= this.zoom; d += 0.25) {
       const h = w.map.height(target.x + back.x*d, target.z + back.z*d);
@@ -3982,15 +4121,47 @@ export class VoxelEngine {
       this.spawnEmotes(w.position, 1, 6);
       if (hit.type === 'star_bounce') this.petLift = 1.17;
     }
-    if (w.lift > 0 && this.keys.has(' ')) {
+    if (w.gliding && !this.wasGliding) {
+      this.callbacks.onGlideStart?.();
+    }
+    this.wasGliding = w.gliding;
+    if (w.gliding && w.lift > 0.05) {
       const p = w.position;
-      this.spawnParticle(p.x,p.y+w.lift,p.z,0,0.4,0,0.45,0.08,0xffe788,1,0,0);
+      const hx = Math.cos(w.heading);
+      const hz = -Math.sin(w.heading);
+      const colors = [0xf472b6, 0xd8b4fe, 0x9be7ff, 0xffe788];
+      for (const side of [-1, 1]) {
+        const tipX = p.x + hx * side * 0.95 + (Math.random() - 0.5) * 0.16;
+        const tipY = p.y + w.lift + 1.05 + (Math.random() - 0.5) * 0.18;
+        const tipZ = p.z + hz * side * 0.95 + (Math.random() - 0.5) * 0.16;
+        this.spawnParticle(
+          tipX, tipY, tipZ,
+          (Math.random() - 0.5) * 0.3, 0.25 + Math.random() * 0.3, (Math.random() - 0.5) * 0.3,
+          0.55, 0.09, colors[Math.floor(Math.random() * colors.length)],
+          0.4, 0.3, -0.35,
+        );
+      }
+    }
+    if (w.justLanded && w.landedFromGlide) {
+      const p = w.position;
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2 + Math.random() * 0.3;
+        const spd = 1.0 + Math.random() * 0.9;
+        this.spawnParticle(
+          p.x + Math.cos(ang) * 0.2, p.y + 0.08, p.z + Math.sin(ang) * 0.2,
+          Math.cos(ang) * spd, 0.45 + Math.random() * 0.35, Math.sin(ang) * spd,
+          0.5, 0.11, i % 2 === 0 ? 0xf7f5ff : 0xe9d5ff,
+          1.4, 1.8, 0.4,
+        );
+      }
+      this.callbacks.onGlideLand?.();
     }
     const first = this.gear === 'explore-1p';
     const {pos,target} = this.walkPose(first);
     const k = first ? 1 : 1 - Math.exp(-14*dt);
     this.camera!.position.lerp(pos,k);
     this.controls!.target.lerp(target,k);
+    this.updateChunkCulling();
     this.updatePrompt(island, w.position);
   }
 
@@ -4054,7 +4225,7 @@ export class VoxelEngine {
       const distance = delta.length();
       const step = companionTravel(distance,dt);
       const settling = visiting && home && !this.petRoute.length;
-      const size = pet.baseScale * (settling ? 0.46 : 1);
+      const size = pet.baseScale * (settling ? 0.72 : 1);
       pet.root.scale.setScalar(THREE.MathUtils.lerp(pet.root.scale.x,size,1-Math.exp(-dt*6)));
       if (step > 0) {
         pet.heading = Math.atan2(delta.x,delta.z);
@@ -4072,7 +4243,7 @@ export class VoxelEngine {
         this.spawnEmotes(pos.clone().setY(pos.y+pet.height*0.55),2,0);
       }
     }
-    this.characters?.update(w,t,this.gear === 'explore-1p',!!this.rewards.crownEquipped,home,this.buildMode);
+    this.characters?.update(w, t, this.gear === 'explore-1p', !!this.rewards.crownEquipped, home, this.buildMode, this.camera ?? undefined);
   }
 
   public igniteBeacon(finish: () => void): void {
@@ -4145,7 +4316,8 @@ export class VoxelEngine {
   private onPointerMove = (e: PointerEvent): void => {
     if (this.exploring && this.drag) {
       this.yaw -= (e.clientX - this.drag.x)*0.007;
-      this.pitch = THREE.MathUtils.clamp(this.pitch + (e.clientY-this.drag.y)*0.004,-0.22,1);
+      const [minP, maxP] = this.gear === 'explore-1p' ? [-0.85, 1.32] : [-0.22, 1.0];
+      this.pitch = THREE.MathUtils.clamp(this.pitch + (e.clientY-this.drag.y)*0.004, minP, maxP);
       this.drag = { x:e.clientX, y:e.clientY };
       return;
     }
@@ -4401,7 +4573,8 @@ export class VoxelEngine {
     if (this.renderer && this.camera) {
       const aspect = width / height;
       this.camera.aspect = aspect;
-      this.camera.fov = this.adaptiveFov(aspect);
+      this.camera.fov = this.gear === 'explore-1p' ? FIRST_PERSON_FOV : this.adaptiveFov(aspect);
+      this.camera.near = this.gear === 'explore-1p' ? 0.08 : 0.5;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(width, height);
       // Keep the whole archipelago framed while the player is still on the Hero Overlook
@@ -4824,6 +4997,24 @@ export class VoxelEngine {
     }
     if (controls.enabled && !this.camLerpPos) controls.update();
     else camera.lookAt(controls.target);
+
+    // Smoothly glide camera FoV (88° in 1st-person Cozy Walk, standard FoV otherwise) and near-plane
+    const targetFov = this.gear === 'explore-1p' ? FIRST_PERSON_FOV : this.adaptiveFov(camera.aspect);
+    const targetNear = this.gear === 'explore-1p' ? 0.08 : 0.5;
+    let projDirty = false;
+    if (Math.abs(camera.fov - targetFov) > 0.04) {
+      camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 12));
+      if (Math.abs(camera.fov - targetFov) <= 0.04) camera.fov = targetFov;
+      projDirty = true;
+    } else if (camera.fov !== targetFov) {
+      camera.fov = targetFov;
+      projDirty = true;
+    }
+    if (camera.near !== targetNear) {
+      camera.near = targetNear;
+      projDirty = true;
+    }
+    if (projDirty) camera.updateProjectionMatrix();
 
     // Sky follows the camera so the gradient and stars never parallax
     if (this.skyDome) this.skyDome.position.copy(camera.position);

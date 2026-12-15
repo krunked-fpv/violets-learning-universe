@@ -3,7 +3,14 @@ import { logClockSlip, logCoinSlip } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
-import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
+import {
+  createTouchKeypad,
+  formatAutoColon,
+  stepTimeInput,
+  type TouchKeypadController,
+} from '../ui/TouchKeypad';
+
+export { formatAutoColon, stepTimeInput };
 import {
   amPmClueWords,
   amPmHints,
@@ -35,10 +42,7 @@ function formatTime(h: number, m: number): string {
 }
 
 function normalizeTimeEntry(val: string): string {
-  if (val.includes(':')) return val;
-  if (val.length === 3) return `${val[0]}:${val.slice(1)}`;
-  if (val.length === 4) return `${val.slice(0, 2)}:${val.slice(2)}`;
-  return val;
+  return formatAutoColon(val);
 }
 
 /** Neutral time-entry placeholder: the shape of an answer, never a real time (zero answer leak). */
@@ -316,7 +320,7 @@ export function mountArena2ClockMarket(
         <div class="studio-card" data-pk="s1-read">
           <div class="studio-head">
             <h2>Read the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.readClocks.length}</span></h2>
-            <p>${ch.label} — type the time as <code>${TIME_ENTRY_PLACEHOLDER}</code> using the keypad or keyboard.</p>
+            <p>${ch.label} — type the numbers for <code>${TIME_ENTRY_PLACEHOLDER}</code> (510 &rarr; 5:10) — we add the <code>:</code> for you!</p>
           </div>
           ${clockTrack}
           <div class="clock-split glide-in ${solvedCls}" data-pk="read-${phaseIdx}">
@@ -528,6 +532,7 @@ export function mountArena2ClockMarket(
           placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
           allowColon: true,
+          autoColon: true,
           submitLabel: 'Check Time',
           onSubmit: (val) => {
             if (kit.beat.busy) return;
@@ -558,6 +563,7 @@ export function mountArena2ClockMarket(
           placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
           allowColon: true,
+          autoColon: true,
           submitLabel: 'Check Answer',
           onSubmit: (val) => {
             if (kit.beat.busy) return;

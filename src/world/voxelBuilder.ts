@@ -2,10 +2,41 @@ import * as THREE from 'three';
 import { MOSAIC_PALETTE } from '../state/storage';
 
 export const VOXEL_UNIT = 0.25;
+export const WORLD_CHUNK_SIZE = 6; // 6.0 world units = 24 fine voxels per X/Z spatial chunk
 export const MAX_MASONRY_VOXELS = 3; // <= 0.75u cap for stone/cliff masonry feel
 export const MAX_MERGE_VOXELS = 16;
 /** Cells are authored min-corner style: cell g spans [g, g+1] * VOXEL_UNIT once this shift is applied. */
 export const CELL_ORIGIN_SHIFT = VOXEL_UNIT / 2;
+
+export interface SpatialChunkMeta {
+  readonly id: number;
+  readonly cx: number;
+  readonly cz: number;
+  readonly centerX: number;
+  readonly centerZ: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly boxCount: number;
+}
+
+export interface ChunkVisibilityResult {
+  readonly totalChunks: number;
+  readonly visibleChunks: number;
+  readonly visibleInstances: number;
+  readonly changed: boolean;
+}
+
+export interface ChunkedMeshController {
+  readonly chunkSize: number;
+  readonly totalChunks: number;
+  readonly totalInstances: number;
+  readonly chunks: readonly SpatialChunkMeta[];
+  applyVisibility(isVisible: (chunk: SpatialChunkMeta) => boolean): ChunkVisibilityResult;
+  showAll(): ChunkVisibilityResult;
+  getVisibleChunks(): number;
+}
 
 /**
  * Uniforms shared by every voxel material so the engine can drive time-based water shimmer,
@@ -689,8 +720,9 @@ export class VoxelBuilder {
   /**
    * 3D Greedy-merges adjacent identical cells.
    * Masonry cells cap merged run spans to <= MAX_MASONRY_VOXELS (0.75u) per axis.
+   * When `chunkCells > 0`, runs never cross spatial chunk boundaries on X or Z.
    */
-  public computeMergedBoxes(): MergedVoxelBox[] {
+  public computeMergedBoxes(chunkCells = 0): MergedVoxelBox[] {
     const visited = new Set<number>();
     const sorted = Array.from(this.cells.values()).sort(
       (a, b) => a.gy - b.gy || a.gz - b.gz || a.gx - b.gx,
@@ -715,16 +747,25 @@ export class VoxelBuilder {
       if (visited.has(startKey)) continue;
 
       const maxSpan = cell.masonry ? MAX_MASONRY_VOXELS : MAX_MERGE_VOXELS;
+      const chunkX = chunkCells > 0 ? Math.floor(cell.gx / chunkCells) : 0;
+      const chunkZ = chunkCells > 0 ? Math.floor(cell.gz / chunkCells) : 0;
 
       // Expand along X
       let spanX = 1;
-      while (spanX < maxSpan && matches(cell, cell.gx + spanX, cell.gy, cell.gz)) {
+      while (
+        spanX < maxSpan &&
+        (chunkCells <= 0 || Math.floor((cell.gx + spanX) / chunkCells) === chunkX) &&
+        matches(cell, cell.gx + spanX, cell.gy, cell.gz)
+      ) {
         spanX++;
       }
 
       // Expand along Z
       let spanZ = 1;
-      outerZ: while (spanZ < maxSpan) {
+      outerZ: while (
+        spanZ < maxSpan &&
+        (chunkCells <= 0 || Math.floor((cell.gz + spanZ) / chunkCells) === chunkZ)
+      ) {
         for (let dx = 0; dx < spanX; dx++) {
           if (!matches(cell, cell.gx + dx, cell.gy, cell.gz + spanZ)) {
             break outerZ;
@@ -775,8 +816,13 @@ export class VoxelBuilder {
   /**
    * Builds InstancedMesh buckets and resets internal palette/cell buffers afterward
    * so consecutive calls are strictly deterministic.
+   * When `opts.chunkSize > 0`, partitions static voxel instances cleanly into spatial X/Z chunks
+   * backed by zero-extra-draw-call instance compaction (`chunkController`).
    */
-  public build(groupName = 'voxel-batch'): {
+  public build(
+    groupName = 'voxel-batch',
+    opts: { chunkSize?: number } = {},
+  ): {
     group: THREE.Group;
     heroMeshes: THREE.InstancedMesh[];
     microMeshes: THREE.InstancedMesh[];
@@ -787,8 +833,11 @@ export class VoxelBuilder {
     batchCount: number;
     materials: THREE.Material[];
     materialsByKind: Partial<Record<VoxelMaterialKind, THREE.Material[]>>;
+    chunkController?: ChunkedMeshController;
   } {
-    const mergedBoxes = this.computeMergedBoxes();
+    const chunkSize = opts.chunkSize ?? 0;
+    const chunkCells = chunkSize > 0 ? Math.max(1, Math.round(chunkSize / VOXEL_UNIT)) : 0;
+    const mergedBoxes = this.computeMergedBoxes(chunkCells);
     for (const b of this.premerged) mergedBoxes.push(b);
     const group = new THREE.Group();
     group.name = groupName;
@@ -798,12 +847,57 @@ export class VoxelBuilder {
     const materials: THREE.Material[] = [];
     const materialsByKind: Partial<Record<VoxelMaterialKind, THREE.Material[]>> = {};
 
-    const buckets = new Map<string, MergedVoxelBox[]>();
-    for (const box of mergedBoxes) {
+    // Spatial chunk assignment (when chunkSize > 0)
+    const chunkMetaList: SpatialChunkMeta[] = [];
+    const chunkKeyToId = new Map<string, number>();
+    const boxChunkIds: number[] = chunkSize > 0 ? new Array<number>(mergedBoxes.length) : [];
+    if (chunkSize > 0) {
+      const counts = new Map<string, { cx: number; cz: number; count: number }>();
+      for (const box of mergedBoxes) {
+        const cx = Math.floor((box.cx + CELL_ORIGIN_SHIFT) / chunkSize);
+        const cz = Math.floor((box.cz + CELL_ORIGIN_SHIFT) / chunkSize);
+        const key = `${cx},${cz}`;
+        const entry = counts.get(key);
+        if (entry) entry.count++;
+        else counts.set(key, { cx, cz, count: 1 });
+      }
+      const ordered = Array.from(counts.values()).sort((a, b) => a.cz - b.cz || a.cx - b.cx);
+      ordered.forEach((entry, id) => {
+        const key = `${entry.cx},${entry.cz}`;
+        chunkKeyToId.set(key, id);
+        chunkMetaList.push({
+          id,
+          cx: entry.cx,
+          cz: entry.cz,
+          centerX: (entry.cx + 0.5) * chunkSize,
+          centerZ: (entry.cz + 0.5) * chunkSize,
+          minX: entry.cx * chunkSize,
+          maxX: (entry.cx + 1) * chunkSize,
+          minZ: entry.cz * chunkSize,
+          maxZ: (entry.cz + 1) * chunkSize,
+          boxCount: entry.count,
+        });
+      });
+      for (let i = 0; i < mergedBoxes.length; i++) {
+        const box = mergedBoxes[i];
+        const cx = Math.floor((box.cx + CELL_ORIGIN_SHIFT) / chunkSize);
+        const cz = Math.floor((box.cz + CELL_ORIGIN_SHIFT) / chunkSize);
+        boxChunkIds[i] = chunkKeyToId.get(`${cx},${cz}`) ?? 0;
+      }
+    }
+
+    interface BucketEntry {
+      box: MergedVoxelBox;
+      chunkId: number;
+    }
+    const buckets = new Map<string, BucketEntry[]>();
+    for (let i = 0; i < mergedBoxes.length; i++) {
+      const box = mergedBoxes[i];
       const bKey = `${box.material}:${box.detail}`;
+      const entry: BucketEntry = { box, chunkId: chunkSize > 0 ? boxChunkIds[i] : 0 };
       const list = buckets.get(bKey);
-      if (list) list.push(box);
-      else buckets.set(bKey, [box]);
+      if (list) list.push(entry);
+      else buckets.set(bKey, [entry]);
     }
 
     const dummy = new THREE.Object3D();
@@ -811,10 +905,19 @@ export class VoxelBuilder {
     let heroCount = 0;
     let microCount = 0;
 
+    interface ManagedMesh {
+      inst: THREE.InstancedMesh;
+      allMatrices: Float32Array;
+      allColors: Float32Array;
+      slices: { chunkId: number; offset: number; count: number }[];
+    }
+    const managedMeshes: ManagedMesh[] = [];
+
     for (const matKind of MATERIAL_KINDS) {
       for (const detailKind of ['hero', 'micro'] as VoxelDetailKind[]) {
         const list = buckets.get(`${matKind}:${detailKind}`);
         if (!list || list.length === 0) continue;
+        if (chunkSize > 0) list.sort((a, b) => a.chunkId - b.chunkId);
 
         const geom = detailKind === 'hero' ? getHeroVoxelGeometry() : getMicroVoxelGeometry();
         const mat = createVoxelMaterial(matKind);
@@ -827,8 +930,18 @@ export class VoxelBuilder {
         inst.castShadow = castsShadow;
         inst.receiveShadow = matKind !== 'glass';
 
+        const slices: { chunkId: number; offset: number; count: number }[] = [];
+        let curChunk = -1;
         for (let i = 0; i < list.length; i++) {
-          const b = list[i];
+          const { box: b, chunkId } = list[i];
+          if (chunkSize > 0) {
+            if (chunkId !== curChunk) {
+              slices.push({ chunkId, offset: i, count: 1 });
+              curChunk = chunkId;
+            } else {
+              slices[slices.length - 1].count++;
+            }
+          }
           dummy.position.set(b.cx, b.cy, b.cz);
           dummy.rotation.set(0, 0, 0);
           dummy.scale.set(b.sx, b.sy, b.sz);
@@ -839,7 +952,20 @@ export class VoxelBuilder {
         }
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-        inst.computeBoundingSphere();
+        if (chunkSize > 0) {
+          // Dynamic chunk compaction changes inst.count without reallocating GPU buffers
+          inst.frustumCulled = false;
+          managedMeshes.push({
+            inst,
+            allMatrices: new Float32Array(inst.instanceMatrix.array as Float32Array),
+            allColors: inst.instanceColor
+              ? new Float32Array(inst.instanceColor.array as Float32Array)
+              : new Float32Array(list.length * 3),
+            slices,
+          });
+        } else {
+          inst.computeBoundingSphere();
+        }
 
         group.add(inst);
         if (detailKind === 'hero') {
@@ -852,6 +978,73 @@ export class VoxelBuilder {
       }
     }
 
+    const totalInstances = heroCount + microCount;
+    let chunkController: ChunkedMeshController | undefined;
+    if (chunkSize > 0) {
+      const totalChunks = chunkMetaList.length;
+      const lastMask = new Uint8Array(totalChunks).fill(1);
+      const nextMask = new Uint8Array(totalChunks);
+      let curVisibleChunks = totalChunks;
+      let curVisibleInstances = totalInstances;
+
+      const applyVisibility = (isVisible: (chunk: SpatialChunkMeta) => boolean): ChunkVisibilityResult => {
+        let visibleChunks = 0;
+        let same = true;
+        for (let i = 0; i < totalChunks; i++) {
+          const v = isVisible(chunkMetaList[i]) ? 1 : 0;
+          nextMask[i] = v;
+          if (v) visibleChunks++;
+          if (v !== lastMask[i]) same = false;
+        }
+        if (same) {
+          return {
+            totalChunks,
+            visibleChunks: curVisibleChunks,
+            visibleInstances: curVisibleInstances,
+            changed: false,
+          };
+        }
+        lastMask.set(nextMask);
+        let visibleInstances = 0;
+        for (const m of managedMeshes) {
+          const dstMat = m.inst.instanceMatrix.array as Float32Array;
+          const dstCol = m.inst.instanceColor?.array as Float32Array | undefined;
+          let writeIdx = 0;
+          for (const sl of m.slices) {
+            if (!lastMask[sl.chunkId]) continue;
+            dstMat.set(
+              m.allMatrices.subarray(sl.offset * 16, (sl.offset + sl.count) * 16),
+              writeIdx * 16,
+            );
+            if (dstCol) {
+              dstCol.set(
+                m.allColors.subarray(sl.offset * 3, (sl.offset + sl.count) * 3),
+                writeIdx * 3,
+              );
+            }
+            writeIdx += sl.count;
+          }
+          m.inst.count = writeIdx;
+          m.inst.instanceMatrix.needsUpdate = true;
+          if (m.inst.instanceColor) m.inst.instanceColor.needsUpdate = true;
+          visibleInstances += writeIdx;
+        }
+        curVisibleChunks = visibleChunks;
+        curVisibleInstances = visibleInstances;
+        return { totalChunks, visibleChunks, visibleInstances, changed: true };
+      };
+
+      chunkController = {
+        chunkSize,
+        totalChunks,
+        totalInstances,
+        chunks: chunkMetaList,
+        applyVisibility,
+        showAll: () => applyVisibility(() => true),
+        getVisibleChunks: () => curVisibleChunks,
+      };
+    }
+
     // Mandatory palette/buffer reset on every build() call
     this.reset();
 
@@ -860,12 +1053,13 @@ export class VoxelBuilder {
       heroMeshes,
       microMeshes,
       mergedBoxes,
-      instanceCount: heroCount + microCount,
+      instanceCount: totalInstances,
       heroCount,
       microCount,
       batchCount: heroMeshes.length + microMeshes.length,
       materials,
       materialsByKind,
+      chunkController,
     };
   }
 }

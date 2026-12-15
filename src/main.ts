@@ -18,6 +18,7 @@ import {
   saveUniverseState,
   tryAwardArenaStar,
   type QualityTierSetting,
+  type RenderDistanceSetting,
   type SignOffDay,
   type UniverseState,
 } from './state/storage';
@@ -66,6 +67,10 @@ export interface VioletQaSnapshot {
   readonly petHome: boolean;
   readonly tier: 'ultra-4k' | 'tablet-cozy' | '2d-safe';
   readonly skyMode: 'day' | 'aurora';
+  readonly renderDistance: RenderDistanceSetting;
+  readonly totalChunks: number;
+  readonly visibleChunks: number;
+  readonly cameraFov: number;
   readonly activeArena: number | null;
   readonly focusMode: boolean;
   readonly buildMode: boolean;
@@ -643,6 +648,12 @@ function bootUniverse(): void {
         engine.setQualityTier(tier);
         toast(`Graphics tier: ${engine.getTelemetry().tier}`, 'sparkle');
       },
+      onChangeRenderDistance: (distance: RenderDistanceSetting) => {
+        commitState({ ...state, renderDistance: distance });
+        engine.setRenderDistance(distance);
+        const label = distance === 4 ? 'Near · 4×' : distance === 8 ? 'Mid · 8×' : 'Far · 16×';
+        toast(`Explore view distance: ${label}`, 'sparkle');
+      },
       onToggleSfx: () => toggleMasterAudio(),
       getAudioPrefs: () => audioCore.getPrefs(),
       onToggleMusic: () => {
@@ -674,6 +685,7 @@ function bootUniverse(): void {
         engine.setSkyMode(aligned.skyMode);
         cozyOst.setMode(aligned.skyMode === 'aurora' ? 'aurora' : 'day');
         engine.setQualityTier(aligned.qualityTier);
+        engine.setRenderDistance(aligned.renderDistance);
         toast('Sanctuary backup restored cleanly.', 'gold');
       },
       onPrintMats: () => {
@@ -710,6 +722,8 @@ function bootUniverse(): void {
         refreshPipNudge();
       },
       onFootstep: type => type === 'star_bounce' ? sfx.playSoftBoing() : sfx.playChimeNote(),
+      onGlideStart: () => sfx.playCrystalGlideStart(),
+      onGlideLand: () => sfx.playSoftLanding(),
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
       onTapPet: (petId, petName) => {
         sfx.playPetChirp(petId);
@@ -817,6 +831,7 @@ function bootUniverse(): void {
     {
       ...worldRewards(),
       qualityTier: state.qualityTier,
+      renderDistance: state.renderDistance,
       skyMode: state.skyMode,
       completedArenas: state.completedArenas,
       unlockedPets: state.unlockedPets,
@@ -914,6 +929,10 @@ function bootUniverse(): void {
       petHome: tel.petHome,
       tier: tel.tier,
       skyMode: tel.skyMode,
+      renderDistance: tel.renderDistance,
+      totalChunks: tel.totalChunks,
+      visibleChunks: tel.visibleChunks,
+      cameraFov: tel.cameraFov,
       activeArena,
       focusMode: activeArena !== null,
       buildMode,
