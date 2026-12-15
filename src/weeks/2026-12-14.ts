@@ -2,6 +2,13 @@ import type { WeeklyCartridge } from './types';
 
 export const CARTRIDGE_2026_12_14: WeeklyCartridge = {
   weekId: '2026-12-14',
+  chapterNumber: 1,
+  chapterTitle: 'Frostcrystal Winter',
+  dateRange: 'Dec 14 – Dec 18',
+  themeAccent: '#a855f7',
+  rewardPetId: 'pip',
+  rewardTrophyName: 'Frostcrystal Crown',
+  voiceManifest: [],
   title: 'Frostcrystal Sky-Island',
   subtitle: 'Winter Spirit & Unit Boss Edition',
   themeLabel: 'Frosted Amethyst, Rose-Quartz Pink, Starlight Gold & Snow-Glow',

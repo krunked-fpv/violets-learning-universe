@@ -1,10 +1,12 @@
 import { sfx } from '../audio/sfx';
 import { voiceEngine } from '../audio/voiceEngine';
 import { logSpellingSlip } from '../state/storage';
+import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
+import { icon } from '../ui/icons';
 import type { AwPattern, SpellingWord } from '../weeks/types';
 import type { ArenaHostContext, MountedArena } from './types';
 
-type StageKey = 'A' | 'B' | 'C';
+type StageKey = '1' | '2' | '3';
 
 interface QueueCard {
   word: SpellingWord;
@@ -12,29 +14,42 @@ interface QueueCard {
   missedThisCard: boolean;
 }
 
+const QWERTY_ROWS = [
+  ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'],
+  ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'],
+  ['z', 'x', 'c', 'v', 'b', 'n', 'm'],
+] as const;
+
 /**
- * Arena 1 — Crystal Anvil Forge (/aw/ Spelling: au, aw, augh + c-vs-k)
- * - Stage A: Arm-Tap Soundboard (Shoulder -> Elbow -> Wrist + C-starter spotlight on cause, crawl, caught)
- * - Stage B: 3-Crystal Ore Sorter (AU / AW / AUGH) with Anti-Rush Golden Crit (>0.8s), Rewind Shield non-spoiler hints,
- *            and Adaptive Second-Chance Re-Queue (missed words return 2 cards later for clean mastery!)
- * - Stage C: Pure Blind Audio Recall Minecart Spell-Forge (hear spoken word + sentence clue with _____,
- *            ZERO visible spelling hint, consistent tile bank with c & k + all 3 /aw/ teams,
- *            zero-spoiler c-vs-k / /aw/ coaching + Adaptive Second-Chance Re-Queue + Coach Radar logging!)
+ * Arena 1 — Crystal Anvil Forge (1-on-1 Focus Studio)
+ * Strict sequential mastery locks with 3-Dot Progress Stepper:
+ * - Step 1: Arm-Tap Soundboard (tap all 10 /aw/ words -> unlocks Step 2 + 10 Blocks)
+ * - Step 2: AU / AW / AUGH Ore Sorter (zero-spoiler Rewind Shield + 2-turn re-queue -> unlocks Step 3 + 10 Blocks)
+ * - Step 3: Cold Keyboard Boss Forge (speaks word + clue with ZERO visible spelling hint;
+ *           physical laptop keyboard A-Z / Backspace / Enter + touch QWERTY keyboard underneath;
+ *           c-vs-k zero-spoiler coaching + mandatory 2-turn Second-Chance Re-Queue -> Arena 1 Star + 25 Bonus Blocks!)
  */
 export function mountArena1AnvilForge(
   container: HTMLElement,
   ctx: ArenaHostContext,
 ): MountedArena {
   const words = ctx.cartridge.spellingWords;
-  let activeStage: StageKey = 'A';
+  const initDb = ctx.getState().dailyBoards.arena1;
+  const tappedWords = new Set<string>(initDb.soundboardTapped);
 
-  // Stage A state
-  const tappedWords = new Set<string>(ctx.getState().dailyBoards.arena1.soundboardTapped);
+  const isStage1Done = () => words.every((w) => tappedWords.has(w.word));
+  const isStage2Done = () => ctx.getState().dailyBoards.arena1.sorterDone;
+  const isStage3Done = () => ctx.getState().dailyBoards.arena1.forgeDone;
+
+  // Auto-resume straight to the first unfinished stage (no shortcuts!)
+  let activeStage: StageKey = !isStage1Done() ? '1' : !isStage2Done() ? '2' : !isStage3Done() ? '3' : '1';
+
+  // Step 1 state
   let activeSoundWord: SpellingWord | null = words[0] ?? null;
   let armTapStep = -1;
   let armTimers: number[] = [];
 
-  // Stage B state (Adaptive Second-Chance Queue)
+  // Step 2 state (Adaptive Second-Chance Queue)
   let sorterQueue: QueueCard[] = words.map((w) => ({
     word: w,
     secondChance: false,
@@ -46,14 +61,14 @@ export function mountArena1AnvilForge(
   let sorterTone: 'neutral' | 'good' | 'gold' | 'warn' = 'neutral';
   let sorterWobble = false;
 
-  // Stage C state (Pure Blind Audio Recall + Adaptive Second-Chance Queue)
+  // Step 3 state (Cold Keyboard Boss Forge + Adaptive 2-Turn Re-Queue)
   let forgeQueue: QueueCard[] = words.map((w) => ({
     word: w,
     secondChance: false,
     missedThisCard: false,
   }));
   let forgeDoneCount = 0;
-  let forgedTiles: string[] = [];
+  let typedLetters = '';
   let forgeFeedback = '';
   let forgeTone: 'neutral' | 'good' | 'warn' = 'neutral';
   let forgeWobble = false;
@@ -64,9 +79,7 @@ export function mountArena1AnvilForge(
   };
 
   const requeueTwoLater = (queue: QueueCard[], word: SpellingWord): void => {
-    // Re-queue 2 cards later (index 2 in remaining queue, or end if fewer remain)
     const insertIdx = Math.min(2, queue.length);
-    // Avoid duplicating if already scheduled as secondChance right ahead
     if (!queue.some((q) => q.word.word === word.word && q.secondChance)) {
       queue.splice(insertIdx, 0, {
         word,
@@ -76,27 +89,10 @@ export function mountArena1AnvilForge(
     }
   };
 
-  /**
-   * Consistent, non-spoiling tile bank for Stage C Pure Blind Audio Recall.
-   * Always includes all three /aw/ crystal teams (au, aw, augh) + both c and k
-   * plus the needed single letters and decoys sorted alphabetically so tiles never give away the pattern!
-   */
-  const buildBlindTileBank = (target: SpellingWord): string[] => {
-    const core = new Set<string>(['au', 'aw', 'augh', 'c', 'k', 's', 't', 'e', 'l', 'n', 'r', 'p', 'h', 'f', 'u']);
-    for (const tile of target.tiles) {
-      core.add(tile);
-    }
-    const teams = ['au', 'aw', 'augh'];
-    const singles = Array.from(core)
-      .filter((t) => !teams.includes(t))
-      .sort();
-    return [...teams, ...singles];
-  };
-
   const speakWordAndAnimateArm = (wordObj: SpellingWord) => {
     clearArmTimers();
     activeSoundWord = wordObj;
-    const wasAllTapped = words.every((w) => tappedWords.has(w.word));
+    const wasAllTapped = isStage1Done();
     tappedWords.add(wordObj.word);
     ctx.updateState((s) => ({
       ...s,
@@ -105,15 +101,14 @@ export function mountArena1AnvilForge(
         arena1: { ...s.dailyBoards.arena1, soundboardTapped: Array.from(tappedWords) },
       },
     }));
-    const isNowAllTapped = words.every((w) => tappedWords.has(w.word));
+    const isNowAllTapped = isStage1Done();
     if (!wasAllTapped && isNowAllTapped) {
+      ctx.awardBlocks(10, 'Arm-Tap Soundboard');
       const starRes = ctx.completeArena(1);
       if (starRes.newlyAwarded) {
-        ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
-      } else if (starRes.eligible) {
-        ctx.toast('✨ All 3 Crystal Anvil stages mastered again!', 'gold');
+        ctx.toast('Arena 1 Star & +25 Bonus Blocks earned!', 'gold');
       } else {
-        ctx.toast('✨ All 10 Arm-Tap words explored! Ready for Stage B & C!', 'gold');
+        ctx.toast('Soundboard complete! +10 Build Blocks earned.', 'gold');
       }
     }
     sfx.playTap();
@@ -147,29 +142,29 @@ export function mountArena1AnvilForge(
       sorterQueue.shift();
 
       if (card.missedThisCard) {
-        // Missed earlier on this card -> must return 2 cards later for clean mastery!
         requeueTwoLater(sorterQueue, card.word);
         sfx.playSparkle();
         sorterTone = 'good';
-        sorterFeedback = `Nice fix on "${card.word.word}"! It will sparkle back 2 cards later for a clean Golden mastery try!`;
+        sorterFeedback = `Nice fix on "${card.word.word}" — it returns 2 cards later for clean mastery.`;
       } else {
         sorterDoneCount++;
         if (goldenCrit) {
           sfx.playGoldenCrit();
           ctx.awardGems(15, `Golden Crit: ${card.word.word}`);
           sorterTone = 'gold';
-          sorterFeedback = `⚡ GOLDEN CRIT (+15 Gems)! Steady beat on "${card.word.word}" (${choice.toUpperCase()})!`;
+          sorterFeedback = `Golden Crit (+15 Gems)! "${card.word.word}" uses ${choice.toUpperCase()}.`;
         } else {
           sfx.playSparkle();
           ctx.awardGems(8, `Sorted ${card.word.word}`);
           sorterTone = 'good';
-          sorterFeedback = `Great sort (+8 Gems)! "${card.word.word}" belongs in ${choice.toUpperCase()}!`;
+          sorterFeedback = `Sorted (+8 Gems)! "${card.word.word}" belongs in ${choice.toUpperCase()}.`;
         }
       }
 
       sorterCardShownAt = performance.now();
 
       if (sorterQueue.length === 0) {
+        const alreadyDone = isStage2Done();
         ctx.updateState((s) => ({
           ...s,
           dailyBoards: {
@@ -177,30 +172,24 @@ export function mountArena1AnvilForge(
             arena1: { ...s.dailyBoards.arena1, sorterDone: true },
           },
         }));
+        if (!alreadyDone) ctx.awardBlocks(10, 'Crystal Ore Sorter');
         const starRes = ctx.completeArena(1);
         if (starRes.newlyAwarded) {
-          ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
-        } else if (starRes.eligible) {
-          ctx.toast('✨ Stage B Complete! All Arena 1 stages mastered!', 'gold');
-        } else if (ctx.getState().dailyBoards.arena1.forgeDone) {
-          ctx.toast(
-            `Stage B Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 1 Star!`,
-            'gold',
-          );
+          ctx.toast('Arena 1 Star & +25 Bonus Blocks earned!', 'gold');
         } else {
-          ctx.toast('Stage B Complete! Ready for Blind Audio Spell-Forge!', 'gold');
+          ctx.toast('Ore Sorter mastered! Boss Forge unlocked.', 'gold');
         }
       }
       render();
       return;
     }
 
-    // Wrong hopper -> Rewind Shield wobble + non-spoiler hint + Coach Radar log!
+    // Wrong hopper -> zero-spoiler Rewind Shield + Coach Radar log
     sfx.playRewindWobble();
     card.missedThisCard = true;
     sorterWobble = true;
     sorterTone = 'warn';
-    sorterFeedback = `🛡️ Rewind Shield! ${card.word.nonSpoilerHint}`;
+    sorterFeedback = `Rewind Shield: ${card.word.nonSpoilerHint}`;
     ctx.updateState((s) => logSpellingSlip(s, card.word.word, card.word.pattern, false));
     render();
   };
@@ -208,11 +197,11 @@ export function mountArena1AnvilForge(
   const handleForgeCheck = () => {
     const card = forgeQueue[0];
     if (!card) return;
-    const attempt = forgedTiles.join('').toLowerCase();
+    const attempt = typedLetters.trim().toLowerCase();
     if (!attempt) {
       sfx.playRewindWobble();
       forgeTone = 'warn';
-      forgeFeedback = 'Tap crystal phoneme tiles onto the anvil first!';
+      forgeFeedback = 'Type the mystery word on your keyboard first.';
       render();
       return;
     }
@@ -221,22 +210,23 @@ export function mountArena1AnvilForge(
     if (attempt === target) {
       forgeWobble = false;
       forgeQueue.shift();
-      forgedTiles = [];
+      typedLetters = '';
 
       if (card.missedThisCard) {
         requeueTwoLater(forgeQueue, card.word);
         sfx.playAnvilForge();
         forgeTone = 'good';
-        forgeFeedback = `⚒️ Forged cleanly! We'll revisit this word 2 cards later for a hint-free mastery star!`;
+        forgeFeedback = 'Forged cleanly! It returns 2 turns later for a hint-free star.';
       } else {
         forgeDoneCount++;
         sfx.playGoldenCrit();
-        ctx.awardGems(15, `Blind-forged ${target}`);
+        ctx.awardGems(15, `Boss-forged ${target}`);
         forgeTone = 'good';
-        forgeFeedback = `⚒️ PURE MASTERY FORGE (+15 Gems)!`;
+        forgeFeedback = `Clean mastery forge (+15 Gems)!`;
       }
 
       if (forgeQueue.length === 0) {
+        const alreadyDone = isStage3Done();
         ctx.updateState((s) => ({
           ...s,
           dailyBoards: {
@@ -244,22 +234,18 @@ export function mountArena1AnvilForge(
             arena1: { ...s.dailyBoards.arena1, forgeDone: true },
           },
         }));
+        if (!alreadyDone) ctx.awardBlocks(10, 'Cold Keyboard Boss Forge');
         const starRes = ctx.completeArena(1);
         if (starRes.newlyAwarded) {
-          ctx.toast('⭐ Arena 1 Star Earned! Crystal Anvil Mastered!', 'gold');
+          ctx.toast('Arena 1 Star & +25 Bonus Blocks earned!', 'gold');
         } else if (starRes.eligible) {
-          ctx.toast('⚒️ Crystal Anvil Mastered again! Weekly ⭐ already glowing!', 'gold');
-        } else {
-          ctx.toast(
-            `⚒️ Spell-Forge Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 1 Star!`,
-            'gold',
-          );
+          ctx.toast('Crystal Anvil mastered again!', 'gold');
         }
       } else {
         const nextWord = forgeQueue[0].word.word;
         const tid = window.setTimeout(
           () => voiceEngine.speak(nextWord, { wordHint: nextWord, rate: 0.85 }),
-          350,
+          320,
         );
         armTimers.push(tid);
       }
@@ -267,7 +253,7 @@ export function mountArena1AnvilForge(
       return;
     }
 
-    // Wrong spelling -> zero-spoiler coaching + detect c-vs-k slip + Coach Radar + Re-Queue flag!
+    // Wrong spelling -> zero-spoiler coaching + c-vs-k detection + Coach Radar + mandatory 2-turn re-queue
     sfx.playRewindWobble();
     card.missedThisCard = true;
     forgeWobble = true;
@@ -283,34 +269,76 @@ export function mountArena1AnvilForge(
 
     if (cVsKSlip) {
       forgeFeedback =
-        '🛡️ Rewind Shield! Check that opening /k/ sound: before a, o, u, or r, try the C-cat letter instead of K!';
+        'Rewind Shield: Check the opening /k/ sound — before a, o, u, or r, use C instead of K!';
     } else if (usedWrongAwTeam) {
-      forgeFeedback = `🛡️ Good ear for the /aw/ sound! Try a different /aw/ crystal team. ${card.word.nonSpoilerHint}`;
+      forgeFeedback = `Good ear for /aw/! Try a different /aw/ team. ${card.word.nonSpoilerHint}`;
     } else {
-      forgeFeedback = `🛡️ Rewind Shield! Tap 🔊 Hear Word again and tap out each sound slowly. ${card.word.nonSpoilerHint}`;
+      forgeFeedback = `Rewind Shield: Listen again and tap out each sound. ${card.word.nonSpoilerHint}`;
     }
     render();
   };
 
-  const renderStageA = (): string => {
+  const appendLetter = (ch: string) => {
+    if (activeStage !== '3' || !forgeQueue[0]) return;
+    if (!/^[a-z]$/i.test(ch) || typedLetters.length >= 14) return;
+    sfx.playTap();
+    typedLetters += ch.toLowerCase();
+    forgeWobble = false;
+    render();
+  };
+
+  const backspaceLetter = () => {
+    if (activeStage !== '3' || !forgeQueue[0] || typedLetters.length === 0) return;
+    sfx.playTap();
+    typedLetters = typedLetters.slice(0, -1);
+    forgeWobble = false;
+    render();
+  };
+
+  // Physical laptop keyboard support for Stage 3 Cold Keyboard Boss Forge!
+  const onWindowKeyDown = (e: KeyboardEvent) => {
+    if (activeStage !== '3' || !forgeQueue[0]) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+
+    if (/^[a-z]$/i.test(e.key)) {
+      e.preventDefault();
+      appendLetter(e.key);
+    } else if (e.key === 'Backspace') {
+      e.preventDefault();
+      backspaceLetter();
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      handleForgeCheck();
+    } else if (e.key === 'Escape') {
+      if (typedLetters.length > 0) {
+        e.preventDefault();
+        typedLetters = '';
+        render();
+      }
+    }
+  };
+
+  window.addEventListener('keydown', onWindowKeyDown);
+
+  const renderStage1 = (): string => {
     const sel = activeSoundWord ?? words[0];
     const joints = ['Shoulder', 'Elbow', 'Wrist'];
+    const canAdvance = isStage1Done();
+
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage A: Arm-Tap Soundboard</h3>
-          <p>Tap any crystal word to hear it aloud and arm-tap Shoulder → Elbow → Wrist! Watch for the <strong>C-Starter Spotlight</strong> badge on <em>cause, crawl, caught</em>.</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Arm-Tap Soundboard</h2>
+          <p>Tap all 10 words to arm-tap each /aw/ sound and unlock the Ore Sorter.</p>
         </div>
 
         <div class="arm-tap-visualizer">
           <div class="arm-word-big">
             <span>${sel.word}</span>
-            <span class="pattern-pill pat-${sel.pattern}">${sel.pattern.toUpperCase()} team</span>
-            ${
-              sel.cStarterSpotlight
-                ? `<span class="c-spotlight-badge">🐱 C-Starter Rule! (C before a/r)</span>`
-                : ''
-            }
+            <span class="pattern-pill pat-${sel.pattern}">${sel.pattern.toUpperCase()}</span>
+            ${sel.cStarterSpotlight ? `<span class="c-spotlight-badge">C-Starter Rule</span>` : ''}
           </div>
           <div class="arm-dots-row">
             ${sel.armTaps
@@ -322,9 +350,12 @@ export function mountArena1AnvilForge(
               </div>
             `,
               )
-              .join('<span class="arm-arrow">→</span>')}
+              .join('<span class="arm-arrow">&rarr;</span>')}
           </div>
-          <button type="button" class="pill-btn primary" data-action="replay-sound">🔊 Hear "${sel.word}" Again</button>
+          <button type="button" class="pill-btn primary" data-action="replay-sound">
+            ${icon('volume', 16)}
+            <span>Hear "${sel.word}"</span>
+          </button>
         </div>
 
         <div class="word-grid">
@@ -344,139 +375,155 @@ export function mountArena1AnvilForge(
         </div>
 
         <div class="stage-footer">
-          <span>Explored ${tappedWords.size} / ${words.length} crystal words</span>
-          <button type="button" class="big-btn primary" data-goto-stage="B">Next: Stage B Ore Sorter →</button>
+          <span class="tabular-num">Explored ${tappedWords.size} / ${words.length}</span>
+          <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
+            ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
+            <span>${canAdvance ? 'Continue to Ore Sorter' : 'Tap all 10 words to unlock'}</span>
+          </button>
         </div>
       </div>
     `;
   };
 
-  const renderStageB = (): string => {
+  const renderStage2 = (): string => {
     const card = sorterQueue[0];
     if (!card) {
       return `
-        <div class="stage-card center-stack">
-          <h3>✨ All 10 Crystal Ores Sorted Cleanly!</h3>
-          <p>Zero guesses — pure /aw/ team mastery! Ready for the Blind Audio Spell-Forge?</p>
-          <button type="button" class="big-btn gold" data-goto-stage="C">⚒️ Enter Stage C: Blind Audio Spell-Forge →</button>
+        <div class="studio-card center-stack">
+          <div class="complete-emblem">${icon('check', 28)}</div>
+          <h2>All 10 Crystal Ores Sorted</h2>
+          <p>Zero guesses — pure /aw/ pattern mastery. Ready for the Cold Keyboard Boss Forge?</p>
+          <button type="button" class="big-btn gold" data-goto-stage="3">
+            ${icon('anvil', 17)}
+            <span>Enter Boss Forge</span>
+            ${icon('chevronRight', 16)}
+          </button>
         </div>
       `;
     }
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage B: 3-Crystal Ore Sorter</h3>
-          <p>Take a calm steady beat (&gt;0.8s) before tapping the right crystal hopper to score a <strong>⚡ Golden Crit (+15 Gems)</strong>!</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>3-Crystal Ore Sorter</h2>
+          <p>Take a calm beat (&gt;0.8s) before tapping the matching /aw/ hopper for a Golden Crit.</p>
         </div>
 
         <div class="progress-strip">
-          <span>Mastered cleanly: <strong>${sorterDoneCount} / ${words.length}</strong></span>
-          <span>Cards in minecart: <strong>${sorterQueue.length}</strong></span>
+          <span class="tabular-num">Mastered: <strong>${sorterDoneCount} / ${words.length}</strong></span>
+          <span class="tabular-num">In queue: <strong>${sorterQueue.length}</strong></span>
         </div>
 
         <div class="ore-stage-box ${sorterWobble ? 'wobble' : ''}">
-          ${card.secondChance ? `<div class="second-chance-pill">✨ Second-Chance Sparkle — Clean Mastery Try!</div>` : ''}
+          ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
           <div class="ore-crystal-block">
             <span class="ore-word">${card.word.word}</span>
-            <button type="button" class="pill-btn secondary" data-action="speak-sorter">🔊 Hear Word</button>
+            <button type="button" class="pill-btn secondary" data-action="speak-sorter">
+              ${icon('volume', 15)}
+              <span>Hear</span>
+            </button>
           </div>
-          <div class="feedback-banner tone-${sorterTone}">${sorterFeedback || 'Pick the crystal hopper that matches its /aw/ spelling team!'}</div>
+          <div class="feedback-banner tone-${sorterTone}">${sorterFeedback || 'Pick the /aw/ crystal team for this word.'}</div>
         </div>
 
         <div class="hopper-row">
           <button type="button" class="hopper-btn pat-au" data-hopper="au">
             <strong>AU</strong>
-            <small>Middle /aw/ crystal</small>
+            <small>Middle /aw/</small>
           </button>
           <button type="button" class="hopper-btn pat-aw" data-hopper="aw">
             <strong>AW</strong>
-            <small>End or /l/, /k/ crystal</small>
+            <small>End or before l, k</small>
           </button>
           <button type="button" class="hopper-btn pat-augh" data-hopper="augh">
             <strong>AUGH</strong>
-            <small>4-letter silent-gh team</small>
+            <small>Silent-gh team</small>
           </button>
         </div>
       </div>
     `;
   };
 
-  const renderStageC = (): string => {
+  const renderStage3 = (): string => {
     const card = forgeQueue[0];
     if (!card) {
-      const db = ctx.getState().dailyBoards.arena1;
-      const stageADone = words.every((w) => db.soundboardTapped.includes(w.word));
-      const allDone = stageADone && db.sorterDone && db.forgeDone;
-      if (allDone) {
-        return `
-          <div class="stage-card center-stack">
-            <h3>⭐ Crystal Anvil Mastered!</h3>
-            <p>Violet explored every word, sorted every ore, and blind-forged every /aw/ word cleanly!</p>
-            <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
-          </div>
-        `;
-      }
-      const nextStage: StageKey = !stageADone ? 'A' : 'B';
-      const nextLabel = !stageADone
-        ? '🔊 Finish Stage A: Arm-Tap Soundboard →'
-        : '💎 Finish Stage B: 3-Crystal Ore Sorter →';
       return `
-        <div class="stage-card center-stack">
-          <h3>⚒️ Blind Audio Spell-Forge Complete!</h3>
-          <p>Awesome blind spelling! Finish the remaining stage(s) to unlock your ⭐ Arena 1 Star!</p>
-          <button type="button" class="big-btn gold" data-goto-stage="${nextStage}">${nextLabel}</button>
+        <div class="studio-card center-stack">
+          <div class="complete-emblem is-gold">${icon('starFilled', 30)}</div>
+          <h2>Crystal Anvil Mastered</h2>
+          <p>Every /aw/ word blind-forged cleanly from memory. +25 Bonus Build Blocks added to your Terrace!</p>
+          <button type="button" class="big-btn gold" data-action="close">
+            ${icon('sparkle', 17)}
+            <span>Return to Sanctuary</span>
+          </button>
         </div>
       `;
     }
 
-    const tileBank = buildBlindTileBank(card.word);
+    const letters = Array.from(typedLetters);
+
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage C: Blind Audio Minecart Spell-Forge</h3>
-          <p><strong>Pure Blind Audio Recall:</strong> Listen to the word and sentence clue (zero spelling hints!), then forge the word on the crystal anvil!</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Cold Keyboard Boss Forge</h2>
+          <p>Listen with zero spelling hints, then type the word on your keyboard and press Enter.</p>
         </div>
 
         <div class="progress-strip">
-          <span>Mastered cleanly: <strong>${forgeDoneCount} / ${words.length}</strong></span>
-          <span>Remaining in queue: <strong>${forgeQueue.length}</strong></span>
+          <span class="tabular-num">Mastered: <strong>${forgeDoneCount} / ${words.length}</strong></span>
+          <span class="tabular-num">Remaining: <strong>${forgeQueue.length}</strong></span>
         </div>
 
         <div class="blind-audio-box ${forgeWobble ? 'wobble' : ''}">
-          ${card.secondChance ? `<div class="second-chance-pill">✨ Second-Chance Sparkle — Answer Cleanly to Master!</div>` : ''}
+          ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
           <div class="blind-audio-controls">
-            <button type="button" class="big-btn primary" data-action="speak-forge-word">🔊 Hear Mystery Word</button>
-            <button type="button" class="pill-btn secondary" data-action="speak-forge-clue">📖 Read Sentence Clue</button>
+            <button type="button" class="big-btn primary" data-action="speak-forge-word">
+              ${icon('volume', 17)}
+              <span>Hear Word</span>
+            </button>
+            <button type="button" class="pill-btn secondary" data-action="speak-forge-clue">
+              ${icon('book', 15)}
+              <span>Read Sentence</span>
+            </button>
           </div>
-          <p class="sentence-clue">“${card.word.sentenceClue}”</p>
+          <p class="sentence-clue">&ldquo;${card.word.sentenceClue}&rdquo;</p>
 
-          <div class="anvil-slots" aria-label="Forged spelling">
+          <div class="cold-type-display" data-role="forge-typed" aria-live="polite">
             ${
-              forgedTiles.length === 0
-                ? `<span class="anvil-placeholder">Tap crystal phoneme tiles below onto the anvil…</span>`
-                : forgedTiles
-                    .map(
-                      (t, i) =>
-                        `<button type="button" class="forged-tile" data-remove-tile="${i}" title="Tap to remove">${t}</button>`,
-                    )
-                    .join('')
+              letters.length === 0
+                ? `<span class="anvil-placeholder">Type on your keyboard or tap letters below</span>`
+                : letters.map((ch) => `<span class="typed-letter-tile">${ch}</span>`).join('')
             }
+            <span class="typed-caret" aria-hidden="true"></span>
           </div>
 
-          <div class="feedback-banner tone-${forgeTone}">${forgeFeedback || 'Tap tiles in order, then press Forge Word!'}</div>
+          <div class="feedback-banner tone-${forgeTone}">${forgeFeedback || 'Press Enter or tap Forge Word when ready.'}</div>
 
-          <div class="forge-tile-bank">
-            ${tileBank
-              .map(
-                (t) =>
-                  `<button type="button" class="tile-btn ${['au', 'aw', 'augh'].includes(t) ? 'tile-team' : ''}" data-add-tile="${t}">${t}</button>`,
-              )
-              .join('')}
+          <div class="touch-qwerty" role="group" aria-label="Touch Keyboard">
+            ${QWERTY_ROWS.map(
+              (row, rIdx) => `
+              <div class="qwerty-row">
+                ${row
+                  .map(
+                    (ch) =>
+                      `<button type="button" class="qwerty-key" data-type-char="${ch}">${ch}</button>`,
+                  )
+                  .join('')}
+                ${
+                  rIdx === 2
+                    ? `<button type="button" class="qwerty-key qwerty-action" data-action="backspace" aria-label="Backspace">${icon('delete', 17)}</button>`
+                    : ''
+                }
+              </div>
+            `,
+            ).join('')}
           </div>
 
-          <div class="row-actions">
-            <button type="button" class="pill-btn secondary" data-action="clear-anvil">Clear Anvil</button>
-            <button type="button" class="big-btn gold" data-action="check-forge">⚒️ Forge Word ✓</button>
+          <div class="row-actions center-actions">
+            <button type="button" class="pill-btn secondary" data-action="clear-anvil">Clear</button>
+            <button type="button" class="big-btn gold" data-action="check-forge">
+              ${icon('anvil', 17)}
+              <span>Forge Word</span>
+            </button>
           </div>
         </div>
       </div>
@@ -484,34 +531,48 @@ export function mountArena1AnvilForge(
   };
 
   const render = () => {
-    const db = ctx.getState().dailyBoards.arena1;
+    const step1Done = isStage1Done();
+    const step2Done = isStage2Done();
+    const step3Done = isStage3Done();
+
+    const steps: FocusStepSpec[] = [
+      { id: '1', label: 'Arm-Tap Soundboard', done: step1Done, unlocked: true },
+      { id: '2', label: '3-Crystal Ore Sorter', done: step2Done, unlocked: step1Done },
+      { id: '3', label: 'Cold Keyboard Boss Forge', done: step3Done, unlocked: step1Done && step2Done },
+    ];
+
     container.innerHTML = `
-      <div class="arena-shell">
-        <div class="arena-header">
-          <div>
-            <div class="arena-kicker">ARENA 1 • CRYSTAL ANVIL FORGE</div>
-            <h2>⚒️ /aw/ Spelling Foundry (au • aw • augh)</h2>
-          </div>
-          <button type="button" class="pill-btn secondary" data-action="close">Return to Island</button>
-        </div>
-
-        <div class="stage-tabs">
-          <button type="button" class="stage-tab ${activeStage === 'A' ? 'active' : ''}" data-goto-stage="A">
-            A. Arm-Tap Soundboard ${tappedWords.size >= words.length ? '✓' : ''}
-          </button>
-          <button type="button" class="stage-tab ${activeStage === 'B' ? 'active' : ''}" data-goto-stage="B">
-            B. 3-Crystal Ore Sorter ${db.sorterDone ? '✓' : ''}
-          </button>
-          <button type="button" class="stage-tab ${activeStage === 'C' ? 'active' : ''}" data-goto-stage="C">
-            C. Blind Audio Spell-Forge ${db.forgeDone ? '✓' : ''}
-          </button>
-        </div>
-
-        ${activeStage === 'A' ? renderStageA() : activeStage === 'B' ? renderStageB() : renderStageC()}
+      <div class="focus-studio">
+        ${renderFocusBar({
+          title: 'Crystal Anvil Forge',
+          steps,
+          activeStepId: activeStage,
+          ctx,
+        })}
+        ${activeStage === '1' ? renderStage1() : activeStage === '2' ? renderStage2() : renderStage3()}
       </div>
     `;
 
     wireEvents();
+  };
+
+  const gotoStage = (next: StageKey) => {
+    // Enforce strict mastery locks
+    if (next === '2' && !isStage1Done()) return;
+    if (next === '3' && (!isStage1Done() || !isStage2Done())) return;
+    activeStage = next;
+    sfx.playTap();
+    if (next === '2') {
+      sorterCardShownAt = performance.now();
+    } else if (next === '3' && forgeQueue[0]) {
+      const w = forgeQueue[0].word.word;
+      const tid = window.setTimeout(
+        () => voiceEngine.speak(w, { wordHint: w, rate: 0.85 }),
+        220,
+      );
+      armTimers.push(tid);
+    }
+    render();
   };
 
   const wireEvents = () => {
@@ -520,26 +581,24 @@ export function mountArena1AnvilForge(
       ctx.closeArena();
     });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
+    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
+      ctx.toggleSfx();
+      render();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-focus-step]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const next = btn.dataset.gotoStage as StageKey;
-        activeStage = next;
-        sfx.playTap();
-        if (next === 'B') {
-          sorterCardShownAt = performance.now();
-        } else if (next === 'C' && forgeQueue[0]) {
-          const w = forgeQueue[0].word.word;
-          const tid = window.setTimeout(
-            () => voiceEngine.speak(w, { wordHint: w, rate: 0.85 }),
-            220,
-          );
-          armTimers.push(tid);
-        }
-        render();
+        gotoStage(btn.dataset.focusStep as StageKey);
       });
     });
 
-    // Stage A events
+    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        gotoStage(btn.dataset.gotoStage as StageKey);
+      });
+    });
+
+    // Step 1 events
     container.querySelectorAll<HTMLButtonElement>('[data-sound-word]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const w = words.find((item) => item.word === btn.dataset.soundWord);
@@ -551,7 +610,7 @@ export function mountArena1AnvilForge(
       if (activeSoundWord) speakWordAndAnimateArm(activeSoundWord);
     });
 
-    // Stage B events
+    // Step 2 events
     container.querySelector('[data-action="speak-sorter"]')?.addEventListener('click', () => {
       const card = sorterQueue[0];
       if (card) voiceEngine.speak(card.word.word, { wordHint: card.word.word, rate: 0.85 });
@@ -563,7 +622,7 @@ export function mountArena1AnvilForge(
       });
     });
 
-    // Stage C events
+    // Step 3 events
     container.querySelector('[data-action="speak-forge-word"]')?.addEventListener('click', () => {
       const card = forgeQueue[0];
       if (card) voiceEngine.speak(card.word.word, { wordHint: card.word.word, rate: 0.84 });
@@ -577,29 +636,19 @@ export function mountArena1AnvilForge(
       }
     });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-add-tile]').forEach((btn) => {
+    container.querySelectorAll<HTMLButtonElement>('[data-type-char]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tile = btn.dataset.addTile;
-        if (!tile || forgedTiles.length >= 9) return;
-        sfx.playTap();
-        forgedTiles.push(tile);
-        forgeWobble = false;
-        render();
+        appendLetter(btn.dataset.typeChar || '');
       });
     });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-remove-tile]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.removeTile);
-        sfx.playTap();
-        forgedTiles.splice(idx, 1);
-        render();
-      });
+    container.querySelector('[data-action="backspace"]')?.addEventListener('click', () => {
+      backspaceLetter();
     });
 
     container.querySelector('[data-action="clear-anvil"]')?.addEventListener('click', () => {
       sfx.playTap();
-      forgedTiles = [];
+      typedLetters = '';
       render();
     });
 
@@ -613,6 +662,7 @@ export function mountArena1AnvilForge(
   return {
     destroy: () => {
       clearArmTimers();
+      window.removeEventListener('keydown', onWindowKeyDown);
       voiceEngine.stop();
     },
   };

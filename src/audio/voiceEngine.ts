@@ -1,16 +1,18 @@
 /**
- * 3-Part Amazon Fire Kids Spoken-Word Audio Engine
+ * Warm Voice Manifest + 3-Part Amazon Fire Kids Spoken-Word Audio Engine
  *
- * (a) 60ms debounce between speechSynthesis.cancel() and speechSynthesis.speak() on Android/Fire OS
- * (b) Flexible en-US / en_US voice matching without forcing broken voices when getVoices() is empty
- * (c) 300ms onstart watchdog + immediate Fire/Silk fallback streaming dictionary pronunciation MP3s
- *     via a shared HTML5 <audio> element (the reliable media channel on Fire Kids tablets).
+ * 1) Checks cartridge.voiceManifest first to play local `./audio/<weekId>/<slug>.mp3`
+ *    via HTML5 <audio> ONLY when listed in the manifest (zero 404 console errors!).
+ * 2) Cleanly falls back to the 3-part Fire-safe chain:
+ *    (a) 60ms debounce between speechSynthesis.cancel() and speechSynthesis.speak() on Android/Fire OS
+ *    (b) Flexible en-US / en_US voice matching without forcing broken voices when getVoices() is empty
+ *    (c) 300ms onstart watchdog + immediate Fire/Silk fallback streaming dictionary pronunciation MP3s
  */
 
 export interface SpeakOptions {
   rate?: number;
   pitch?: number;
-  /** Single spelling word hint for high-clarity dictionary MP3 playback */
+  /** Single spelling word hint for manifest clip / dictionary MP3 playback */
   wordHint?: string;
 }
 
@@ -21,6 +23,8 @@ class VoiceEngine {
   private watchdogTimer: number | null = null;
   private cachedVoices: SpeechSynthesisVoice[] = [];
   private audioFallbackReady = false;
+  private activeWeekId = '';
+  private voiceManifest = new Set<string>();
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
@@ -43,6 +47,23 @@ class VoiceEngine {
         // Ignore older Silk / WebView implementations
       }
     }
+  }
+
+  public setCartridgeManifest(weekId: string, manifest: readonly string[]): void {
+    this.activeWeekId = weekId;
+    this.voiceManifest = new Set(
+      manifest.map((slug) => slug.trim().toLowerCase()).filter((s) => /^[a-z0-9_-]+$/.test(s)),
+    );
+  }
+
+  public hasManifestClip(slug: string): boolean {
+    return this.voiceManifest.has(slug.trim().toLowerCase());
+  }
+
+  public getLocalClipUrl(slug: string): string | null {
+    const clean = slug.trim().toLowerCase();
+    if (!this.activeWeekId || !this.voiceManifest.has(clean)) return null;
+    return `./audio/${encodeURIComponent(this.activeWeekId)}/${encodeURIComponent(clean)}.mp3`;
   }
 
   public isAudioFallbackReady(): boolean {
@@ -77,7 +98,6 @@ class VoiceEngine {
     this.refreshVoices();
     if (this.cachedVoices.length === 0) return null;
     const norm = (lang: string) => lang.replace('_', '-').toLowerCase();
-    // Prefer friendly en-US / en_US voices
     const exactUs = this.cachedVoices.find(
       (v) => norm(v.lang) === 'en-us' && /google|samantha|aria|jenny|natural|zira/i.test(v.name),
     );
@@ -104,7 +124,7 @@ class VoiceEngine {
         // Ignore
       }
     }
-    if (this.sharedAudio) {
+    if (this.sharedAudio && !this.sharedAudio.paused) {
       try {
         this.sharedAudio.pause();
         this.sharedAudio.currentTime = 0;
@@ -125,54 +145,52 @@ class VoiceEngine {
     return null;
   }
 
+  private playUrl(url: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (!this.sharedAudio) {
+        resolve(false);
+        return;
+      }
+      const audio = this.sharedAudio;
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.onplaying = null;
+        resolve(ok);
+      };
+      audio.onerror = () => finish(false);
+      audio.onplaying = () => finish(true);
+      try {
+        audio.src = url;
+        const p = audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => finish(true)).catch(() => finish(false));
+        }
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
   private async playDictionaryWord(word: string): Promise<boolean> {
     if (!this.sharedAudio) return false;
     const lower = word.toLowerCase();
     const gstaticUrl = `https://ssl.gstatic.com/dictionary/static/sounds/20200429/${encodeURIComponent(lower)}--_us_1.mp3`;
 
-    const tryUrl = (url: string): Promise<boolean> =>
-      new Promise((resolve) => {
-        if (!this.sharedAudio) {
-          resolve(false);
-          return;
-        }
-        const audio = this.sharedAudio;
-        let settled = false;
-        const finish = (ok: boolean) => {
-          if (settled) return;
-          settled = true;
-          audio.onended = null;
-          audio.onerror = null;
-          audio.onplaying = null;
-          resolve(ok);
-        };
-        audio.onerror = () => finish(false);
-        audio.onplaying = () => finish(true);
-        try {
-          audio.src = url;
-          const p = audio.play();
-          if (p && typeof p.then === 'function') {
-            p.then(() => finish(true)).catch(() => finish(false));
-          }
-        } catch {
-          finish(false);
-        }
-      });
-
-    // Cached lookup first
     const cached = this.dictionaryCache.get(lower);
     if (cached) {
-      const ok = await tryUrl(cached);
+      const ok = await this.playUrl(cached);
       if (ok) return true;
     }
 
-    // 1) Primary Google Dictionary pronunciation MP3
-    if (await tryUrl(gstaticUrl)) {
+    if (await this.playUrl(gstaticUrl)) {
       this.dictionaryCache.set(lower, gstaticUrl);
       return true;
     }
 
-    // 2) Secondary dictionaryapi.dev lookup
     try {
       const res = await fetch(
         `https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(lower)}`,
@@ -184,7 +202,7 @@ class VoiceEngine {
         const audioUrl = data?.[0]?.phonetics?.find((p) => p.audio && p.audio.length > 0)?.audio;
         if (audioUrl) {
           const normalized = audioUrl.startsWith('//') ? `https:${audioUrl}` : audioUrl;
-          if (await tryUrl(normalized)) {
+          if (await this.playUrl(normalized)) {
             this.dictionaryCache.set(lower, normalized);
             return true;
           }
@@ -203,6 +221,23 @@ class VoiceEngine {
 
     const singleWord = this.extractSingleWord(text, opts.wordHint);
 
+    // 1) Local cartridge voiceManifest check (plays ONLY when listed — zero 404 console errors)
+    if (singleWord && this.sharedAudio) {
+      const localUrl = this.getLocalClipUrl(singleWord);
+      if (localUrl) {
+        void this.playUrl(localUrl).then((played) => {
+          if (!played) {
+            this.speakFallbackChain(text, opts, singleWord);
+          }
+        });
+        return;
+      }
+    }
+
+    this.speakFallbackChain(text, opts, singleWord);
+  }
+
+  private speakFallbackChain(text: string, opts: SpeakOptions, singleWord: string | null): void {
     // Immediate Fire/Silk dictionary MP3 channel for single spelling words
     if (singleWord && this.isFireOrSilk() && this.sharedAudio) {
       void this.playDictionaryWord(singleWord).then((played) => {
@@ -239,7 +274,6 @@ class VoiceEngine {
         utter.lang = 'en-US';
         utter.rate = opts.rate ?? 0.92;
         utter.pitch = opts.pitch ?? 1.05;
-        // Only assign voice when getVoices() returned a real English voice (never force empty/broken voice)
         const voice = this.pickEnglishVoice();
         if (voice) {
           utter.voice = voice;
@@ -259,7 +293,6 @@ class VoiceEngine {
           }
         };
 
-        // 300ms onstart watchdog -> fallback to HTML5 <audio> dictionary MP3 channel
         if (fallbackWord) {
           this.watchdogTimer = window.setTimeout(() => {
             this.watchdogTimer = null;
@@ -282,7 +315,6 @@ class VoiceEngine {
       }
     };
 
-    // 60ms debounce between cancel() and speak() on Android / Fire OS
     if (this.isAndroidOrFire()) {
       this.debounceTimer = window.setTimeout(() => {
         this.debounceTimer = null;

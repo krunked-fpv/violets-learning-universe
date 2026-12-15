@@ -167,6 +167,14 @@ export interface SanctuaryDecorSpec {
 
 export interface WeeklyCartridge {
   weekId: string;
+  chapterNumber: number;
+  chapterTitle: string;
+  dateRange: string;
+  themeAccent: string;
+  rewardPetId: string;
+  rewardTrophyName: string;
+  /** Local clip slugs available under ./audio/<weekId>/<slug>.mp3 (empty array = zero 404 probes) */
+  voiceManifest: string[];
   title: string;
   subtitle: string;
   themeLabel: string;

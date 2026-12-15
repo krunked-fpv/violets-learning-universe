@@ -24,8 +24,6 @@ describe('Security & Async Lifecycle Regressions', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
 
-    // Even if an unsanitized state object were somehow passed straight into ParentHub,
-    // HTML escaping must neutralize every tag/attribute payload.
     const hostileState: UniverseState = {
       ...createDefaultState(),
       coachRadar: {
@@ -58,7 +56,7 @@ describe('Security & Async Lifecycle Regressions', () => {
     };
 
     mountParentHub(host, {
-      initialTab: 'signoff',
+      initialTab: 'coach',
       getState: () => hostileState,
       getResolvedTier: () => 'ultra-4k',
       onToggleSignOff: () => {},
@@ -71,17 +69,24 @@ describe('Security & Async Lifecycle Regressions', () => {
     });
 
     expect(host.querySelector('img')).toBeNull();
-    expect(host.querySelector('svg')).toBeNull();
     expect(host.querySelector('script')).toBeNull();
+    expect(host.querySelector('svg[onload]')).toBeNull();
+    expect(host.querySelector('.radar-list svg')).toBeNull();
     expect(host.textContent).toContain('<img src=x onerror="window.__xss=1">');
     expect(host.textContent).toContain('<svg onload="window.__xss=2">');
   });
 
-  it('Arena5 stops late-granted microphone streams when child leaves Stage A or unmounts while pending', async () => {
+  it('Arena5 stops late-granted microphone streams when child leaves Step 1 or unmounts while pending', async () => {
     sfx.setMuted(true);
     const prevAudioCtx = (window as unknown as { AudioContext?: unknown }).AudioContext;
-    const createScenario = () => {
-      let state = createDefaultState();
+    const createScenario = (readingDone: boolean) => {
+      let state: UniverseState = {
+        ...createDefaultState(),
+        dailyBoards: {
+          ...createDefaultState().dailyBoards,
+          arena5: { readingDone, writingDone: readingDone, easelDone: readingDone },
+        },
+      };
       const host = document.createElement('div');
       document.body.appendChild(host);
 
@@ -109,6 +114,10 @@ describe('Security & Async Lifecycle Regressions', () => {
         awardGems: (amount) => {
           state = { ...state, gems: state.gems + amount };
         },
+        awardBlocks: (amount) => {
+          state = { ...state, blockInventory: state.blockInventory + amount };
+        },
+        toggleSfx: () => {},
         completeArena: (idx) => {
           const res = tryAwardArenaStar(
             state,
@@ -138,13 +147,13 @@ describe('Security & Async Lifecycle Regressions', () => {
       };
     };
 
-    // Case 1: Leave Stage A for Stage B while permission is pending
-    const s1 = createScenario();
+    // Case 1: Leave Step 1 for unlocked Step 2 while permission is pending
+    const s1 = createScenario(true);
     s1.host.querySelector<HTMLButtonElement>('[data-action="toggle-mic"]')?.click();
     expect(s1.getUserMedia).toHaveBeenCalledTimes(1);
 
-    s1.host.querySelector<HTMLButtonElement>('[data-goto-stage="B"]')?.click();
-    expect(s1.host.textContent).toContain('Stage B: 4-Block Opinion');
+    s1.host.querySelector<HTMLButtonElement>('[data-goto-stage="2"]')?.click();
+    expect(s1.host.textContent).toContain('Opinion & Narrative Studio');
 
     const stopTrack1 = vi.fn();
     s1.resolveMic({ getTracks: () => [{ stop: stopTrack1 }] } as unknown as MediaStream);
@@ -153,12 +162,11 @@ describe('Security & Async Lifecycle Regressions', () => {
 
     expect(stopTrack1).toHaveBeenCalledTimes(1);
     expect(s1.audioCtxCtor).not.toHaveBeenCalled();
-    // Stage B remains mounted (not overwritten by a stale Stage A render)
-    expect(s1.host.textContent).toContain('Stage B: 4-Block Opinion');
+    expect(s1.host.textContent).toContain('Opinion & Narrative Studio');
     s1.mounted.destroy?.();
 
     // Case 2: Unmount Arena 5 completely while permission is pending
-    const s2 = createScenario();
+    const s2 = createScenario(false);
     s2.host.querySelector<HTMLButtonElement>('[data-action="toggle-mic"]')?.click();
     s2.mounted.destroy?.();
     s2.host.innerHTML = '';
@@ -172,11 +180,11 @@ describe('Security & Async Lifecycle Regressions', () => {
     expect(s2.audioCtxCtor).not.toHaveBeenCalled();
     expect(s2.host.innerHTML).toBe('');
 
-    // Case 3: Switch A -> B -> back to A while permission is pending (stale token must still stop tracks)
-    const s3 = createScenario();
+    // Case 3: Switch 1 -> 2 -> back to 1 while permission is pending (stale token must still stop tracks)
+    const s3 = createScenario(true);
     s3.host.querySelector<HTMLButtonElement>('[data-action="toggle-mic"]')?.click();
-    s3.host.querySelector<HTMLButtonElement>('[data-goto-stage="B"]')?.click();
-    s3.host.querySelector<HTMLButtonElement>('[data-goto-stage="A"]')?.click();
+    s3.host.querySelector<HTMLButtonElement>('[data-focus-step="2"]')?.click();
+    s3.host.querySelector<HTMLButtonElement>('[data-focus-step="1"]')?.click();
 
     const stopTrack3 = vi.fn();
     s3.resolveMic({ getTracks: () => [{ stop: stopTrack3 }] } as unknown as MediaStream);
@@ -190,7 +198,7 @@ describe('Security & Async Lifecycle Regressions', () => {
     (window as unknown as { AudioContext?: unknown }).AudioContext = prevAudioCtx;
   });
 
-  it('Arena5 does not award Star 5 when jumping straight to Stage C and hanging mosaic art', () => {
+  it('Arena5 enforces strict sequential mastery gating (zero shortcuts to Step 3 or Star 5)', () => {
     sfx.setMuted(true);
     let state = createDefaultState();
     const host = document.createElement('div');
@@ -206,6 +214,10 @@ describe('Security & Async Lifecycle Regressions', () => {
       awardGems: (amount) => {
         state = { ...state, gems: state.gems + amount };
       },
+      awardBlocks: (amount) => {
+        state = { ...state, blockInventory: state.blockInventory + amount };
+      },
+      toggleSfx: () => {},
       completeArena: (idx) => {
         const res = tryAwardArenaStar(
           state,
@@ -226,10 +238,15 @@ describe('Security & Async Lifecycle Regressions', () => {
       toast: () => {},
     });
 
-    host.querySelector<HTMLButtonElement>('[data-goto-stage="C"]')?.click();
-    host.querySelector<HTMLButtonElement>('[data-action="hang-art"]')?.click();
+    // Step 2 and Step 3 focus stepper dots MUST be locked/disabled before Step 1 finishes
+    const step2Dot = host.querySelector<HTMLButtonElement>('[data-focus-step="2"]');
+    const step3Dot = host.querySelector<HTMLButtonElement>('[data-focus-step="3"]');
+    expect(step2Dot?.disabled).toBe(true);
+    expect(step3Dot?.disabled).toBe(true);
 
-    expect(state.dailyBoards.arena5.easelDone).toBe(true);
+    // Attempting to click locked Step 3 dot does not open Mosaic Easel
+    step3Dot?.click();
+    expect(host.querySelector('[data-action="hang-art"]')).toBeNull();
     expect(state.completedArenas).toEqual([]);
     expect(closedSpy).not.toHaveBeenCalled();
 

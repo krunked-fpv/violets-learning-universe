@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { QualityTierSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
+import type { PlacedBlock, QualityTierSetting, ResolvedQualityTier, SkyMode } from '../state/storage';
 import { MOSAIC_PALETTE } from '../state/storage';
+import { icon } from '../ui/icons';
+import {
+  BUILD_CAMERA_POS,
+  BUILD_CAMERA_TARGET,
+  BuildTerrace3D,
+} from './buildTerrace';
 import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
 import { buildFrostcrystalIsland } from './frostcrystalIsland';
 import {
@@ -16,6 +22,11 @@ import {
 export interface VoxelEngineCallbacks {
   onSelectLandmark: (arenaIndex: number) => void;
   onTapPet: (petId: PetId, petName: string) => void;
+  onToggleBuildMode?: () => void;
+  onBuildPlace?: (pos: { x: number; y: number; z: number }) => void;
+  onBuildMine?: (pos: { x: number; y: number; z: number }) => void;
+  onBuildSelectSlot?: (slotIndex: number) => void;
+  onBuildUndo?: () => void;
 }
 
 export interface VoxelEngineTelemetry {
@@ -214,6 +225,11 @@ export class VoxelEngine {
   private unlockedDecor = new Set<string>();
   private readyCheckDone = false;
   private mosaicPixels = '';
+  private placedBlocks: PlacedBlock[] = [];
+  private buildMode = false;
+  private buildTool: 'place' | 'mine' = 'place';
+  private focusModeHidden = false;
+  private pointerButton = 0;
 
   // Three.js WebGL state
   private renderer: THREE.WebGLRenderer | null = null;
@@ -221,6 +237,7 @@ export class VoxelEngine {
   private camera: THREE.PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
   private island: IslandSpec | null = null;
+  private buildTerrace: BuildTerrace3D | null = null;
   private pets: VoxelPetInstance[] = [];
   private petContext: PetWorldContext | null = null;
 
@@ -298,6 +315,7 @@ export class VoxelEngine {
       unlockedDecor: string[];
       readyCheckDone: boolean;
       mosaicPixels: string;
+      placedBlocks?: PlacedBlock[];
     },
   ) {
     this.container = container;
@@ -309,6 +327,7 @@ export class VoxelEngine {
     this.unlockedDecor = new Set(initial.unlockedDecor);
     this.readyCheckDone = initial.readyCheckDone;
     this.mosaicPixels = initial.mosaicPixels;
+    this.placedBlocks = (initial.placedBlocks ?? []).map((b) => ({ ...b }));
 
     this.bootTier(resolveQualityTier(this.qualitySetting));
 
@@ -323,14 +342,15 @@ export class VoxelEngine {
   public getTelemetry(): VoxelEngineTelemetry {
     const t = this.island?.telemetry;
     const petBatches = this.pets.reduce((sum, p) => sum + p.drawCalls, 0);
+    const terraceBatches = this.buildTerrace ? this.buildTerrace.drawCalls : 0;
     return {
       tier: this.activeTier,
       skyMode: this.skyMode,
       instanceCount: t?.instanceCount ?? 0,
       heroCount: t?.heroCount ?? 0,
       microCount: t?.microCount ?? 0,
-      // Honest draw-batch ceiling: island buckets + props, every pet part, and all atmosphere/FX meshes
-      batchCount: t ? t.batchCount + petBatches + this.fxBatchCount : 0,
+      // Honest draw-batch ceiling: island buckets + props, every pet part, build terrace, and all atmosphere/FX meshes
+      batchCount: t ? t.batchCount + petBatches + this.fxBatchCount + terraceBatches : 0,
       pointLightCount: t?.pointLightCount ?? 0,
       patrolVerified: this.island?.patrolGraph.verified ?? false,
       cutawayOpen: this.cutawayOpen,
@@ -356,13 +376,43 @@ export class VoxelEngine {
     unlockedDecor: string[];
     readyCheckDone: boolean;
     mosaicPixels: string;
+    placedBlocks?: PlacedBlock[];
   }): void {
     this.completedArenas = new Set(state.completedArenas);
     this.unlockedPets = new Set(state.unlockedPets);
     this.unlockedDecor = new Set(state.unlockedDecor);
     this.readyCheckDone = state.readyCheckDone;
     this.mosaicPixels = state.mosaicPixels;
+    if (state.placedBlocks) {
+      this.placedBlocks = state.placedBlocks.map((b) => ({ ...b }));
+      this.buildTerrace?.syncBlocks(this.placedBlocks);
+    }
     this.applyProgressToScene();
+  }
+
+  public setBuildMode(active: boolean): void {
+    this.buildMode = active;
+    this.buildTerrace?.setBuildMode(active);
+    if (active) {
+      this.glideCamera(BUILD_CAMERA_POS, BUILD_CAMERA_TARGET);
+    } else {
+      this.resetCameraView();
+    }
+  }
+
+  public setBuildTool(tool: 'place' | 'mine'): void {
+    this.buildTool = tool;
+  }
+
+  public setFocusMode(active: boolean): void {
+    this.focusModeHidden = active;
+    if (this.peekPill && active) {
+      this.peekPill.style.display = 'none';
+    }
+  }
+
+  public isBuildMode(): boolean {
+    return this.buildMode;
   }
 
   public updateMosaic(pixels: string): void {
@@ -472,6 +522,8 @@ export class VoxelEngine {
     this.controls = null;
     this.island?.dispose();
     this.island = null;
+    this.buildTerrace?.dispose();
+    this.buildTerrace = null;
     for (const pet of this.pets) {
       pet.root.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -518,7 +570,9 @@ export class VoxelEngine {
 
     if (this.renderer) {
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+      this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
       this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+      this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
       this.renderer.domElement.removeEventListener('wheel', this.onWheel, true);
       this.renderer.dispose();
       this.renderer = null;
@@ -667,6 +721,13 @@ export class VoxelEngine {
     scene.add(island.group);
     this.island = island;
 
+    // Build 12x12x8 Minecraft Build Terrace integrated cleanly alongside the front-south rim (2 batches)
+    const terrace = new BuildTerrace3D(ultra);
+    terrace.syncBlocks(this.placedBlocks);
+    terrace.setBuildMode(this.buildMode);
+    scene.add(terrace.group);
+    this.buildTerrace = terrace;
+
     const beaconPos = island.beaconBeamRef.position;
     const beaconLight = new THREE.PointLight(0xf472b6, 8, 16, 2);
     beaconLight.position.set(beaconPos.x, 5.6, beaconPos.z);
@@ -709,7 +770,9 @@ export class VoxelEngine {
     this.applyProgressToScene();
 
     renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
   }
 
   private adaptiveFov(aspect: number): number {
@@ -1343,27 +1406,10 @@ export class VoxelEngine {
   private buildPeekPill(): void {
     const pill = document.createElement('button');
     pill.type = 'button';
+    pill.className = 'peek-cabin-pill';
     pill.dataset.action = 'peek-cabin';
     pill.setAttribute('aria-label', 'Peek inside the Cozy Cabin');
-    pill.style.cssText = [
-      'position:absolute',
-      'left:0',
-      'top:0',
-      'z-index:5',
-      'padding:5px 12px',
-      'border-radius:999px',
-      'border:1px solid rgba(255,255,255,0.65)',
-      'background:rgba(46,16,101,0.52)',
-      'color:#fff',
-      'font:700 12.5px/1.3 system-ui,sans-serif',
-      'letter-spacing:0.01em',
-      'white-space:nowrap',
-      'cursor:pointer',
-      'touch-action:manipulation',
-      'backdrop-filter:blur(6px)',
-      'box-shadow:0 2px 10px rgba(30,10,70,0.28)',
-      'display:none',
-    ].join(';');
+    pill.style.display = 'none';
     pill.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleCabinCutaway();
@@ -1375,7 +1421,9 @@ export class VoxelEngine {
 
   private refreshPeekPill(): void {
     if (!this.peekPill) return;
-    this.peekPill.textContent = this.cutawayOpen ? '🏠 Close Roof' : '🏠 Peek Inside';
+    this.peekPill.innerHTML = this.cutawayOpen
+      ? `${icon('home', 14)}<span>Close Roof</span>`
+      : `${icon('eye', 14)}<span>Peek Inside</span>`;
     this.peekPill.setAttribute('aria-pressed', this.cutawayOpen ? 'true' : 'false');
   }
 
@@ -1495,11 +1543,30 @@ export class VoxelEngine {
   // =========================================================================
   private onPointerDown = (e: PointerEvent): void => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.pointerButton = e.button;
     // User manual drag cancels any active camera auto-glide
     this.camLerpPos = null;
     this.camLerpTarget = null;
     this.zoomGoal = null;
     this.zoomTargetGoal = null;
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    if (this.buildMode) {
+      e.preventDefault();
+    }
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (!this.buildMode || !this.buildTerrace || !this.renderer || !this.camera) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((e.clientX - rect.left) / rect.width) * 2 - 1,
+      -((e.clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = this.buildTerrace.pickCell(this.raycaster, this.buildTool);
+    this.buildTerrace.setHoveredHit(hit);
   };
 
   private onWheel = (e: WheelEvent): void => {
@@ -1524,13 +1591,36 @@ export class VoxelEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (this.disposed || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+    if (this.disposed || e.altKey || e.repeat) return;
     if (isTypingTarget(e.target)) return;
     // Shortcuts belong to the island view: never fire underneath an open arena/shop/parent overlay
     const overlay = document.getElementById('overlay-backdrop');
     if (overlay && !overlay.hidden) return;
 
     const key = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && key === 'z' && this.buildMode) {
+      this.callbacks.onBuildUndo?.();
+      e.preventDefault();
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) return;
+
+    if (key === 'b') {
+      this.callbacks.onToggleBuildMode?.();
+      e.preventDefault();
+      return;
+    }
+    if (key === 'escape' && this.buildMode) {
+      this.callbacks.onToggleBuildMode?.();
+      e.preventDefault();
+      return;
+    }
+    if (this.buildMode && key >= '1' && key <= '7' && key.length === 1) {
+      this.callbacks.onBuildSelectSlot?.(Number(key) - 1);
+      e.preventDefault();
+      return;
+    }
+
     if (key >= '0' && key <= '5' && key.length === 1) {
       const arenaIndex = Number(key);
       this.focusLandmark(arenaIndex);
@@ -1565,6 +1655,21 @@ export class VoxelEngine {
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(ndc, this.camera);
+
+    // Minecraft 2.0 Build Mode raycasting takes priority while Build Mode is active
+    if (this.buildMode && this.buildTerrace) {
+      const actionMode: 'place' | 'mine' =
+        this.pointerButton === 2 || this.buildTool === 'mine' ? 'mine' : 'place';
+      const hit = this.buildTerrace.pickCell(this.raycaster, actionMode);
+      if (hit) {
+        if (hit.kind === 'mine') {
+          this.callbacks.onBuildMine?.({ x: hit.x, y: hit.y, z: hit.z });
+        } else {
+          this.callbacks.onBuildPlace?.({ x: hit.x, y: hit.y, z: hit.z });
+        }
+      }
+      return;
+    }
 
     // One ray, nearest tappable thing wins: pets, toys, the cabin roof, then landmarks
     const island = this.island;
@@ -1810,12 +1915,12 @@ export class VoxelEngine {
 
     // Clickable landmarks
     const nodes = [
-      { arenaIndex: 0, dx: 0, dy: -22, label: 'Beacon', icon: '✨', color: '#f472b6' },
-      { arenaIndex: 1, dx: -170, dy: -46, label: '1. Forge', icon: '⚒️', color: '#c084fc' },
-      { arenaIndex: 2, dx: 145, dy: -60, label: '2. Clock', icon: '🕰️', color: '#fbbf24' },
-      { arenaIndex: 3, dx: 205, dy: 12, label: '3. Quarry', icon: '⛏️', color: '#38bdf8' },
-      { arenaIndex: 4, dx: 95, dy: 55, label: '4. Dome', icon: '🦋', color: '#34d399' },
-      { arenaIndex: 5, dx: -125, dy: 45, label: '5. Cabin', icon: '🎨', color: '#f472b6' },
+      { arenaIndex: 0, dx: 0, dy: -22, label: 'Beacon', icon: 'B', color: '#f472b6' },
+      { arenaIndex: 1, dx: -170, dy: -46, label: '1. Forge', icon: '1', color: '#c084fc' },
+      { arenaIndex: 2, dx: 145, dy: -60, label: '2. Clock', icon: '2', color: '#fbbf24' },
+      { arenaIndex: 3, dx: 205, dy: 12, label: '3. Quarry', icon: '3', color: '#38bdf8' },
+      { arenaIndex: 4, dx: 95, dy: 55, label: '4. Dome', icon: '4', color: '#34d399' },
+      { arenaIndex: 5, dx: -125, dy: 45, label: '5. Cabin', icon: '5', color: '#f472b6' },
     ];
     this.fallbackHotspots = [];
     for (const n of nodes) {
@@ -1842,38 +1947,57 @@ export class VoxelEngine {
       ctx.lineWidth = 3;
       ctx.stroke();
 
-      ctx.font = `${Math.round(22 * scale)}px sans-serif`;
+      ctx.fillStyle = done ? '#1a0d2e' : '#ffffff';
+      ctx.font = `800 ${Math.round(20 * scale)}px -apple-system, system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(n.icon, nx, ny);
 
       ctx.fillStyle = isDay ? '#2e1065' : '#ffffff';
-      ctx.font = `700 ${Math.max(11, Math.round(13 * scale))}px sans-serif`;
-      ctx.fillText(done ? `⭐ ${n.label}` : n.label, nx, ny + r + 14 * scale);
+      ctx.font = `700 ${Math.max(11, Math.round(13 * scale))}px -apple-system, system-ui, sans-serif`;
+      ctx.fillText(done ? `${n.label} *` : n.label, nx, ny + r + 14 * scale);
     }
 
-    // Hopping unlocked pets
-    const petEmojis: Record<string, string> = {
-      pip: '🦊',
-      mochi: '🦎',
-      luna: '🦉',
-      waddles: '🐧',
-      clover: '🐰',
-      sparkle: '🐉',
+    // Hopping unlocked pets (clean colored companion medallions)
+    const petColors: Record<string, string> = {
+      pip: '#f9a8d4',
+      mochi: '#c084fc',
+      luna: '#a855f7',
+      waddles: '#38bdf8',
+      clover: '#f472b6',
+      sparkle: '#fbbf24',
     };
     const petsArr = Array.from(this.unlockedPets);
     petsArr.forEach((pid, idx) => {
       const px = cx - 90 * scale + idx * 38 * scale;
       const hop = Math.abs(Math.sin(this.elapsed * 3.5 + idx)) * 10 * scale;
       const py = iy + 20 * scale - hop;
-      ctx.font = `${Math.round(22 * scale)}px sans-serif`;
-      ctx.fillText(petEmojis[pid] ?? '✨', px, py);
+      ctx.fillStyle = petColors[pid] ?? '#c084fc';
+      ctx.beginPath();
+      ctx.arc(px, py, 12 * scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#1a0d2e';
+      ctx.font = `800 ${Math.round(11 * scale)}px -apple-system, system-ui, sans-serif`;
+      ctx.fillText(pid.slice(0, 1).toUpperCase(), px, py + 1);
     });
 
-    // Frostcrystal Crown at 5/5 stars
+    // Frostcrystal Crown badge at 5/5 stars
     if (this.completedArenas.size >= 5) {
-      ctx.font = `${Math.round(44 * scale)}px sans-serif`;
-      ctx.fillText('👑', cx, iy - 108 * scale + Math.sin(this.elapsed * 3) * 6);
+      const cyCrown = iy - 108 * scale + Math.sin(this.elapsed * 3) * 6;
+      ctx.fillStyle = '#fbbf24';
+      ctx.beginPath();
+      ctx.moveTo(cx - 22 * scale, cyCrown + 12 * scale);
+      ctx.lineTo(cx - 18 * scale, cyCrown - 12 * scale);
+      ctx.lineTo(cx - 6 * scale, cyCrown);
+      ctx.lineTo(cx, cyCrown - 16 * scale);
+      ctx.lineTo(cx + 6 * scale, cyCrown);
+      ctx.lineTo(cx + 18 * scale, cyCrown - 12 * scale);
+      ctx.lineTo(cx + 22 * scale, cyCrown + 12 * scale);
+      ctx.closePath();
+      ctx.fill();
     }
 
     // 2D fireworks
@@ -1997,6 +2121,7 @@ export class VoxelEngine {
     this.updatePeekPill(camera, island);
 
     this.updateToys(dt, island);
+    this.buildTerrace?.update(dt, elapsed);
     this.refreshLightLevels(elapsed);
 
     // Companion Pets: stroll, pause, blink, tap spin-hop, synchronized 5-star celebration
@@ -2066,6 +2191,10 @@ export class VoxelEngine {
   private updatePeekPill(camera: THREE.PerspectiveCamera, island: IslandSpec): void {
     const pill = this.peekPill;
     if (!pill || !this.renderer) return;
+    if (this.focusModeHidden || this.buildMode) {
+      if (pill.style.display !== 'none') pill.style.display = 'none';
+      return;
+    }
     const v = this.tmpVec.copy(island.cabinCutaway.pillAnchor).project(camera);
     const w = this.renderer.domElement.clientWidth;
     const h = this.renderer.domElement.clientHeight;
@@ -2074,7 +2203,7 @@ export class VoxelEngine {
       if (pill.style.display !== 'none') pill.style.display = 'none';
       return;
     }
-    if (pill.style.display === 'none') pill.style.display = 'block';
+    if (pill.style.display === 'none') pill.style.display = 'inline-flex';
     const x = (v.x * 0.5 + 0.5) * w;
     const y = Math.max(10, Math.min(h - 128, (-v.y * 0.5 + 0.5) * h));
     pill.style.transform = `translate(-50%, -100%) translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;

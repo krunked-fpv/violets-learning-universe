@@ -15,6 +15,7 @@ const MIME_TYPES = {
   '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.mp3': 'audio/mpeg',
   '.ico': 'image/x-icon',
 };
 
@@ -176,14 +177,58 @@ async function assertNoOverflow(page, label) {
   }
 }
 
+function cleanStalePngs(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (name.toLowerCase().endsWith('.png')) {
+      fs.unlinkSync(path.join(dir, name));
+    }
+  }
+}
+
 const STORAGE_KEY = 'violets_learning_universe_v1';
 const ALL_PETS = ['pip', 'mochi', 'luna', 'waddles', 'clover', 'sparkle'];
 const ALL_DECOR = ['lanterns', 'aurora_arch', 'wishing_fountain', 'snowman_trio'];
+const ALL_SPELLING_WORDS = [
+  'pause',
+  'cause',
+  'sauce',
+  'haunt',
+  'straw',
+  'crawl',
+  'awful',
+  'hawk',
+  'taught',
+  'caught',
+];
+
+const SHOWCASE_BLOCKS = [
+  // Mini glowing crystal castle arch on the 12x12 Build Terrace
+  { x: 3, y: 0, z: 4, type: 'amethyst' },
+  { x: 3, y: 1, z: 4, type: 'amethyst' },
+  { x: 3, y: 2, z: 4, type: 'amethyst' },
+  { x: 3, y: 3, z: 4, type: 'fairy_lantern' },
+  { x: 8, y: 0, z: 4, type: 'amethyst' },
+  { x: 8, y: 1, z: 4, type: 'amethyst' },
+  { x: 8, y: 2, z: 4, type: 'amethyst' },
+  { x: 8, y: 3, z: 4, type: 'fairy_lantern' },
+  { x: 4, y: 2, z: 4, type: 'rose_glow' },
+  { x: 5, y: 3, z: 4, type: 'starlight_gold' },
+  { x: 6, y: 3, z: 4, type: 'starlight_gold' },
+  { x: 7, y: 2, z: 4, type: 'rose_glow' },
+  { x: 5, y: 0, z: 6, type: 'pink_heart' },
+  { x: 6, y: 0, z: 6, type: 'pink_heart' },
+  { x: 2, y: 0, z: 7, type: 'snow_pine' },
+  { x: 2, y: 1, z: 7, type: 'snow_pine' },
+  { x: 9, y: 0, z: 7, type: 'snow_pine' },
+  { x: 9, y: 1, z: 7, type: 'snow_pine' },
+  { x: 5, y: 0, z: 8, type: 'crystal_glass' },
+  { x: 6, y: 0, z: 8, type: 'crystal_glass' },
+];
 
 // Capture-only driver chatter that Chromium prints when a screenshot reads back the GL surface
 const BENIGN_WARNING_RE = /GPU stall due to ReadPixels|Automatic fallback to software WebGL/i;
 
-/** Hardware GL first (RTX laptop target); SwiftShader keeps the script usable on GPU-less CI. */
 function glLaunchArgs(mode) {
   if (mode === 'swiftshader') {
     return ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
@@ -197,7 +242,6 @@ async function captureScene(browser, url, shot, sink) {
     deviceScaleFactor: 1,
   });
   try {
-    // Seed a read-only starting save for this capture (the QA hook itself stays strictly read-only)
     await context.addInitScript(
       ([key, seed]) => {
         window.localStorage.setItem(key, JSON.stringify(seed));
@@ -208,7 +252,8 @@ async function captureScene(browser, url, shot, sink) {
     page.on('console', (msg) => {
       const text = msg.text();
       if (msg.type() === 'error') sink.consoleErrors.push(`[${shot.file}] ${text}`);
-      else if (msg.type() === 'warning' && !BENIGN_WARNING_RE.test(text)) sink.consoleWarnings.push(`[${shot.file}] ${text}`);
+      else if (msg.type() === 'warning' && !BENIGN_WARNING_RE.test(text))
+        sink.consoleWarnings.push(`[${shot.file}] ${text}`);
     });
     page.on('pageerror', (err) => {
       sink.pageErrors.push(`[${shot.file}] ${err.message}`);
@@ -217,7 +262,6 @@ async function captureScene(browser, url, shot, sink) {
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForFunction(() => Boolean(window.__VIOLET_QA__), null, { timeout: 30000 });
 
-    // Verify strictly read-only QA telemetry hook
     const qaInfo = await page.evaluate(() => {
       const api = window.__VIOLET_QA__;
       return { keys: Object.keys(api), frozen: Object.isFrozen(api), state: api.getState() };
@@ -234,39 +278,24 @@ async function captureScene(browser, url, shot, sink) {
       throw new Error(`Batch ceiling exceeded on ${shot.file}: ${qaInfo.state.batchCount} > 80`);
     }
 
-    // Let smoke wisps, waterfall mist, and strolling pets settle into a living frame
-    await page.waitForTimeout(3200);
+    await page.waitForTimeout(2400);
     if (shot.act) await shot.act(page);
     await assertNoOverflow(page, shot.file);
 
-    // Frame pacing sample (informational; headless Chromium is vsync-capped)
-    const fps = await page.evaluate(
-      () =>
-        new Promise((resolve) => {
-          let frames = 0;
-          const start = performance.now();
-          const tick = (now) => {
-            frames++;
-            if (now - start >= 1500) resolve(Math.round((frames * 1000) / (now - start)));
-            else requestAnimationFrame(tick);
-          };
-          requestAnimationFrame(tick);
-        }),
-    );
-
     const outPath = path.join(OUT_DIR, shot.file);
     await page.screenshot({ path: outPath });
-    const s = qaInfo.state;
+    const s = await page.evaluate(() => window.__VIOLET_QA__.getState());
     return {
       file: outPath,
       viewport: `${shot.width}x${shot.height}`,
       tier: s.tier,
       skyMode: s.skyMode,
+      focusMode: s.focusMode,
+      buildMode: s.buildMode,
       instanceCount: s.instanceCount,
       heroCount: s.heroCount,
       microCount: s.microCount,
       batchCount: s.batchCount,
-      fps,
     };
   } finally {
     await context.close();
@@ -278,72 +307,138 @@ async function run() {
     throw new Error('dist/index.html not found — run `npm run build` first.');
   }
 
-  fs.mkdirSync(OUT_DIR, { recursive: true });
+  cleanStalePngs(OUT_DIR);
   const { server, port } = await startStaticServer(DIST_DIR);
   const url = `http://127.0.0.1:${port}/`;
   const executablePath = findChromiumExecutable();
 
-  const sanctuary = { unlockedPets: ALL_PETS, unlockedDecor: ALL_DECOR };
+  const sanctuary = {
+    gems: 185,
+    completedArenas: [1, 2],
+    unlockedPets: ALL_PETS,
+    unlockedDecor: ALL_DECOR,
+    blockInventory: 44,
+    placedBlocks: SHOWCASE_BLOCKS,
+  };
+
   const shots = [
-    // 1) Sunlit Snow-Day hero overlook exactly as a brand-new player first sees it
     {
-      file: '01-day-overlook.png',
+      file: '01-apple-hub-day-1440x900.png',
       width: 1440,
       height: 900,
-      seed: { skyMode: 'day', qualityTier: 'ultra-4k' },
+      seed: { skyMode: 'day', qualityTier: 'ultra-4k', ...sanctuary },
     },
-    // 2) Starlight Aurora hero overlook with the full sanctuary (lantern garlands lit)
     {
-      file: '02-aurora-overlook.png',
+      file: '02-apple-hub-aurora-1440x900.png',
       width: 1440,
       height: 900,
       seed: { skyMode: 'aurora', qualityTier: 'ultra-4k', ...sanctuary },
     },
-    // 3) Dollhouse Cutaway: `C` slides the cabin roof open; all 6 pets + all 4 decorations out
     {
-      file: '03-cabin-cutaway-sanctuary.png',
+      file: '03-build-mode-terrace-1440x900.png',
       width: 1440,
       height: 900,
-      seed: { skyMode: 'day', qualityTier: 'ultra-4k', ...sanctuary },
+      seed: { skyMode: 'aurora', qualityTier: 'ultra-4k', ...sanctuary },
       act: async (page) => {
-        await page.keyboard.press('c');
-        await page.waitForTimeout(3200);
-      },
-    },
-    // 4) Closer hero angle on the lagoon, arched footbridge, waterfalls & pets (wheel-zoom + a small orbit drag)
-    {
-      file: '04-closeup-pets-lagoon.png',
-      width: 1440,
-      height: 900,
-      seed: { skyMode: 'day', qualityTier: 'ultra-4k', ...sanctuary },
-      act: async (page) => {
-        await page.mouse.move(720, 470);
-        for (let i = 0; i < 9; i++) {
-          await page.mouse.wheel(0, -120);
-          await page.waitForTimeout(70);
-        }
-        await page.waitForTimeout(900);
-        await page.mouse.down();
-        await page.mouse.move(660, 470, { steps: 12 });
-        await page.mouse.up();
+        await page.keyboard.press('b');
         await page.waitForTimeout(1600);
       },
     },
-    // 5) Tablet Cozy landscape
     {
-      file: '05-tablet-landscape.png',
+      file: '04-focus-arena1-boss-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: {
+        skyMode: 'aurora',
+        qualityTier: 'ultra-4k',
+        ...sanctuary,
+        dailyBoards: {
+          arena1: { soundboardTapped: ALL_SPELLING_WORDS, sorterDone: true, forgeDone: false },
+          arena2: { clockDone: false, coinsDone: false },
+          arena3: { flashcardsDone: false, expandedDone: false, numberLineDone: false },
+          arena4: { grammarDone: false, insectDone: false, movementDone: false },
+          arena5: { readingDone: false, writingDone: false, easelDone: false },
+        },
+      },
+      act: async (page) => {
+        await page.keyboard.press('1');
+        await page.waitForTimeout(500);
+        await page.keyboard.type('pau');
+        await page.waitForTimeout(300);
+      },
+    },
+    {
+      file: '05-focus-arena3-math-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: { skyMode: 'aurora', qualityTier: 'ultra-4k', ...sanctuary },
+      act: async (page) => {
+        await page.keyboard.press('3');
+        await page.waitForTimeout(500);
+        await page.click('[data-action="toggle-ten-frame"]');
+        await page.waitForTimeout(300);
+      },
+    },
+    {
+      file: '06-sanctuary-and-chapters-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: { skyMode: 'aurora', qualityTier: 'ultra-4k', ...sanctuary },
+      act: async (page) => {
+        await page.click('[data-action="open-chapters"]');
+        await page.waitForTimeout(450);
+      },
+    },
+    {
+      file: '06b-sanctuary-showcase-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: { skyMode: 'aurora', qualityTier: 'ultra-4k', ...sanctuary },
+      act: async (page) => {
+        await page.click('[data-action="open-shop"]');
+        await page.waitForTimeout(450);
+      },
+    },
+    {
+      file: '07-settings-coach-radar-1440x900.png',
+      width: 1440,
+      height: 900,
+      seed: {
+        skyMode: 'aurora',
+        qualityTier: 'ultra-4k',
+        ...sanctuary,
+        signOffs: { Mon: true, Tue: true, Wed: false, Thu: false },
+        coachRadar: {
+          spellingSlips: [
+            { word: 'cause', pattern: 'au', cVsKSlip: true, count: 2 },
+            { word: 'caught', pattern: 'augh', cVsKSlip: true, count: 1 },
+          ],
+          mathFactSlips: [{ prompt: '8 + 6', answer: 14, count: 2 }],
+          coinOrderSlips: 1,
+          coinTotalSlips: 0,
+          clockErrors: [{ target: '7:40', type: 'set', count: 1 }],
+          expandedFormSlips: 1,
+        },
+      },
+      act: async (page) => {
+        await page.click('[data-action="open-settings"]');
+        await page.waitForTimeout(450);
+      },
+    },
+    {
+      file: '08-tablet-landscape-1024x600.png',
       width: 1024,
       height: 600,
       seed: { skyMode: 'day', qualityTier: 'tablet-cozy', ...sanctuary },
     },
-    // 6) Tablet Cozy portrait
     {
-      file: '06-tablet-portrait.png',
+      file: '09-tablet-portrait-600x1024.png',
       width: 600,
       height: 1024,
       seed: { skyMode: 'aurora', qualityTier: 'tablet-cozy', ...sanctuary },
     },
   ];
+
   const only = process.env.SNAP_ONLY ? process.env.SNAP_ONLY.split(',') : null;
   const selected = only ? shots.filter((s) => only.some((o) => s.file.startsWith(o))) : shots;
 
@@ -361,7 +456,6 @@ async function run() {
         }
       } catch (err) {
         lastError = err;
-        // No usable GPU for WebGL2 -> retry the whole pass on SwiftShader
         if (err && err.code === 'TIER_MISMATCH' && mode !== modes[modes.length - 1]) continue;
         throw err;
       } finally {

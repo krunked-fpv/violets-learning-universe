@@ -14,10 +14,20 @@ import {
   type UniverseState,
 } from './state/storage';
 import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
+import {
+  BUILD_BLOCK_CATALOG,
+  clearAllBuildBlocks,
+  mineBuildBlock,
+  placeBuildBlock,
+  undoLastBuildAction,
+  type BuildUndoEntry,
+} from './world/buildTerrace';
 import { VoxelEngine } from './world/voxelEngine';
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
 import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
+import { mountChaptersDrawer } from './ui/ChaptersDrawer';
+import { mountQuestDrawer } from './ui/QuestDrawer';
 import { renderPrintMats } from './ui/PrintMats';
 import { mountArena0Launchpad } from './arenas/Arena0Launchpad';
 import { mountArena1AnvilForge } from './arenas/Arena1AnvilForge';
@@ -31,9 +41,14 @@ export interface VioletQaSnapshot {
   readonly tier: 'ultra-4k' | 'tablet-cozy' | '2d-safe';
   readonly skyMode: 'day' | 'aurora';
   readonly activeArena: number | null;
+  readonly focusMode: boolean;
+  readonly buildMode: boolean;
   readonly readyCheckDone: boolean;
   readonly gems: number;
   readonly stars: number;
+  readonly blockInventory: number;
+  readonly placedBlocksCount: number;
+  readonly lastActiveDate: string;
   readonly unlockedPets: readonly string[];
   readonly unlockedDecor: readonly string[];
   readonly instanceCount: number;
@@ -56,21 +71,20 @@ function bootUniverse(): void {
   const printRoot = document.getElementById('print-root');
   if (!appEl) return;
 
-  const cartridge = getActiveCartridge(ACTIVE_WEEK_ID);
+  let cartridge = getActiveCartridge(ACTIVE_WEEK_ID);
   let state: UniverseState = loadUniverseState(cartridge.weekId);
   if (state.weekId !== cartridge.weekId) {
     state = saveUniverseState(migrateStateToActiveWeek(state, cartridge.weekId));
   }
+  voiceEngine.setCartridgeManifest(cartridge.weekId, cartridge.voiceManifest);
   sfx.setMuted(state.sfxMuted);
 
   appEl.innerHTML = `
-    <header id="top-hud" class="top-hud"></header>
-    <div id="crown-banner-host" class="crown-banner-host" hidden></div>
     <main class="universe-stage">
       <div id="world-canvas-host" class="world-canvas-host"></div>
-      <div id="spirit-pill-host" class="spirit-pill-host"></div>
-      <div id="island-hint" class="island-hint">✨ Drag to spin island • Tap a crystal spire, pet, or dock pill below!</div>
-      <nav id="landmark-dock" class="landmark-dock" aria-label="Island Landmarks"></nav>
+      <header id="top-hud" class="top-hud"></header>
+      <div id="crown-banner-host" class="crown-banner-host" hidden></div>
+      <nav id="landmark-dock" class="floating-dock island-dock" aria-label="Sanctuary Dock"></nav>
     </main>
     <div id="overlay-backdrop" class="overlay-backdrop" hidden>
       <div id="overlay-panel" class="overlay-panel"></div>
@@ -81,7 +95,6 @@ function bootUniverse(): void {
   const topBarEl = document.getElementById('top-hud')!;
   const bannerEl = document.getElementById('crown-banner-host')!;
   const canvasHostEl = document.getElementById('world-canvas-host')!;
-  const spiritPillEl = document.getElementById('spirit-pill-host')!;
   const dockEl = document.getElementById('landmark-dock')!;
   const overlayBackdrop = document.getElementById('overlay-backdrop')!;
   const overlayPanel = document.getElementById('overlay-panel')!;
@@ -93,7 +106,15 @@ function bootUniverse(): void {
 
   let activeArena: number | null = null;
   let mountedArena: MountedArena | null = null;
-  let activeModal: 'shop' | 'parent' | null = null;
+  let mountedModalCleanup: (() => void) | null = null;
+  let activeModal: 'quests' | 'shop' | 'chapters' | 'settings' | null = null;
+
+  // Minecraft 2.0 Build Mode state
+  let buildMode = false;
+  let selectedBuildSlot = 0;
+  let buildTool: 'place' | 'mine' = 'place';
+  let buildUndoStack: BuildUndoEntry[] = [];
+  let pendingIslandBlocksToast = 0;
 
   const toast = (message: string, tone: 'sparkle' | 'warn' | 'gold' = 'sparkle') => {
     const el = document.createElement('div');
@@ -106,6 +127,11 @@ function bootUniverse(): void {
     }, 3200);
   };
 
+  const setFocusUiMode = (inFocus: boolean) => {
+    appEl.classList.toggle('focus-mode', inFocus);
+    engine.setFocusMode(inFocus);
+  };
+
   const commitState = (next: UniverseState) => {
     state = saveUniverseState(next);
     sfx.setMuted(state.sfxMuted);
@@ -115,6 +141,7 @@ function bootUniverse(): void {
       unlockedDecor: state.unlockedDecor,
       readyCheckDone: state.readyCheckDone,
       mosaicPixels: state.mosaicPixels,
+      placedBlocks: state.placedBlocks,
     });
     hud.render();
   };
@@ -122,25 +149,55 @@ function bootUniverse(): void {
   const closeOverlay = (celebrateReturn = false) => {
     mountedArena?.destroy?.();
     mountedArena = null;
+    mountedModalCleanup?.();
+    mountedModalCleanup = null;
     activeArena = null;
     activeModal = null;
     overlayPanel.innerHTML = '';
     overlayBackdrop.hidden = true;
+    overlayBackdrop.classList.remove('is-sheet', 'is-focus');
+    setFocusUiMode(false);
     hud.render();
     if (celebrateReturn) {
       engine.resetCameraView();
       engine.triggerFireworks();
       sfx.playFireworkPop();
     }
+    if (pendingIslandBlocksToast > 0) {
+      const gained = pendingIslandBlocksToast;
+      pendingIslandBlocksToast = 0;
+      toast(`+${gained} Blocks earned! Press B to build on your Terrace.`, 'gold');
+    }
+  };
+
+  const exitBuildModeIfActive = () => {
+    if (!buildMode) return;
+    buildMode = false;
+    engine.setBuildMode(false);
+  };
+
+  const toggleBuildMode = () => {
+    if (activeArena !== null || activeModal !== null) {
+      closeOverlay(false);
+    }
+    buildMode = !buildMode;
+    engine.setBuildMode(buildMode);
+    hud.render();
   };
 
   const openArena = (arenaIndex: number) => {
+    exitBuildModeIfActive();
     mountedArena?.destroy?.();
     mountedArena = null;
+    mountedModalCleanup?.();
+    mountedModalCleanup = null;
     activeModal = null;
     activeArena = arenaIndex;
     overlayPanel.innerHTML = '';
     overlayBackdrop.hidden = false;
+    overlayBackdrop.classList.remove('is-sheet');
+    overlayBackdrop.classList.add('is-focus');
+    setFocusUiMode(true);
     engine.focusLandmark(arenaIndex);
 
     const hostCtx: ArenaHostContext = {
@@ -149,7 +206,16 @@ function bootUniverse(): void {
       updateState: (updater) => commitState(updater(state)),
       awardGems: (amount, reason) => {
         commitState({ ...state, gems: state.gems + amount });
-        toast(`+${amount} 💎 ${reason}`, 'sparkle');
+        toast(`+${amount} Gems — ${reason}`, 'sparkle');
+      },
+      awardBlocks: (amount, _reason) => {
+        commitState({ ...state, blockInventory: state.blockInventory + amount });
+        pendingIslandBlocksToast += amount;
+      },
+      toggleSfx: () => {
+        const nextMute = !state.sfxMuted;
+        commitState({ ...state, sfxMuted: nextMute });
+        if (!nextMute) sfx.playTap();
       },
       completeReadyCheck: () => {
         const bonus = state.readyCheckDone ? 0 : 50;
@@ -172,10 +238,11 @@ function bootUniverse(): void {
         }
         if (res.newlyAwarded) {
           commitState(res.state);
+          pendingIslandBlocksToast += 25;
           sfx.playStarFanfare();
           engine.triggerFireworks();
           if (res.state.completedArenas.length >= 5) {
-            toast('👑 FROSTCRYSTAL CROWN IGNITED! 30+ Min Free Creative Time Unlocked!', 'gold');
+            toast('Frostcrystal Crown Ignited! Free Creative Time Unlocked!', 'gold');
           }
         }
         return {
@@ -216,17 +283,45 @@ function bootUniverse(): void {
     hud.render();
   };
 
-  const openShop = () => {
+  const openModalShell = (kind: 'quests' | 'shop' | 'chapters' | 'settings') => {
+    exitBuildModeIfActive();
     mountedArena?.destroy?.();
     mountedArena = null;
+    mountedModalCleanup?.();
+    mountedModalCleanup = null;
     activeArena = null;
-    activeModal = 'shop';
+    activeModal = kind;
+    setFocusUiMode(false);
     overlayPanel.innerHTML = '';
     overlayBackdrop.hidden = false;
+    overlayBackdrop.classList.remove('is-focus');
+    overlayBackdrop.classList.toggle('is-sheet', kind === 'settings');
+  };
 
+  const openQuests = () => {
+    openModalShell('quests');
+    mountQuestDrawer(overlayPanel, {
+      cartridge,
+      getState: () => state,
+      onSelectArena: (idx) => openArena(idx),
+      onClose: () => closeOverlay(false),
+    });
+  };
+
+  const openShop = () => {
+    openModalShell('shop');
     mountSanctuaryShop(overlayPanel, {
       cartridge,
       getState: () => state,
+      onBuyBlockPack: (cost, amount) => {
+        if (state.gems < cost) return;
+        commitState({
+          ...state,
+          gems: state.gems - cost,
+          blockInventory: state.blockInventory + amount,
+        });
+        toast(`+${amount} Build Blocks added to your Terrace!`, 'gold');
+      },
       onUnlockPet: (petId, cost) => {
         if (state.gems < cost || state.unlockedPets.includes(petId)) return;
         commitState({
@@ -237,12 +332,12 @@ function bootUniverse(): void {
         });
         engine.triggerFireworks();
         const spec = cartridge.pets.find((p) => p.id === petId);
-        toast(`🐾 ${spec?.name ?? petId} moved onto your 3D Island!`, 'gold');
+        toast(`${spec?.name ?? petId} moved onto your 3D Island!`, 'gold');
       },
       onSelectActivePet: (petId) => {
         commitState({ ...state, activePetId: petId });
         const spec = cartridge.pets.find((p) => p.id === petId);
-        toast(`⭐ ${spec?.name ?? petId} is now your Reading Buddy!`, 'sparkle');
+        toast(`${spec?.name ?? petId} is now your active companion.`, 'sparkle');
       },
       onUnlockDecor: (decorId, cost) => {
         if (state.gems < cost || state.unlockedDecor.includes(decorId)) return;
@@ -253,22 +348,36 @@ function bootUniverse(): void {
         });
         engine.triggerFireworks();
         const spec = cartridge.decor.find((d) => d.id === decorId);
-        toast(`✨ ${spec?.name ?? decorId} placed on your 3D Island!`, 'gold');
+        toast(`${spec?.name ?? decorId} placed on your 3D Island!`, 'gold');
       },
       onClose: () => closeOverlay(false),
     });
   };
 
-  const openParentHub = (initialTab: ParentHubTab) => {
-    mountedArena?.destroy?.();
-    mountedArena = null;
-    activeArena = null;
-    activeModal = 'parent';
-    overlayPanel.innerHTML = '';
-    overlayBackdrop.hidden = false;
+  const openChapters = () => {
+    openModalShell('chapters');
+    mountChaptersDrawer(overlayPanel, {
+      getState: () => state,
+      onSelectChapter: (weekId) => {
+        cartridge = getActiveCartridge(weekId);
+        voiceEngine.setCartridgeManifest(cartridge.weekId, cartridge.voiceManifest);
+        if (printRoot) renderPrintMats(printRoot, cartridge);
+        if (state.weekId !== cartridge.weekId) {
+          commitState(migrateStateToActiveWeek(state, cartridge.weekId));
+        } else {
+          hud.render();
+        }
+        toast(`Chapter ${cartridge.chapterNumber}: ${cartridge.chapterTitle} active.`, 'gold');
+      },
+      onClose: () => closeOverlay(false),
+    });
+  };
 
-    mountParentHub(overlayPanel, {
+  const openSettings = (initialTab: ParentHubTab = 'coach') => {
+    openModalShell('settings');
+    const handle = mountParentHub(overlayPanel, {
       initialTab,
+      cartridge,
       getState: () => state,
       getResolvedTier: () => engine.getTelemetry().tier,
       onToggleSignOff: (day: SignOffDay) => {
@@ -280,15 +389,24 @@ function bootUniverse(): void {
       onChangeQualityTier: (tier: QualityTierSetting) => {
         commitState({ ...state, qualityTier: tier });
         engine.setQualityTier(tier);
-        toast(`🖥️ Quality Tier updated: ${engine.getTelemetry().tier}`, 'sparkle');
+        toast(`Graphics tier: ${engine.getTelemetry().tier}`, 'sparkle');
+      },
+      onToggleSfx: () => {
+        const nextMute = !state.sfxMuted;
+        commitState({ ...state, sfxMuted: nextMute });
+        if (!nextMute) sfx.playTap();
       },
       onClearCoachRadar: () => {
         commitState({ ...state, coachRadar: createEmptyCoachRadar() });
-        toast('🎯 Coach Radar cleared for a fresh evening!', 'sparkle');
+        toast('Coach Radar cleared.', 'sparkle');
+      },
+      onResetDaily: () => {
+        commitState(applyResetDaily(state));
+        toast('Daily practice boards refreshed.', 'gold');
       },
       onFullWeeklyReset: () => {
         commitState(applyFullWeeklyReset(state, cartridge.weekId));
-        toast('🔄 Weekly stars & sign-offs reset (Gems, Pets, Decor & Mosaic kept safe!)', 'gold');
+        toast('Chapter stars reset (Gems, Pets, Builds & Trophies kept safe).', 'gold');
       },
       onApplyImportedState: (next) => {
         const aligned =
@@ -298,12 +416,7 @@ function bootUniverse(): void {
         commitState(aligned);
         engine.setSkyMode(aligned.skyMode);
         engine.setQualityTier(aligned.qualityTier);
-        toast(
-          next.weekId === cartridge.weekId
-            ? '✨ Device sync complete!'
-            : '✨ Sanctuary synced and updated for this week!',
-          'gold',
-        );
+        toast('Sanctuary backup restored cleanly.', 'gold');
       },
       onPrintMats: () => {
         if (printRoot) renderPrintMats(printRoot, cartridge);
@@ -311,23 +424,56 @@ function bootUniverse(): void {
       },
       onClose: () => closeOverlay(false),
     });
+    mountedModalCleanup = () => handle.destroy();
   };
 
-  // Click outside modal backdrop closes Shop/Parent Hub cleanly
   overlayBackdrop.addEventListener('click', (e) => {
     if (e.target === overlayBackdrop && activeModal !== null) {
       closeOverlay(false);
     }
   });
 
-  // Boot adaptive 3-tier VoxelEngine
+  // Boot adaptive 3-tier VoxelEngine with integrated 12x12x8 Build Terrace
   const engine = new VoxelEngine(
     canvasHostEl,
     {
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
       onTapPet: (_petId, petName) => {
         sfx.playPetChirp();
-        toast(`🐾 ${petName} chirped happily and did a snow-hop!`, 'sparkle');
+        toast(`${petName} chirped happily and did a snow-hop!`, 'sparkle');
+      },
+      onToggleBuildMode: () => toggleBuildMode(),
+      onBuildSelectSlot: (slotIndex) => {
+        if (slotIndex < 0 || slotIndex >= BUILD_BLOCK_CATALOG.length) return;
+        selectedBuildSlot = slotIndex;
+        sfx.playTap();
+        hud.render();
+      },
+      onBuildPlace: (pos) => {
+        const spec = BUILD_BLOCK_CATALOG[selectedBuildSlot] ?? BUILD_BLOCK_CATALOG[0];
+        const res = placeBuildBlock(state, { ...pos, type: spec.id }, buildUndoStack);
+        if (!res.ok) {
+          sfx.playRewindWobble();
+          if (res.reason) toast(res.reason, 'warn');
+          return;
+        }
+        buildUndoStack = res.undoStack;
+        sfx.playTap();
+        commitState(res.state);
+      },
+      onBuildMine: (pos) => {
+        const res = mineBuildBlock(state, pos, buildUndoStack);
+        if (!res.ok) return;
+        buildUndoStack = res.undoStack;
+        sfx.playBlockShatter();
+        commitState(res.state);
+      },
+      onBuildUndo: () => {
+        const res = undoLastBuildAction(state, buildUndoStack);
+        if (!res.ok) return;
+        buildUndoStack = res.undoStack;
+        sfx.playTap();
+        commitState(res.state);
       },
     },
     {
@@ -338,16 +484,23 @@ function bootUniverse(): void {
       unlockedDecor: state.unlockedDecor,
       readyCheckDone: state.readyCheckDone,
       mosaicPixels: state.mosaicPixels,
+      placedBlocks: state.placedBlocks,
     },
   );
 
-  // Boot sticky compact Top HUD + Spirit Week Pill + Crystal Dock
+  // Boot flattened visionOS Floating Glass HUD & 4-Action Dock / Build Hotbar
   const hud = new TopHudController(
-    { topBarEl, dockEl, spiritPillEl, bannerEl },
+    { topBarEl, dockEl, bannerEl },
     {
-      cartridge,
+      getCartridge: () => cartridge,
       getState: () => state,
-      getActiveArena: () => activeArena,
+      getBuildState: () => ({
+        active: buildMode,
+        selectedSlot: selectedBuildSlot,
+        tool: buildTool,
+        canUndo: buildUndoStack.length > 0,
+        placedCount: state.placedBlocks.length,
+      }),
       onToggleSky: () => {
         const nextSky = state.skyMode === 'aurora' ? 'day' : 'aurora';
         commitState({ ...state, skyMode: nextSky });
@@ -358,14 +511,33 @@ function bootUniverse(): void {
         commitState({ ...state, sfxMuted: nextMute });
         if (!nextMute) sfx.playTap();
       },
-      onResetDaily: () => {
-        commitState(applyResetDaily(state));
-        toast('🔄 Fresh Daily Boards Ready! Permanent Gems, Pets, Decor, Stars & Sign-Offs Kept Safe!', 'gold');
+      onOpenQuests: () => openQuests(),
+      onToggleBuild: () => toggleBuildMode(),
+      onSelectBuildSlot: (slotIndex) => {
+        selectedBuildSlot = slotIndex;
+        hud.render();
+      },
+      onSetBuildTool: (tool) => {
+        buildTool = tool;
+        engine.setBuildTool(tool);
+        hud.render();
+      },
+      onUndoBuild: () => {
+        const res = undoLastBuildAction(state, buildUndoStack);
+        if (!res.ok) return;
+        buildUndoStack = res.undoStack;
+        commitState(res.state);
+      },
+      onClearBuild: () => {
+        const res = clearAllBuildBlocks(state, buildUndoStack);
+        if (!res.ok) return;
+        buildUndoStack = res.undoStack;
+        commitState(res.state);
+        toast('Build terrace cleared — all blocks refunded!', 'gold');
       },
       onOpenShop: () => openShop(),
-      onOpenParentHub: (tab) => openParentHub(tab),
-      onSelectArena: (idx) => openArena(idx),
-      onResetCamera: () => engine.resetCameraView(),
+      onOpenChapters: () => openChapters(),
+      onOpenSettings: () => openSettings('coach'),
     },
   );
 
@@ -377,9 +549,14 @@ function bootUniverse(): void {
         tier: tel.tier,
         skyMode: tel.skyMode,
         activeArena,
+        focusMode: activeArena !== null,
+        buildMode,
         readyCheckDone: state.readyCheckDone,
         gems: state.gems,
         stars: state.completedArenas.length,
+        blockInventory: state.blockInventory,
+        placedBlocksCount: state.placedBlocks.length,
+        lastActiveDate: state.lastActiveDate,
         unlockedPets: Object.freeze([...state.unlockedPets]),
         unlockedDecor: Object.freeze([...state.unlockedDecor]),
         instanceCount: tel.instanceCount,

@@ -1,144 +1,132 @@
 import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import type { WeeklyCartridge } from '../weeks/types';
+import { BUILD_BLOCK_CATALOG } from '../world/buildTerrace';
+import { icon } from './icons';
 
 export interface TopHudCallbacks {
-  cartridge: WeeklyCartridge;
+  getCartridge: () => WeeklyCartridge;
   getState: () => UniverseState;
-  getActiveArena: () => number | null;
+  getBuildState: () => {
+    active: boolean;
+    selectedSlot: number;
+    tool: 'place' | 'mine';
+    canUndo: boolean;
+    placedCount: number;
+  };
   onToggleSky: () => void;
   onToggleSfx: () => void;
-  onResetDaily: () => void;
+  onOpenQuests: () => void;
+  onToggleBuild: () => void;
+  onSelectBuildSlot: (slotIndex: number) => void;
+  onSetBuildTool: (tool: 'place' | 'mine') => void;
+  onUndoBuild: () => void;
+  onClearBuild: () => void;
   onOpenShop: () => void;
-  onOpenParentHub: (tab: 'signoff' | 'sync') => void;
-  onSelectArena: (arenaIndex: number) => void;
-  onResetCamera: () => void;
+  onOpenChapters: () => void;
+  onOpenSettings: () => void;
 }
 
+/**
+ * Apple / visionOS Flattened Floating Glass HUD + 4-Action Dock / Build Hotbar
+ * - Top-Left Capsule: Violet's Universe · Ch. 1 · Frostcrystal Winter (opens Chapters)
+ * - Top-Center: COMPLETELY EMPTY (sky & island breathe)
+ * - Top-Right Capsule: Gems | Stars | Day/Aurora | Audio | Settings Gear
+ * - Bottom Dock: 4 clean actions (Play Quest, Build, Sanctuary, Chapters)
+ *   OR sleek 7-block Minecraft Build Hotbar while Build Mode is active.
+ */
 export class TopHudController {
   private topBarEl: HTMLElement;
   private dockEl: HTMLElement;
-  private spiritPillEl: HTMLElement;
   private bannerEl: HTMLElement;
   private cb: TopHudCallbacks;
-
-  private sprintDurationMin = 10;
-  private sprintRemainingSec = 600;
-  private sprintRunning = false;
-  private sprintInterval: number | null = null;
-  private resetArmed = false;
-  private resetArmTimeout: number | null = null;
-  private spiritExpanded = false;
+  private clearArmed = false;
+  private clearArmTimer: number | null = null;
 
   constructor(
     elements: {
       topBarEl: HTMLElement;
       dockEl: HTMLElement;
-      spiritPillEl: HTMLElement;
       bannerEl: HTMLElement;
     },
     cb: TopHudCallbacks,
   ) {
     this.topBarEl = elements.topBarEl;
     this.dockEl = elements.dockEl;
-    this.spiritPillEl = elements.spiritPillEl;
     this.bannerEl = elements.bannerEl;
     this.cb = cb;
     this.render();
   }
 
-  private formatClock(sec: number): string {
-    const m = Math.floor(sec / 60);
-    const s = sec % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
-  }
-
-  private stopSprint(): void {
-    if (this.sprintInterval !== null) {
-      window.clearInterval(this.sprintInterval);
-      this.sprintInterval = null;
-    }
-    this.sprintRunning = false;
-  }
-
   public render(): void {
     const state = this.cb.getState();
-    const activeArena = this.cb.getActiveArena();
+    const cartridge = this.cb.getCartridge();
+    const build = this.cb.getBuildState();
     const stars = state.completedArenas.length;
 
-    // 1) Sticky Compact Top HUD Bar
+    // 1) Quiet Floating Top Glass Capsules (Top-Left + Empty Center + Top-Right)
     this.topBarEl.innerHTML = `
-      <div class="hud-brand" data-action="reset-cam" title="Center Island View">
-        <span class="hud-logo">✨</span>
-        <span class="hud-title">Violet's Universe</span>
-      </div>
-
-      <div class="hud-stats">
-        <span class="hud-pill pill-gems" title="Permanent Voxel Gems">💎 <strong>${state.gems}</strong></span>
-        <span class="hud-pill pill-stars" title="Weekly Arena Stars">⭐ <strong>${stars}/5</strong></span>
-      </div>
-
-      <div class="hud-sprint" aria-label="Sprint Timer">
-        <select class="sprint-select" data-action="sprint-preset" aria-label="Sprint Duration">
-          ${[10, 5, 15, 3]
-            .map(
-              (m) =>
-                `<option value="${m}" ${this.sprintDurationMin === m ? 'selected' : ''}>${m}m</option>`,
-            )
-            .join('')}
-        </select>
-        <button type="button" class="hud-btn sprint-toggle ${this.sprintRunning ? 'running' : ''}" data-action="sprint-toggle">
-          ${this.sprintRunning ? '⏸' : '▶'} <span data-role="sprint-clock">${this.formatClock(this.sprintRemainingSec)}</span>
-        </button>
-      </div>
-
-      <div class="hud-actions">
-        <button type="button" class="hud-btn" data-action="toggle-sky" title="Switch Sky Mode">
-          ${state.skyMode === 'day' ? '☀️ Day' : '🌌 Aurora'}
-        </button>
-        <button type="button" class="hud-btn" data-action="toggle-sfx" title="Toggle Sound Effects">
-          ${state.sfxMuted ? '🔇 Mute' : '🔊 SFX'}
-        </button>
-        <button type="button" class="hud-btn ${this.resetArmed ? 'btn-armed' : ''}" data-action="reset-daily" title="Clear daily practice boards while keeping Gems, Pets, Decor, Stars & Sign-Offs">
-          ${this.resetArmed ? 'Tap Again? 🔄' : '🔄 Reset Daily'}
-        </button>
-        <button type="button" class="hud-btn btn-shop" data-action="open-shop">🛍️ Sanctuary Shop</button>
-        <button type="button" class="hud-btn" data-action="open-sync">🔁 Sync</button>
-        <button type="button" class="hud-btn btn-parent" data-action="open-parent">🏡 Parent Hub</button>
-      </div>
-    `;
-
-    // 2) Spirit Week Schedule Pill (compact collapsible floating badge)
-    this.spiritPillEl.innerHTML = `
-      <button type="button" class="spirit-pill-toggle" data-action="toggle-spirit">
-        <span>❄️ Spirit Week &amp; ${this.cb.cartridge.selFocus.word}</span>
-        <span>${this.spiritExpanded ? '▲' : '▼'}</span>
+      <button
+        type="button"
+        class="glass-capsule hud-brand-capsule"
+        data-action="open-chapters"
+        title="Open Chapters Shelf"
+      >
+        <span class="brand-mark">${icon('sparkle', 16)}</span>
+        <span class="brand-name">Violet's Universe</span>
+        <span class="capsule-sep" aria-hidden="true"></span>
+        <span class="brand-chapter">Ch. ${cartridge.chapterNumber} &middot; ${cartridge.chapterTitle}</span>
       </button>
-      ${
-        this.spiritExpanded
-          ? `
-        <div class="spirit-dropdown">
-          <div class="spirit-sel-line"><strong>${this.cb.cartridge.selFocus.word}:</strong> ${this.cb.cartridge.selFocus.definition}</div>
-          <ul class="spirit-list">
-            ${this.cb.cartridge.spiritWeek
-              .map(
-                (d) =>
-                  `<li><strong>${d.day}:</strong> ${d.theme}${d.note ? ` <em>(${d.note})</em>` : ''}</li>`,
-              )
-              .join('')}
-          </ul>
+
+      <div class="hud-center-spacer" aria-hidden="true"></div>
+
+      <div class="glass-capsule hud-utility-capsule" role="toolbar" aria-label="Sanctuary Status and Controls">
+        <div class="hud-metric metric-gems" title="Permanent Voxel Gems">
+          ${icon('gem', 15, 'icon-amethyst')}
+          <span class="tabular-num">${state.gems}</span>
         </div>
-      `
-          : ''
-      }
+        <div class="hud-metric metric-stars" title="Chapter Stars">
+          ${icon('starFilled', 15, 'icon-gold')}
+          <span class="tabular-num">${stars}/5</span>
+        </div>
+        <span class="capsule-divider" aria-hidden="true"></span>
+        <button
+          type="button"
+          class="capsule-icon-btn"
+          data-action="toggle-sky"
+          aria-label="${state.skyMode === 'day' ? 'Switch to Aurora Sky' : 'Switch to Snow-Day Sky'}"
+          title="${state.skyMode === 'day' ? 'Day Sky (L)' : 'Aurora Sky (L)'}"
+        >
+          ${icon(state.skyMode === 'day' ? 'sun' : 'moon', 17)}
+        </button>
+        <button
+          type="button"
+          class="capsule-icon-btn"
+          data-action="toggle-sfx"
+          aria-label="${state.sfxMuted ? 'Unmute Sound' : 'Mute Sound'}"
+          title="${state.sfxMuted ? 'Muted' : 'Sound On'}"
+        >
+          ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 17)}
+        </button>
+        <button
+          type="button"
+          class="capsule-icon-btn"
+          data-action="open-settings"
+          aria-label="Settings and Coach Radar"
+          title="Settings & Coach"
+        >
+          ${icon('settings', 17)}
+        </button>
+      </div>
     `;
 
-    // 3) 5/5 Arena Stars Crown Celebration Banner
+    // 2) Subtle 5/5 Crown Celebration Toast-Capsule (only when 5/5 earned, never crowds top-center)
     if (stars >= 5) {
       this.bannerEl.hidden = false;
       this.bannerEl.innerHTML = `
-        <div class="crown-celebration-banner">
-          👑 <strong>FROSTCRYSTAL CROWN IGNITED!</strong> 30+ Minutes of Free Creative Time Unlocked! 🎉
+        <div class="crown-glass-pill">
+          ${icon('crown', 15, 'icon-gold')}
+          <span>Frostcrystal Crown Ignited &middot; Free Creative Time Unlocked</span>
         </div>
       `;
     } else {
@@ -146,70 +134,99 @@ export class TopHudController {
       this.bannerEl.innerHTML = '';
     }
 
-    // 4) Accessible Bottom Crystal Landmark Dock (1-tap access on tablets & desktop)
-    const dockItems = [
-      { idx: 0, icon: '✨', label: '0. Beacon', done: state.readyCheckDone, spotlight: !state.readyCheckDone },
-      { idx: 1, icon: '⚒️', label: '1. Spelling', done: state.completedArenas.includes(1), spotlight: state.readyCheckDone && !state.completedArenas.includes(1) },
-      { idx: 2, icon: '🕰️', label: '2. Time & Coins', done: state.completedArenas.includes(2), spotlight: false },
-      { idx: 3, icon: '⛏️', label: '3. Math Boss', done: state.completedArenas.includes(3), spotlight: false },
-      { idx: 4, icon: '🦋', label: '4. Insects', done: state.completedArenas.includes(4), spotlight: false },
-      { idx: 5, icon: '🎨', label: '5. Read & Art', done: state.completedArenas.includes(5), spotlight: false },
-    ];
+    // 3) macOS / visionOS Floating Bottom Dock (4 Actions) OR Minecraft 2.0 Build Hotbar
+    if (build.active) {
+      this.dockEl.className = 'floating-dock build-hotbar';
+      this.dockEl.setAttribute('aria-label', '3D Build Hotbar');
+      this.dockEl.innerHTML = `
+        <div class="hotbar-top-row">
+          <div class="hotbar-inventory" title="Blocks Available to Place">
+            ${icon('cube', 15, 'icon-amethyst')}
+            <span class="tabular-num"><strong>${state.blockInventory}</strong> Blocks</span>
+          </div>
 
-    this.dockEl.innerHTML = dockItems
-      .map(
-        (item) => `
-      <button type="button" class="dock-pill ${item.done ? 'done' : ''} ${item.spotlight ? 'spotlight' : ''} ${activeArena === item.idx ? 'active' : ''}" data-dock-arena="${item.idx}">
-        <span class="dock-icon">${item.icon}</span>
-        <span class="dock-label">${item.label}</span>
-        ${item.done ? `<span class="dock-star">⭐</span>` : ''}
-      </button>
-    `,
-      )
-      .join('');
+          <div class="hotbar-tool-seg" role="group" aria-label="Build Tool">
+            <button type="button" class="seg-btn ${build.tool === 'place' ? 'active' : ''}" data-build-tool="place">
+              ${icon('cube', 14)}
+              <span>Place</span>
+            </button>
+            <button type="button" class="seg-btn ${build.tool === 'mine' ? 'active' : ''}" data-build-tool="mine">
+              ${icon('pickaxe', 14)}
+              <span>Mine</span>
+            </button>
+          </div>
+
+          <div class="hotbar-actions">
+            <button type="button" class="hotbar-util-btn" data-build-action="undo" title="Undo (Ctrl+Z)" ${build.canUndo ? '' : 'disabled'}>
+              ${icon('undo', 15)}
+              <span>Undo</span>
+            </button>
+            <button type="button" class="hotbar-util-btn ${this.clearArmed ? 'armed-danger' : ''}" data-build-action="clear" title="Clear Terrace (Refunds All Blocks)" ${build.placedCount === 0 ? 'disabled' : ''}>
+              ${icon('trash', 15)}
+              <span>${this.clearArmed ? 'Confirm Clear?' : 'Clear'}</span>
+            </button>
+            <button type="button" class="hotbar-done-btn" data-build-action="done" title="Exit Build Mode (B)">
+              ${icon('check', 15)}
+              <span>Done</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hotbar-slots" role="radiogroup" aria-label="Block Palette">
+          ${BUILD_BLOCK_CATALOG.map(
+            (spec, idx) => `
+            <button
+              type="button"
+              class="hotbar-slot ${build.selectedSlot === idx ? 'selected' : ''}"
+              data-build-slot="${idx}"
+              aria-checked="${build.selectedSlot === idx ? 'true' : 'false'}"
+              title="${spec.label} (Key ${spec.key})"
+            >
+              <span class="slot-key">${spec.key}</span>
+              <span class="slot-cube" style="--block-color:${spec.css};--block-accent:${spec.accent};"></span>
+              <span class="slot-name">${spec.label}</span>
+            </button>
+          `,
+          ).join('')}
+        </div>
+      `;
+    } else {
+      this.clearArmed = false;
+      this.dockEl.className = 'floating-dock island-dock';
+      this.dockEl.setAttribute('aria-label', 'Sanctuary Dock');
+      const questLabel = !state.readyCheckDone
+        ? 'Play Quest'
+        : stars < 5
+          ? 'Play Quest'
+          : 'All Quests';
+      this.dockEl.innerHTML = `
+        <button type="button" class="dock-action dock-primary" data-action="open-quests">
+          ${icon('play', 17)}
+          <span>${questLabel}</span>
+        </button>
+        <button type="button" class="dock-action" data-action="toggle-build" title="3D Build Terrace (B)">
+          ${icon('cube', 17)}
+          <span>Build</span>
+          <span class="dock-badge tabular-num">${state.blockInventory}</span>
+        </button>
+        <button type="button" class="dock-action" data-action="open-shop">
+          ${icon('paw', 17)}
+          <span>Sanctuary</span>
+        </button>
+        <button type="button" class="dock-action" data-action="open-chapters">
+          ${icon('layers', 17)}
+          <span>Chapters</span>
+        </button>
+      `;
+    }
 
     this.wireEvents();
   }
 
   private wireEvents(): void {
-    this.topBarEl.querySelector('[data-action="reset-cam"]')?.addEventListener('click', () => {
+    this.topBarEl.querySelector('[data-action="open-chapters"]')?.addEventListener('click', () => {
       sfx.playTap();
-      this.cb.onResetCamera();
-    });
-
-    this.topBarEl
-      .querySelector<HTMLSelectElement>('[data-action="sprint-preset"]')
-      ?.addEventListener('change', (e) => {
-        const mins = Number((e.target as HTMLSelectElement).value);
-        this.stopSprint();
-        this.sprintDurationMin = mins;
-        this.sprintRemainingSec = mins * 60;
-        sfx.playTap();
-        this.render();
-      });
-
-    this.topBarEl.querySelector('[data-action="sprint-toggle"]')?.addEventListener('click', () => {
-      sfx.playTap();
-      if (this.sprintRunning) {
-        this.stopSprint();
-      } else {
-        if (this.sprintRemainingSec <= 0) {
-          this.sprintRemainingSec = this.sprintDurationMin * 60;
-        }
-        this.sprintRunning = true;
-        this.sprintInterval = window.setInterval(() => {
-          if (this.sprintRemainingSec > 0) {
-            this.sprintRemainingSec--;
-            const clock = this.topBarEl.querySelector('[data-role="sprint-clock"]');
-            if (clock) clock.textContent = this.formatClock(this.sprintRemainingSec);
-          } else {
-            this.stopSprint();
-            sfx.playStarFanfare();
-            this.render();
-          }
-        }, 1000);
-      }
-      this.render();
+      this.cb.onOpenChapters();
     });
 
     this.topBarEl.querySelector('[data-action="toggle-sky"]')?.addEventListener('click', () => {
@@ -221,56 +238,77 @@ export class TopHudController {
       this.cb.onToggleSfx();
     });
 
-    this.topBarEl.querySelector('[data-action="reset-daily"]')?.addEventListener('click', () => {
-      if (!this.resetArmed) {
-        this.resetArmed = true;
-        sfx.playTap();
-        if (this.resetArmTimeout !== null) window.clearTimeout(this.resetArmTimeout);
-        this.resetArmTimeout = window.setTimeout(() => {
-          this.resetArmed = false;
-          this.render();
-        }, 4200);
-        this.render();
-        return;
-      }
-      this.resetArmed = false;
-      if (this.resetArmTimeout !== null) window.clearTimeout(this.resetArmTimeout);
-      sfx.playSparkle();
-      this.cb.onResetDaily();
+    this.topBarEl.querySelector('[data-action="open-settings"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onOpenSettings();
     });
 
-    this.topBarEl.querySelector('[data-action="open-shop"]')?.addEventListener('click', () => {
+    // Normal Dock events
+    this.dockEl.querySelector('[data-action="open-quests"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onOpenQuests();
+    });
+
+    this.dockEl.querySelector('[data-action="toggle-build"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onToggleBuild();
+    });
+
+    this.dockEl.querySelector('[data-action="open-shop"]')?.addEventListener('click', () => {
       sfx.playTap();
       this.cb.onOpenShop();
     });
 
-    this.topBarEl.querySelector('[data-action="open-sync"]')?.addEventListener('click', () => {
+    this.dockEl.querySelector('[data-action="open-chapters"]')?.addEventListener('click', () => {
       sfx.playTap();
-      this.cb.onOpenParentHub('sync');
+      this.cb.onOpenChapters();
     });
 
-    this.topBarEl.querySelector('[data-action="open-parent"]')?.addEventListener('click', () => {
-      sfx.playTap();
-      this.cb.onOpenParentHub('signoff');
-    });
-
-    this.spiritPillEl.querySelector('[data-action="toggle-spirit"]')?.addEventListener('click', () => {
-      this.spiritExpanded = !this.spiritExpanded;
-      sfx.playTap();
-      this.render();
-    });
-
-    this.dockEl.querySelectorAll<HTMLButtonElement>('[data-dock-arena]').forEach((btn) => {
+    // Build Hotbar events
+    this.dockEl.querySelectorAll<HTMLButtonElement>('[data-build-slot]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.dockArena);
         sfx.playTap();
-        this.cb.onSelectArena(idx);
+        this.cb.onSelectBuildSlot(Number(btn.dataset.buildSlot));
       });
+    });
+
+    this.dockEl.querySelectorAll<HTMLButtonElement>('[data-build-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sfx.playTap();
+        this.cb.onSetBuildTool(btn.dataset.buildTool as 'place' | 'mine');
+      });
+    });
+
+    this.dockEl.querySelector('[data-build-action="undo"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onUndoBuild();
+    });
+
+    this.dockEl.querySelector('[data-build-action="clear"]')?.addEventListener('click', () => {
+      if (!this.clearArmed) {
+        this.clearArmed = true;
+        sfx.playRewindWobble();
+        if (this.clearArmTimer !== null) window.clearTimeout(this.clearArmTimer);
+        this.clearArmTimer = window.setTimeout(() => {
+          this.clearArmed = false;
+          this.render();
+        }, 4000);
+        this.render();
+        return;
+      }
+      this.clearArmed = false;
+      if (this.clearArmTimer !== null) window.clearTimeout(this.clearArmTimer);
+      sfx.playSparkle();
+      this.cb.onClearBuild();
+    });
+
+    this.dockEl.querySelector('[data-build-action="done"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onToggleBuild();
     });
   }
 
   public destroy(): void {
-    this.stopSprint();
-    if (this.resetArmTimeout !== null) window.clearTimeout(this.resetArmTimeout);
+    if (this.clearArmTimer !== null) window.clearTimeout(this.clearArmTimer);
   }
 }

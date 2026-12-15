@@ -1,16 +1,18 @@
 import { sfx } from '../audio/sfx';
 import { logClockSlip, logCoinSlip } from '../state/storage';
+import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
+import { icon } from '../ui/icons';
 import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { ArenaHostContext, MountedArena } from './types';
 
-type StageKey = 'A' | 'B';
+type StageKey = '1' | '2';
 type ClockPhase = 'read' | 'set' | 'ampm' | 'story' | 'done';
 
 const COIN_DEFS = [
-  { id: 'Q', label: 'Quarter', value: 25, color: '#cbd5e1', border: '#94a3b8', size: 58 },
-  { id: 'D', label: 'Dime', value: 10, color: '#e2e8f0', border: '#64748b', size: 46 },
-  { id: 'N', label: 'Nickel', value: 5, color: '#d6d3d1', border: '#78716c', size: 52 },
-  { id: 'P', label: 'Penny', value: 1, color: '#f59e0b', border: '#b45309', size: 44 },
+  { id: 'Q', label: 'Quarter', value: 25, color: '#cbd5e1', border: '#94a3b8', size: 56 },
+  { id: 'D', label: 'Dime', value: 10, color: '#e2e8f0', border: '#64748b', size: 44 },
+  { id: 'N', label: 'Nickel', value: 5, color: '#d6d3d1', border: '#78716c', size: 50 },
+  { id: 'P', label: 'Penny', value: 1, color: '#f59e0b', border: '#b45309', size: 42 },
 ] as const;
 
 type CoinId = (typeof COIN_DEFS)[number]['id'];
@@ -30,7 +32,7 @@ function buildClockSvg(hour: number, minute: number, draggable: boolean): string
     const isHour = i % 5 === 0;
     const r1 = isHour ? 82 : 87;
     const r2 = 93;
-    ticks += `<line x1="${120 + Math.cos(rad) * r1}" y1="${120 + Math.sin(rad) * r1}" x2="${120 + Math.cos(rad) * r2}" y2="${120 + Math.sin(rad) * r2}" stroke="${isHour ? '#6b21a8' : '#cbd5e1'}" stroke-width="${isHour ? 3 : 1.5}" />`;
+    ticks += `<line x1="${120 + Math.cos(rad) * r1}" y1="${120 + Math.sin(rad) * r1}" x2="${120 + Math.cos(rad) * r2}" y2="${120 + Math.sin(rad) * r2}" stroke="${isHour ? '#c084fc' : 'rgba(255,255,255,0.22)'}" stroke-width="${isHour ? 3 : 1.4}" stroke-linecap="round" />`;
   }
 
   let hourNums = '';
@@ -39,49 +41,49 @@ function buildClockSvg(hour: number, minute: number, draggable: boolean): string
     const rad = ((h * 30 - 90) * Math.PI) / 180;
     const hx = 120 + Math.cos(rad) * 66;
     const hy = 120 + Math.sin(rad) * 66 + 6;
-    hourNums += `<text x="${hx}" y="${hy}" text-anchor="middle" font-size="16" font-weight="800" fill="#2e1065">${h}</text>`;
+    hourNums += `<text x="${hx}" y="${hy}" text-anchor="middle" font-size="16" font-weight="700" fill="#f8f7ff">${h}</text>`;
 
     const mVal = h === 12 ? '00' : String(h * 5).padStart(2, '0');
     const mx = 120 + Math.cos(rad) * 106;
     const my = 120 + Math.sin(rad) * 106 + 4;
-    minNums += `<text x="${mx}" y="${my}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ec4899">:${mVal}</text>`;
+    minNums += `<text x="${mx}" y="${my}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#f9a8d4">:${mVal}</text>`;
   }
 
   return `
     <svg class="analog-clock-svg ${draggable ? 'draggable' : ''}" viewBox="0 0 240 240" width="240" height="240" data-role="clock-svg">
-      <circle cx="120" cy="120" r="115" fill="#fdf4ff" stroke="#c084fc" stroke-width="5" />
-      <circle cx="120" cy="120" r="95" fill="#ffffff" stroke="#e9d5ff" stroke-width="2" />
+      <circle cx="120" cy="120" r="115" fill="rgba(26, 20, 54, 0.85)" stroke="rgba(216, 180, 254, 0.45)" stroke-width="3" />
+      <circle cx="120" cy="120" r="95" fill="rgba(16, 13, 36, 0.92)" stroke="rgba(255, 255, 255, 0.14)" stroke-width="1.5" />
       ${ticks}
       ${hourNums}
       ${minNums}
       <g transform="rotate(${hourAngle}, 120, 120)">
-        <line x1="120" y1="120" x2="120" y2="68" stroke="#6b21a8" stroke-width="7.5" stroke-linecap="round" />
+        <line x1="120" y1="120" x2="120" y2="68" stroke="#d8b4fe" stroke-width="7.5" stroke-linecap="round" />
       </g>
       <g transform="rotate(${minAngle}, 120, 120)">
-        <line x1="120" y1="120" x2="120" y2="42" stroke="#ec4899" stroke-width="5" stroke-linecap="round" />
-        <circle cx="120" cy="46" r="7" fill="#ec4899" stroke="#ffffff" stroke-width="2" />
+        <line x1="120" y1="120" x2="120" y2="42" stroke="#f472b6" stroke-width="5" stroke-linecap="round" />
+        <circle cx="120" cy="46" r="7" fill="#f472b6" stroke="#ffffff" stroke-width="2" />
       </g>
-      <circle cx="120" cy="120" r="8" fill="#fbbf24" stroke="#6b21a8" stroke-width="2.5" />
+      <circle cx="120" cy="120" r="8" fill="#fbbf24" stroke="#1a1238" stroke-width="2.5" />
     </svg>
   `;
 }
 
 /**
- * Arena 2 — Frost-Clock & Village Market (Math Unit Test Part A: Time + Coins to $1.00)
- * - Stage A: Interactive Analog Clocktower (4 Read via Keypad, 4 Set with -5m/+5m/-1h/+1h + draggable minute hand,
- *            4 Sun AM / Moon PM lever stories, 2 Time-Story Puzzles via Keypad)
- * - Stage B: Snow-Village Coin Checkout (68c, 83c, 47c, 91c) with Largest-Coin-First Anti-Rush Coach
- *            AND Chunky 0-9 Touch Keypad to verify the counted total!
+ * Arena 2 — Frost-Clock & Coin Market (1-on-1 Focus Studio)
+ * Strict 2-step mastery lock: Clocktower -> Coin Checkout.
  */
 export function mountArena2ClockMarket(
   container: HTMLElement,
   ctx: ArenaHostContext,
 ): MountedArena {
   const data = ctx.cartridge.arena2;
-  let activeStage: StageKey = 'A';
+  const isStage1Done = () => ctx.getState().dailyBoards.arena2.clockDone;
+  const isStage2Done = () => ctx.getState().dailyBoards.arena2.coinsDone;
+
+  let activeStage: StageKey = !isStage1Done() ? '1' : !isStage2Done() ? '2' : '1';
   let activeKeypad: TouchKeypadController | null = null;
 
-  // Stage A state
+  // Step 1 state
   let clockPhase: ClockPhase = 'read';
   let phaseIdx = 0;
   let userHour = 12;
@@ -97,7 +99,7 @@ export function mountArena2ClockMarket(
   window.addEventListener('pointerup', onWindowPointerUp);
   window.addEventListener('pointercancel', onWindowPointerUp);
 
-  // Stage B state (Coins)
+  // Step 2 state (Coins)
   let coinIdx = 0;
   let trayCoins: CoinId[] = [];
   let coinFeedback = '';
@@ -130,6 +132,7 @@ export function mountArena2ClockMarket(
       phaseIdx = 0;
     } else if (clockPhase === 'story' && phaseIdx >= data.timeStories.length) {
       clockPhase = 'done';
+      const alreadyDone = isStage1Done();
       ctx.updateState((s) => ({
         ...s,
         dailyBoards: {
@@ -137,13 +140,12 @@ export function mountArena2ClockMarket(
           arena2: { ...s.dailyBoards.arena2, clockDone: true },
         },
       }));
+      if (!alreadyDone) ctx.awardBlocks(10, 'Frost-Clocktower');
       const starRes = ctx.completeArena(2);
       if (starRes.newlyAwarded) {
-        ctx.toast('⭐ Arena 2 Star Earned! Time & Coin Champion!', 'gold');
-      } else if (starRes.eligible) {
-        ctx.toast('🕰️ Frost-Clocktower Complete! All Arena 2 stages mastered!', 'gold');
+        ctx.toast('Arena 2 Star & +25 Bonus Blocks earned!', 'gold');
       } else {
-        ctx.toast('Frost-Clocktower Complete! Head to Snow-Village Coin Checkout!', 'gold');
+        ctx.toast('Clocktower mastered! Coin Market unlocked.', 'gold');
       }
     }
     render();
@@ -159,10 +161,8 @@ export function mountArena2ClockMarket(
     } else {
       sfx.playRewindWobble();
       clockTone = 'warn';
-      clockFeedback = `Almost! Your clock shows ${formatTime(userHour, userMinute)}. Check the short Hour hand and long Minute hand for ${formatTime(ch.targetHour, ch.targetMinute)}!`;
-      ctx.updateState((s) =>
-        logClockSlip(s, formatTime(ch.targetHour, ch.targetMinute), 'set'),
-      );
+      clockFeedback = `Your clock shows ${formatTime(userHour, userMinute)}. Match ${formatTime(ch.targetHour, ch.targetMinute)}.`;
+      ctx.updateState((s) => logClockSlip(s, formatTime(ch.targetHour, ch.targetMinute), 'set'));
       render();
     }
   };
@@ -177,7 +177,7 @@ export function mountArena2ClockMarket(
     } else {
       sfx.playRewindWobble();
       clockTone = 'warn';
-      clockFeedback = `🛡️ Rewind Shield! ${st.hint}`;
+      clockFeedback = `Rewind Shield: ${st.hint}`;
       ctx.updateState((s) => logClockSlip(s, `${st.displayTime} ${st.answer}`, 'ampm'));
       render();
     }
@@ -190,16 +190,12 @@ export function mountArena2ClockMarket(
     const currentSum = getTraySum();
     const remaining = challenge.targetCents - currentSum;
 
-    // Largest-Coin-First Anti-Rush Coach:
-    // If she taps a smaller coin while a strictly larger coin fits cleanly into the remaining amount
-    // AND she hasn't switched down yet (or still has room for Quarters/Dimes before Pennies)
     const largestFitting = COIN_DEFS.find((c) => c.value <= remaining)?.value ?? 0;
     if (largestFitting > coinVal && remaining > 0) {
       sfx.playRewindWobble();
       coinOrderWarn = true;
       coinTone = 'warn';
-      coinFeedback =
-        '🛡️ Count your biggest coins first so none hide! Try the biggest coin that fits before smaller coins.';
+      coinFeedback = 'Count biggest coins first! Pick the largest coin that fits before smaller ones.';
       ctx.updateState((s) => logCoinSlip(s, 'order'));
       render();
       return;
@@ -208,7 +204,7 @@ export function mountArena2ClockMarket(
     if (currentSum + coinVal > 100) {
       sfx.playRewindWobble();
       coinTone = 'warn';
-      coinFeedback = 'Whoa — that goes past $1.00 (100¢)! Tap a coin on the mat to take it off.';
+      coinFeedback = 'Past $1.00 (100¢) — tap a coin on the mat to remove it.';
       render();
       return;
     }
@@ -217,17 +213,22 @@ export function mountArena2ClockMarket(
     coinOrderWarn = false;
     trayCoins.push(cid);
     coinTone = 'neutral';
-    coinFeedback = `Nice coin! Count your coins carefully, then enter the cent total on the keypad to check out!`;
+    coinFeedback = 'Count your coins and enter the cent total on the keypad.';
     render();
   };
 
-  const renderStageA = (): string => {
+  const renderStage1 = (): string => {
     if (clockPhase === 'done') {
       return `
-        <div class="stage-card center-stack">
-          <h3>🕰️ Frost-Clocktower Mastered!</h3>
-          <p>You read clocks, set hands, flipped Sun AM / Moon PM, and solved every time puzzle!</p>
-          <button type="button" class="big-btn gold" data-goto-stage="B">🪙 Enter Stage B: Snow-Village Coin Checkout →</button>
+        <div class="studio-card center-stack">
+          <div class="complete-emblem">${icon('check', 28)}</div>
+          <h2>Frost-Clocktower Mastered</h2>
+          <p>Ready to count coins largest-first in the Snow-Village Market?</p>
+          <button type="button" class="big-btn gold" data-goto-stage="2">
+            ${icon('coins', 17)}
+            <span>Enter Coin Market</span>
+            ${icon('chevronRight', 16)}
+          </button>
         </div>
       `;
     }
@@ -235,17 +236,15 @@ export function mountArena2ClockMarket(
     if (clockPhase === 'read') {
       const ch = data.readClocks[phaseIdx];
       return `
-        <div class="stage-card">
-          <div class="stage-intro">
-            <h3>Stage A1: Read the Frost-Clock (${phaseIdx + 1} / ${data.readClocks.length})</h3>
-            <p>Look at the <strong>short purple Hour hand</strong> and <strong>long pink Minute hand</strong> for <em>${ch.label}</em>, then type the time (like <code>4:15</code>) on the keypad!</p>
+        <div class="studio-card">
+          <div class="studio-head">
+            <h2>Read the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.readClocks.length}</span></h2>
+            <p>${ch.label} — type the time (like <code>4:15</code>) using the keypad or keyboard.</p>
           </div>
           <div class="clock-split">
-            <div class="clock-face-wrap">
-              ${buildClockSvg(ch.hour, ch.minute, false)}
-            </div>
+            <div class="clock-face-wrap">${buildClockSvg(ch.hour, ch.minute, false)}</div>
             <div class="clock-side-panel">
-              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Tap the digits and : on the keypad — no guessing!'}</div>
+              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Short lavender hand = Hour. Long rose hand = Minutes.'}</div>
               <div data-mount="clock-keypad"></div>
             </div>
           </div>
@@ -256,26 +255,29 @@ export function mountArena2ClockMarket(
     if (clockPhase === 'set') {
       const ch = data.setClocks[phaseIdx];
       return `
-        <div class="stage-card">
-          <div class="stage-intro">
-            <h3>Stage A2: Set the Clock Hands (${phaseIdx + 1} / ${data.setClocks.length})</h3>
+        <div class="studio-card">
+          <div class="studio-head">
+            <h2>Set the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.setClocks.length}</span></h2>
             <p class="target-callout">${ch.prompt}</p>
           </div>
           <div class="clock-split">
             <div class="clock-face-wrap">
               ${buildClockSvg(userHour, userMinute, true)}
-              <div class="clock-digital-readout">Your Clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
-              <small class="muted-note">Drag the pink minute hand or tap the chunky buttons!</small>
+              <div class="clock-digital-readout tabular-num">Clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
+              <small class="muted-note">Drag the rose minute hand or tap buttons</small>
             </div>
             <div class="clock-side-panel">
               <div class="clock-controls-grid">
-                <button type="button" class="kp-btn" data-clock-delta="h:-1">-1 Hour</button>
-                <button type="button" class="kp-btn" data-clock-delta="h:1">+1 Hour</button>
-                <button type="button" class="kp-btn" data-clock-delta="m:-5">-5 Min</button>
-                <button type="button" class="kp-btn" data-clock-delta="m:5">+5 Min</button>
+                <button type="button" class="kp-btn" data-clock-delta="h:-1">-1h</button>
+                <button type="button" class="kp-btn" data-clock-delta="h:1">+1h</button>
+                <button type="button" class="kp-btn" data-clock-delta="m:-5">-5m</button>
+                <button type="button" class="kp-btn" data-clock-delta="m:5">+5m</button>
               </div>
-              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Line up both hands, then press Check Clock!'}</div>
-              <button type="button" class="big-btn gold" data-action="check-set-clock">🕰️ Check Clock ✓</button>
+              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Line up both hands, then tap Check Clock.'}</div>
+              <button type="button" class="big-btn gold full-width" data-action="check-set-clock">
+                ${icon('check', 17)}
+                <span>Check Clock</span>
+              </button>
             </div>
           </div>
         </div>
@@ -285,24 +287,31 @@ export function mountArena2ClockMarket(
     if (clockPhase === 'ampm') {
       const st = data.amPmStories[phaseIdx];
       return `
-        <div class="stage-card">
-          <div class="stage-intro">
-            <h3>Stage A3: Sun (AM) / Moon (PM) Lever (${phaseIdx + 1} / ${data.amPmStories.length})</h3>
-            <p>Flip the tactile lever to <strong>Sun (AM)</strong> for morning or <strong>Moon (PM)</strong> for afternoon/evening!</p>
+        <div class="studio-card">
+          <div class="studio-head">
+            <h2>Sun AM or Moon PM <span class="head-count tabular-num">${phaseIdx + 1}/${data.amPmStories.length}</span></h2>
+            <p>Choose Sun AM for morning or Moon PM for afternoon and evening.</p>
           </div>
           <div class="ampm-card">
-            <div class="ampm-time-badge">${st.displayTime}</div>
+            <div class="ampm-time-badge tabular-num">${st.displayTime}</div>
             <p class="ampm-story">${st.story}</p>
             <div class="lever-row">
               <button type="button" class="lever-btn ${amPmLever === 'AM' ? 'active-am' : ''}" data-lever="AM">
-                ☀️ SUN • AM<br/><small>Morning (before noon)</small>
+                <span class="lever-icon">${icon('sun', 22)}</span>
+                <strong>SUN &middot; AM</strong>
+                <small>Morning</small>
               </button>
               <button type="button" class="lever-btn ${amPmLever === 'PM' ? 'active-pm' : ''}" data-lever="PM">
-                🌙 MOON • PM<br/><small>Afternoon &amp; Evening</small>
+                <span class="lever-icon">${icon('moon', 22)}</span>
+                <strong>MOON &middot; PM</strong>
+                <small>Afternoon &amp; Evening</small>
               </button>
             </div>
-            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Flip the lever, then lock in your choice!'}</div>
-            <button type="button" class="big-btn gold" data-action="check-ampm">Lock In ${amPmLever} ✓</button>
+            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Select AM or PM, then lock in your choice.'}</div>
+            <button type="button" class="big-btn gold" data-action="check-ampm">
+              ${icon('check', 17)}
+              <span>Lock In ${amPmLever}</span>
+            </button>
           </div>
         </div>
       `;
@@ -310,18 +319,18 @@ export function mountArena2ClockMarket(
 
     const puzzle = data.timeStories[phaseIdx];
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage A4: Friendly Time-Story Puzzle (${phaseIdx + 1} / ${data.timeStories.length})</h3>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Time Story <span class="head-count tabular-num">${phaseIdx + 1}/${data.timeStories.length}</span></h2>
           <p class="target-callout">${puzzle.story}</p>
         </div>
         <div class="clock-split">
           <div class="clock-face-wrap">
             ${buildClockSvg(puzzle.startHour, puzzle.startMinute, false)}
-            <div class="clock-digital-readout">Starts at: <strong>${formatTime(puzzle.startHour, puzzle.startMinute)}</strong></div>
+            <div class="clock-digital-readout tabular-num">Starts: <strong>${formatTime(puzzle.startHour, puzzle.startMinute)}</strong></div>
           </div>
           <div class="clock-side-panel">
-            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Count forward by 5s and enter the ending time (like 2:25)!'}</div>
+            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Count forward by 5s and type the ending time.'}</div>
             <div data-mount="story-keypad"></div>
           </div>
         </div>
@@ -329,34 +338,27 @@ export function mountArena2ClockMarket(
     `;
   };
 
-  const renderStageB = (): string => {
+  const renderStage2 = (): string => {
     const ch = data.coinChallenges[coinIdx];
     if (!ch) {
-      const clockDone = ctx.getState().dailyBoards.arena2.clockDone;
-      if (clockDone) {
-        return `
-          <div class="stage-card center-stack">
-            <h3>⭐ Snow-Village Market Mastered!</h3>
-            <p>You conquered the Frost-Clocktower AND counted every coin largest-first!</p>
-            <button type="button" class="big-btn gold" data-action="close">🎉 Celebrate on Island →</button>
-          </div>
-        `;
-      }
       return `
-        <div class="stage-card center-stack">
-          <h3>🪙 Snow-Village Coin Checkout Complete!</h3>
-          <p>Awesome coin counting! Finish Stage A (Frost-Clocktower) to unlock your ⭐ Arena 2 Star!</p>
-          <button type="button" class="big-btn gold" data-goto-stage="A">🕰️ Finish Stage A: Frost-Clocktower →</button>
+        <div class="studio-card center-stack">
+          <div class="complete-emblem is-gold">${icon('starFilled', 30)}</div>
+          <h2>Time &amp; Coin Market Mastered</h2>
+          <p>You conquered the Frost-Clocktower and counted every coin largest-first! +25 Bonus Blocks added.</p>
+          <button type="button" class="big-btn gold" data-action="close">
+            ${icon('sparkle', 17)}
+            <span>Return to Sanctuary</span>
+          </button>
         </div>
       `;
     }
     const traySum = getTraySum();
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage B: Snow-Village Coin Checkout (${coinIdx + 1} / ${data.coinChallenges.length})</h3>
-          <p>${ch.itemEmoji} <strong>${ch.itemName}</strong> — Target Price: <span class="price-pill">${ch.targetCents}¢</span></p>
-          <p class="muted-note">${ch.story}</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Coin Checkout <span class="head-count tabular-num">${coinIdx + 1}/${data.coinChallenges.length}</span></h2>
+          <p><strong>${ch.itemName}</strong> &mdash; Target: <span class="price-pill tabular-num">${ch.targetCents}&cent;</span></p>
         </div>
 
         <div class="coin-layout">
@@ -365,7 +367,7 @@ export function mountArena2ClockMarket(
               ${COIN_DEFS.map(
                 (c) => `
                 <button type="button" class="coin-pick-btn" data-add-coin="${c.id}">
-                  <span class="coin-disc" style="width:${c.size}px;height:${c.size}px;background:${c.color};border-color:${c.border};">${c.value}¢</span>
+                  <span class="coin-disc tabular-num" style="width:${c.size}px;height:${c.size}px;background:${c.color};border-color:${c.border};">${c.value}&cent;</span>
                   <strong>${c.label}</strong>
                 </button>
               `,
@@ -374,25 +376,25 @@ export function mountArena2ClockMarket(
 
             <div class="checkout-mat ${coinOrderWarn ? 'wobble' : ''}">
               <div class="mat-header">
-                <span>Checkout Coin Mat (Tap a placed coin to remove)</span>
-                <button type="button" class="pill-btn secondary" data-action="clear-coins">Clear Mat</button>
+                <span>Checkout Mat (tap a coin to remove)</span>
+                <button type="button" class="pill-btn secondary" data-action="clear-coins">Clear</button>
               </div>
               <div class="placed-coins">
                 ${
                   trayCoins.length === 0
-                    ? `<span class="anvil-placeholder">Start with your biggest coin first!</span>`
+                    ? `<span class="anvil-placeholder">Start with your biggest coin first</span>`
                     : trayCoins
                         .map((cid, idx) => {
                           const def = COIN_DEFS.find((c) => c.id === cid)!;
-                          return `<button type="button" class="placed-coin" data-remove-coin="${idx}" style="background:${def.color};border-color:${def.border};">${def.value}¢</button>`;
+                          return `<button type="button" class="placed-coin tabular-num" data-remove-coin="${idx}" style="background:${def.color};border-color:${def.border};">${def.value}&cent;</button>`;
                         })
                         .join('')
                 }
               </div>
-              <div class="mat-count-hint">Coins on mat: <strong>${trayCoins.length}</strong> ${traySum === ch.targetCents ? '✨ Ready to count & type total!' : ''}</div>
+              <div class="mat-count-hint tabular-num">Coins placed: <strong>${trayCoins.length}</strong>${traySum === ch.targetCents ? ' &middot; Ready to enter total!' : ''}</div>
             </div>
 
-            <div class="feedback-banner tone-${coinTone}">${coinFeedback || 'Build the exact coins largest-first, then type the total cents on the keypad!'}</div>
+            <div class="feedback-banner tone-${coinTone}">${coinFeedback || 'Build exact change largest-first, then type the total cents.'}</div>
           </div>
 
           <div class="coin-keypad-col">
@@ -437,40 +439,34 @@ export function mountArena2ClockMarket(
 
   const render = () => {
     cleanupKeypad();
-    const db = ctx.getState().dailyBoards.arena2;
+    const s1 = isStage1Done();
+    const s2 = isStage2Done();
+    const steps: FocusStepSpec[] = [
+      { id: '1', label: 'Frost-Clocktower', done: s1, unlocked: true },
+      { id: '2', label: 'Coin Checkout', done: s2, unlocked: s1 },
+    ];
+
     container.innerHTML = `
-      <div class="arena-shell">
-        <div class="arena-header">
-          <div>
-            <div class="arena-kicker">ARENA 2 • FROST-CLOCK &amp; VILLAGE MARKET</div>
-            <h2>🕰️ Time &amp; Coins to $1.00</h2>
-          </div>
-          <button type="button" class="pill-btn secondary" data-action="close">Return to Island</button>
-        </div>
-
-        <div class="stage-tabs">
-          <button type="button" class="stage-tab ${activeStage === 'A' ? 'active' : ''}" data-goto-stage="A">
-            A. Interactive Analog Clocktower ${db.clockDone ? '✓' : ''}
-          </button>
-          <button type="button" class="stage-tab ${activeStage === 'B' ? 'active' : ''}" data-goto-stage="B">
-            B. Snow-Village Coin Checkout ${db.coinsDone ? '✓' : ''}
-          </button>
-        </div>
-
-        ${activeStage === 'A' ? renderStageA() : renderStageB()}
+      <div class="focus-studio">
+        ${renderFocusBar({
+          title: 'Frost-Clock & Market',
+          steps,
+          activeStepId: activeStage,
+          ctx,
+        })}
+        ${activeStage === '1' ? renderStage1() : renderStage2()}
       </div>
     `;
 
-    // Mount keypad when active
     const readMount = container.querySelector<HTMLElement>('[data-mount="clock-keypad"]');
-    if (readMount && activeStage === 'A' && clockPhase === 'read') {
+    if (readMount && activeStage === '1' && clockPhase === 'read') {
       const ch = data.readClocks[phaseIdx];
       activeKeypad = createTouchKeypad({
-        label: 'Type Time (Hour : Minutes)',
+        label: 'Type Time (H:MM)',
         placeholder: '4:15',
         maxDigits: 4,
         allowColon: true,
-        submitLabel: 'Check Time ✓',
+        submitLabel: 'Check Time',
         onSubmit: (val) => {
           const normalized = val.includes(':')
             ? val
@@ -487,7 +483,7 @@ export function mountArena2ClockMarket(
           } else {
             sfx.playRewindWobble();
             clockTone = 'warn';
-            clockFeedback = `🛡️ Check the short Hour hand first, then count by 5s around the pink numbers! (Example format: 4:15)`;
+            clockFeedback = `Check the short Hour hand first, then count by 5s around the rose minutes.`;
             ctx.updateState((s) => logClockSlip(s, expected, 'read'));
             render();
           }
@@ -497,14 +493,14 @@ export function mountArena2ClockMarket(
     }
 
     const storyMount = container.querySelector<HTMLElement>('[data-mount="story-keypad"]');
-    if (storyMount && activeStage === 'A' && clockPhase === 'story') {
+    if (storyMount && activeStage === '1' && clockPhase === 'story') {
       const puzzle = data.timeStories[phaseIdx];
       activeKeypad = createTouchKeypad({
         label: 'Ending Time (H:MM)',
         placeholder: '2:25',
         maxDigits: 4,
         allowColon: true,
-        submitLabel: 'Check Answer ✓',
+        submitLabel: 'Check Answer',
         onSubmit: (val) => {
           const normalized = val.includes(':')
             ? val
@@ -521,7 +517,7 @@ export function mountArena2ClockMarket(
           } else {
             sfx.playRewindWobble();
             clockTone = 'warn';
-            clockFeedback = `🛡️ ${puzzle.hint}`;
+            clockFeedback = `Rewind Shield: ${puzzle.hint}`;
             ctx.updateState((s) => logClockSlip(s, expected, 'story'));
             render();
           }
@@ -531,14 +527,14 @@ export function mountArena2ClockMarket(
     }
 
     const coinMount = container.querySelector<HTMLElement>('[data-mount="coin-keypad"]');
-    if (coinMount && activeStage === 'B' && data.coinChallenges[coinIdx]) {
+    if (coinMount && activeStage === '2' && data.coinChallenges[coinIdx]) {
       const ch = data.coinChallenges[coinIdx];
       activeKeypad = createTouchKeypad({
-        label: 'Count Your Coins & Enter Total',
+        label: 'Enter Cent Total',
         placeholder: '00',
         maxDigits: 3,
         suffix: '¢',
-        submitLabel: 'Pay & Check ✓',
+        submitLabel: 'Pay & Check',
         onSubmit: (val) => {
           const entered = parseInt(val, 10);
           const actual = getTraySum();
@@ -547,8 +543,8 @@ export function mountArena2ClockMarket(
             coinTone = 'warn';
             coinFeedback =
               actual < ch.targetCents
-                ? `🛡️ Your mat has ${actual}¢ — add more coins (biggest first!) to reach ${ch.targetCents}¢.`
-                : `🛡️ Your mat has ${actual}¢ — that is too much! Tap a coin on the mat to take some off.`;
+                ? `Your mat has ${actual}¢ — add more coins (biggest first) to reach ${ch.targetCents}¢.`
+                : `Your mat has ${actual}¢ — tap a coin on the mat to take some off.`;
             ctx.updateState((s) => logCoinSlip(s, 'total'));
             render();
             return;
@@ -556,18 +552,19 @@ export function mountArena2ClockMarket(
           if (entered !== ch.targetCents) {
             sfx.playRewindWobble();
             coinTone = 'warn';
-            coinFeedback = `🛡️ Your coins on the mat are right! Re-count them carefully (25s, 10s, 5s, 1s) and type the cent total.`;
+            coinFeedback = `Your coins match! Recount 25s, 10s, 5s, 1s and enter the total.`;
             ctx.updateState((s) => logCoinSlip(s, 'total'));
             render();
             return;
           }
           sfx.playGoldenCrit();
-          ctx.awardGems(18, `Paid ${ch.targetCents}¢ for ${ch.itemName}`);
+          ctx.awardGems(18, `Paid ${ch.targetCents}¢`);
           coinIdx++;
           trayCoins = [];
           coinFeedback = '';
           coinTone = 'neutral';
           if (coinIdx >= data.coinChallenges.length) {
+            const alreadyDone = isStage2Done();
             ctx.updateState((s) => ({
               ...s,
               dailyBoards: {
@@ -575,16 +572,10 @@ export function mountArena2ClockMarket(
                 arena2: { ...s.dailyBoards.arena2, coinsDone: true },
               },
             }));
+            if (!alreadyDone) ctx.awardBlocks(10, 'Snow-Village Coin Market');
             const starRes = ctx.completeArena(2);
             if (starRes.newlyAwarded) {
-              ctx.toast('⭐ Arena 2 Star Earned! Time & Coin Champion!', 'gold');
-            } else if (starRes.eligible) {
-              ctx.toast('🪙 Coin Checkout Complete! Weekly ⭐ already glowing!', 'gold');
-            } else {
-              ctx.toast(
-                `🪙 Coin Checkout Complete! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 2 Star!`,
-                'gold',
-              );
+              ctx.toast('Arena 2 Star & +25 Bonus Blocks earned!', 'gold');
             }
           }
           render();
@@ -596,18 +587,30 @@ export function mountArena2ClockMarket(
     wireEvents();
   };
 
+  const gotoStage = (next: StageKey) => {
+    if (next === '2' && !isStage1Done()) return;
+    activeStage = next;
+    sfx.playTap();
+    render();
+  };
+
   const wireEvents = () => {
     container.querySelector('[data-action="close"]')?.addEventListener('click', () => {
       sfx.playTap();
       ctx.closeArena();
     });
 
+    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
+      ctx.toggleSfx();
+      render();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-focus-step]').forEach((btn) => {
+      btn.addEventListener('click', () => gotoStage(btn.dataset.focusStep as StageKey));
+    });
+
     container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeStage = btn.dataset.gotoStage as StageKey;
-        sfx.playTap();
-        render();
-      });
+      btn.addEventListener('click', () => gotoStage(btn.dataset.gotoStage as StageKey));
     });
 
     container.querySelectorAll<HTMLButtonElement>('[data-clock-delta]').forEach((btn) => {

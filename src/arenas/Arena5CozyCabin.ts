@@ -1,13 +1,15 @@
 import { sfx } from '../audio/sfx';
 import { MOSAIC_PALETTE } from '../state/storage';
+import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
+import { icon, type IconName } from '../ui/icons';
 import type { ArenaHostContext, MountedArena } from './types';
 
-type StageKey = 'A' | 'B' | 'C';
+type StageKey = '1' | '2' | '3';
 
-const STAMPS: Record<string, { label: string; emoji: string; colorIdx: number; coords: [number, number][] }> = {
+const STAMPS: Record<string, { label: string; iconName: IconName; colorIdx: number; coords: [number, number][] }> = {
   heart: {
     label: 'Heart',
-    emoji: '💖',
+    iconName: 'heart',
     colorIdx: 2,
     coords: [
       [1, 0], [2, 0], [4, 0], [5, 0],
@@ -20,7 +22,7 @@ const STAMPS: Record<string, { label: string; emoji: string; colorIdx: number; c
   },
   star: {
     label: 'Star',
-    emoji: '⭐',
+    iconName: 'starFilled',
     colorIdx: 3,
     coords: [
       [3, 0],
@@ -33,7 +35,7 @@ const STAMPS: Record<string, { label: string; emoji: string; colorIdx: number; c
   },
   snowflake: {
     label: 'Snowflake',
-    emoji: '❄️',
+    iconName: 'snowflake',
     colorIdx: 4,
     coords: [
       [3, 0], [1, 1], [3, 1], [5, 1],
@@ -45,7 +47,7 @@ const STAMPS: Record<string, { label: string; emoji: string; colorIdx: number; c
   },
   crown: {
     label: 'Crown',
-    emoji: '👑',
+    iconName: 'crown',
     colorIdx: 3,
     coords: [
       [0, 0], [3, 0], [6, 0],
@@ -66,24 +68,28 @@ function escapeHtml(value: string): string {
 }
 
 function highlightQuotes(text: string): string {
-  return text.replace(/"([^"]+)"/g, `<span class="quote-highlight">“$1”</span>`);
+  return text.replace(/"([^"]+)"/g, `<span class="quote-highlight">&ldquo;$1&rdquo;</span>`);
 }
 
 /**
- * Arena 5 — Cozy Cabin Studio (Fluency Reading + Opinion Paragraph + Live 3D Voxel Art Easel)
- * - Stage A: Live-Pet Reading Stage (2 kid-sports passages w/ highlighted quotation marks + 2 comp questions each
- *            + optional pure-local AnalyserNode Mic Sparkle Bar so active pet bounces as she reads aloud!)
- * - Stage B: 4-Block Opinion Paragraph Builder + Personal Narrative Card + 3-Point Self-Editor
- * - Stage C: Live 16x16 Voxel Mosaic Easel + Stamps (Heart, Star, Snowflake, Crown) + "Hang On My 3D Island!"
+ * Arena 5 — Cozy Cabin Studio (1-on-1 Focus Studio)
+ * Strict 3-step sequential mastery lock:
+ * - Step 1: Live-Pet Reading Stage (local AnalyserNode Mic Sparkle Bar + race-safe cancellation)
+ * - Step 2: 4-Block Opinion & Personal Narrative Studio
+ * - Step 3: Live 16x16 Voxel Mosaic Easel synced straight to the 3D Island Easel
  */
 export function mountArena5CozyCabin(
   container: HTMLElement,
   ctx: ArenaHostContext,
 ): MountedArena {
   const data = ctx.cartridge.arena5;
-  let activeStage: StageKey = 'A';
+  const isStage1Done = () => ctx.getState().dailyBoards.arena5.readingDone;
+  const isStage2Done = () => ctx.getState().dailyBoards.arena5.writingDone;
+  const isStage3Done = () => ctx.getState().dailyBoards.arena5.easelDone;
 
-  // Stage A: Fluency Reading & optional local Mic Sparkle Bar
+  let activeStage: StageKey = !isStage1Done() ? '1' : !isStage2Done() ? '2' : !isStage3Done() ? '3' : '1';
+
+  // Step 1: Reading & Local Mic Sparkle Bar
   let passageIdx = 0;
   const answeredQuestions = new Set<string>();
   let readingFeedback = '';
@@ -92,12 +98,12 @@ export function mountArena5CozyCabin(
   let micPending = false;
   let micRequestToken = 0;
   let destroyed = false;
-  let micStatus = 'Optional: Turn on Mic Sparkle Bar so your pet dances while you read aloud!';
+  let micStatus = 'Optional: Turn on Mic Sparkle Bar (100% local, never recorded).';
   let micStream: MediaStream | null = null;
   let micAudioCtx: AudioContext | null = null;
   let micRaf: number | null = null;
 
-  // Stage B: Opinion Paragraph + Personal Narrative
+  // Step 2: Opinion & Narrative
   let topicIdx = 0;
   let r1Idx = 0;
   let r2Idx = 0;
@@ -106,9 +112,9 @@ export function mountArena5CozyCabin(
   let narrativeText = 'Today I showed Integrity by helping clean up our snowy art table.';
   const selfChecks = new Set<string>();
 
-  // Stage C: Live 16x16 Voxel Mosaic Easel
+  // Step 3: 16x16 Mosaic Easel
   let pixels: number[] = Array.from(ctx.getState().mosaicPixels).map((ch) => parseInt(ch, 10) || 0);
-  let activeColor = 1; // Frosted amethyst
+  let activeColor = 1;
   let activeStamp: string | null = null;
   let painting = false;
 
@@ -135,25 +141,25 @@ export function mountArena5CozyCabin(
   const startMic = async () => {
     if (micActive || micPending) {
       stopMic();
-      micStatus = 'Mic Sparkle Bar paused — you can keep reading aloud anytime!';
-      if (!destroyed && activeStage === 'A') render();
+      micStatus = 'Mic Sparkle Bar paused — keep reading aloud anytime.';
+      if (!destroyed && activeStage === '1') render();
       return;
     }
     if (!navigator.mediaDevices?.getUserMedia) {
-      micStatus = 'No microphone detected on this browser — reading aloud without mic works great!';
-      if (!destroyed && activeStage === 'A') render();
+      micStatus = 'No microphone detected — reading aloud without mic works great.';
+      if (!destroyed && activeStage === '1') render();
       return;
     }
 
     const myToken = ++micRequestToken;
     micPending = true;
-    micStatus = 'Waiting for microphone permission…';
-    if (!destroyed && activeStage === 'A') render();
+    micStatus = 'Waiting for microphone permission...';
+    if (!destroyed && activeStage === '1') render();
 
     let stream: MediaStream | null = null;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+      if (destroyed || activeStage !== '1' || myToken !== micRequestToken) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
@@ -164,13 +170,13 @@ export function mountArena5CozyCabin(
       if (!AudioCtx) {
         stream.getTracks().forEach((t) => t.stop());
         micPending = false;
-        micStatus = 'Audio meter unavailable on this browser — reading aloud without mic works great!';
-        if (!destroyed && activeStage === 'A') render();
+        micStatus = 'Audio meter unavailable — reading aloud without mic works great.';
+        if (!destroyed && activeStage === '1') render();
         return;
       }
 
       const audioCtx = new AudioCtx();
-      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+      if (destroyed || activeStage !== '1' || myToken !== micRequestToken) {
         stream.getTracks().forEach((t) => t.stop());
         audioCtx.close().catch(() => {});
         return;
@@ -185,12 +191,12 @@ export function mountArena5CozyCabin(
       micStream = stream;
       micAudioCtx = audioCtx;
       micActive = true;
-      micStatus = '✨ Mic Sparkle Bar LIVE (100% local — never recorded)! Read with expressive voices!';
+      micStatus = 'Mic Sparkle Bar live (100% local, never recorded). Read with expression!';
       render();
 
       const samples = new Uint8Array(analyser.frequencyBinCount);
       const loop = () => {
-        if (!micActive || destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+        if (!micActive || destroyed || activeStage !== '1' || myToken !== micRequestToken) {
           micRaf = null;
           return;
         }
@@ -206,18 +212,18 @@ export function mountArena5CozyCabin(
         const pet = container.querySelector<HTMLElement>('[data-role="reading-pet"]');
         if (fill) fill.style.width = `${pct}%`;
         if (pet) {
-          const lift = Math.min(22, Math.round(peak * 65));
-          pet.style.transform = `translateY(-${lift}px) scale(${1 + peak * 0.25})`;
+          const lift = Math.min(18, Math.round(peak * 56));
+          pet.style.transform = `translateY(-${lift}px) scale(${1 + peak * 0.22})`;
         }
       };
       micRaf = requestAnimationFrame(loop);
     } catch {
       stream?.getTracks().forEach((t) => t.stop());
-      if (destroyed || activeStage !== 'A' || myToken !== micRequestToken) {
+      if (destroyed || activeStage !== '1' || myToken !== micRequestToken) {
         return;
       }
       stopMic();
-      micStatus = 'Microphone permission declined — no problem! Read aloud with your pet cheering you on!';
+      micStatus = 'Microphone declined — read aloud with your pet cheering you on!';
       render();
     }
   };
@@ -236,28 +242,29 @@ export function mountArena5CozyCabin(
     }
   };
 
-  const renderStageA = (): string => {
+  const renderStage1 = (): string => {
     const p = data.passages[passageIdx];
     const activePetId = ctx.getState().activePetId;
     const petSpec = ctx.cartridge.pets.find((pet) => pet.id === activePetId) ?? ctx.cartridge.pets[0];
-    const allQsAnswered = data.passages.every((pas) =>
-      pas.questions.every((q) => answeredQuestions.has(q.id)),
-    );
+    const canAdvance = isStage1Done();
 
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage A: Live-Pet Reading Stage (${passageIdx + 1} / ${data.passages.length})</h3>
-          <p>Use expressive character voices inside the glowing <span class="quote-highlight">“quotation marks”</span>!</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Live-Pet Reading Stage <span class="head-count tabular-num">${passageIdx + 1}/${data.passages.length}</span></h2>
+          <p>Read aloud with expressive voices inside the highlighted <span class="quote-highlight">&ldquo;quotation marks&rdquo;</span>.</p>
         </div>
 
         <div class="reading-pet-bar">
-          <div class="reading-pet-avatar" data-role="reading-pet">${petSpec.emoji}</div>
+          <div class="reading-pet-avatar" data-role="reading-pet" style="--pet-accent:${petSpec.accentColor};">
+            ${icon('paw', 24)}
+          </div>
           <div class="mic-bar-info">
             <div class="mic-status-row">
-              <strong>${petSpec.name} the ${petSpec.species} is listening!</strong>
+              <strong>${petSpec.name} the ${petSpec.species} is listening</strong>
               <button type="button" class="pill-btn ${micActive || micPending ? 'gold' : 'secondary'}" data-action="toggle-mic">
-                ${micPending ? '⏳ Cancel Mic Request' : micActive ? '🎤 Stop Mic Sparkle Bar' : '🎤 Optional Mic Sparkle Bar'}
+                ${icon('mic', 15)}
+                <span>${micPending ? 'Cancel Mic' : micActive ? 'Stop Mic Bar' : 'Mic Sparkle Bar'}</span>
               </button>
             </div>
             <div class="mic-meter"><div class="mic-meter-fill" data-role="mic-bar-fill" style="width:${micActive ? 12 : 0}%"></div></div>
@@ -270,7 +277,8 @@ export function mountArena5CozyCabin(
             .map(
               (pas, idx) => `
             <button type="button" class="pill-btn ${idx === passageIdx ? 'primary' : 'secondary'}" data-passage="${idx}">
-              ${pas.sportEmoji} Story ${idx + 1}: ${pas.title}
+              ${icon('book', 14)}
+              <span>Story ${idx + 1}: ${pas.title}</span>
             </button>
           `,
             )
@@ -278,7 +286,7 @@ export function mountArena5CozyCabin(
         </div>
 
         <article class="passage-box">
-          <h4>${p.sportEmoji} ${p.title}</h4>
+          <h4>${p.title}</h4>
           ${p.paragraphs.map((para) => `<p>${highlightQuotes(para)}</p>`).join('')}
         </article>
 
@@ -287,7 +295,10 @@ export function mountArena5CozyCabin(
             .map(
               (q) => `
             <div class="comp-q-card ${answeredQuestions.has(q.id) ? 'done' : ''}">
-              <div class="comp-q-prompt">${answeredQuestions.has(q.id) ? '✅ ' : '❓ '}${q.prompt}</div>
+              <div class="comp-q-prompt">
+                ${answeredQuestions.has(q.id) ? icon('check', 15, 'icon-mint') : icon('sparkle', 14, 'icon-amethyst')}
+                <span>${q.prompt}</span>
+              </div>
               <div class="comp-choices">
                 ${q.choices
                   .map(
@@ -303,28 +314,29 @@ export function mountArena5CozyCabin(
             .join('')}
         </div>
 
-        <div class="feedback-banner tone-${readingTone}">${readingFeedback || 'Read aloud with expression, then answer both story questions!'}</div>
+        <div class="feedback-banner tone-${readingTone}">${readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.'}</div>
 
         <div class="stage-footer">
-          <span>Questions mastered: ${answeredQuestions.size} / 4</span>
-          <button type="button" class="big-btn ${allQsAnswered ? 'gold' : 'primary'}" data-goto-stage="B">
-            Next: Stage B Opinion &amp; Narrative Studio →
+          <span class="tabular-num">Questions mastered: ${answeredQuestions.size} / 4</span>
+          <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
+            ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
+            <span>${canAdvance ? 'Continue to Writing Studio' : 'Answer all 4 questions to unlock'}</span>
           </button>
         </div>
       </div>
     `;
   };
 
-  const renderStageB = (): string => {
+  const renderStage2 = (): string => {
     const ob = data.opinionBlocks;
     const paragraph = `${ob.topics[topicIdx]} ${ob.reasons1[r1Idx]} ${ob.reasons2[r2Idx]} ${ob.conclusions[concIdx]}`;
     const allSelfChecked = selfChecks.size >= 3;
 
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage B: 4-Block Opinion &amp; Personal Narrative Studio</h3>
-          <p>Snap together a strong 4-part Opinion Paragraph, then polish your mini Personal Narrative with the 3-Point Self-Editor!</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Opinion &amp; Narrative Studio</h2>
+          <p>Assemble your 4-part opinion paragraph and polish a short personal narrative.</p>
         </div>
 
         <div class="opinion-builder">
@@ -354,13 +366,13 @@ export function mountArena5CozyCabin(
           </div>
 
           <div class="assembled-paragraph">
-            <div class="card-tag">✨ YOUR ASSEMBLED OPINION PARAGRAPH</div>
+            <div class="card-tag">ASSEMBLED OPINION PARAGRAPH</div>
             <p>${paragraph}</p>
           </div>
         </div>
 
         <div class="narrative-card">
-          <div class="card-tag">📖 MINI PERSONAL NARRATIVE CARD</div>
+          <div class="card-tag">MINI PERSONAL NARRATIVE</div>
           <div class="row-actions">
             ${data.narrativePrompts
               .map(
@@ -377,12 +389,13 @@ export function mountArena5CozyCabin(
             ${[
               { id: 'cap', label: 'Capital Letter' },
               { id: 'space', label: 'Finger Spaces' },
-              { id: 'end', label: 'Ending Punctuation (. ! ?)' },
+              { id: 'end', label: 'Ending Punctuation' },
             ]
               .map(
                 (item) => `
               <button type="button" class="check-chip ${selfChecks.has(item.id) ? 'checked' : ''}" data-self-check="${item.id}">
-                ${selfChecks.has(item.id) ? '✅' : '⬜'} ${item.label}
+                ${selfChecks.has(item.id) ? icon('check', 14) : ''}
+                <span>${item.label}</span>
               </button>
             `,
               )
@@ -390,9 +403,10 @@ export function mountArena5CozyCabin(
           </div>
 
           <div class="stage-footer">
-            <span>${allSelfChecked ? '✨ Writer Badge Ready!' : 'Check all 3 Self-Editor boxes to earn Writer Gems!'}</span>
+            <span>${allSelfChecked ? 'Ready to open the 3D Mosaic Easel.' : 'Check all 3 Self-Editor boxes to continue.'}</span>
             <button type="button" class="big-btn ${allSelfChecked ? 'gold' : 'primary'}" data-action="save-writing">
-              ✍️ Lock In Writing &amp; Open 3D Mosaic Easel →
+              ${icon('palette', 17)}
+              <span>Lock In &amp; Open 3D Easel</span>
             </button>
           </div>
         </div>
@@ -400,8 +414,8 @@ export function mountArena5CozyCabin(
     `;
   };
 
-  const renderStageC = (): string => {
-    const paletteNames = ['Eraser', 'Amethyst', 'Rose Pink', 'Gold', 'Ice Blue', 'Mint', 'Midnight', 'Pastel Pink'];
+  const renderStage3 = (): string => {
+    const paletteNames = ['Snow', 'Amethyst', 'Rose', 'Gold', 'Ice Blue', 'Mint', 'Midnight', 'Pastel Pink'];
     const gridCells = pixels
       .map(
         (ci, idx) =>
@@ -410,34 +424,33 @@ export function mountArena5CozyCabin(
       .join('');
 
     return `
-      <div class="stage-card">
-        <div class="stage-intro">
-          <h3>Stage C: Live 16×16 Voxel Mosaic Easel</h3>
-          <p>Paint with sparkles or stamp a Heart, Star, Snowflake, or Crown — then press <strong>Hang On My 3D Island!</strong> to see your art live on the Cozy Cabin wooden easel!</p>
+      <div class="studio-card">
+        <div class="studio-head">
+          <h2>Live 16&times;16 Voxel Mosaic Easel</h2>
+          <p>Paint or stamp your artwork, then hang it live on the 3D Cozy Cabin Easel.</p>
         </div>
 
         <div class="mosaic-studio-layout">
           <div class="mosaic-grid" data-role="mosaic-grid">${gridCells}</div>
 
           <div class="mosaic-tools">
-            <div class="card-tag">🎨 SPARKLE PALETTE</div>
+            <div class="card-tag">PALETTE</div>
             <div class="palette-swatches">
               ${MOSAIC_PALETTE.map(
                 (hex, i) => `
-                <button type="button" class="swatch-btn ${activeColor === i && !activeStamp ? 'active' : ''}" data-color="${i}" style="background:${hex};" title="${paletteNames[i]}">
-                  ${i === 0 ? '⬜' : ''}
-                </button>
+                <button type="button" class="swatch-btn ${activeColor === i && !activeStamp ? 'active' : ''}" data-color="${i}" style="background:${hex};" title="${paletteNames[i]}" aria-label="${paletteNames[i]}"></button>
               `,
               ).join('')}
             </div>
 
-            <div class="card-tag">✨ STAMP TOOLS</div>
+            <div class="card-tag">STAMPS</div>
             <div class="stamp-buttons">
               ${Object.entries(STAMPS)
                 .map(
                   ([key, st]) => `
                 <button type="button" class="pill-btn ${activeStamp === key ? 'gold' : 'secondary'}" data-stamp="${key}">
-                  ${st.emoji} ${st.label}
+                  ${icon(st.iconName, 15)}
+                  <span>${st.label}</span>
                 </button>
               `,
                 )
@@ -445,16 +458,12 @@ export function mountArena5CozyCabin(
             </div>
 
             <div class="row-actions">
-              <button type="button" class="pill-btn secondary" data-action="clear-mosaic">Clear Snow Canvas</button>
+              <button type="button" class="pill-btn secondary" data-action="clear-mosaic">Clear Canvas</button>
             </div>
 
             <button type="button" class="big-btn gold hang-art-btn" data-action="hang-art">
-              ${
-                ctx.getState().dailyBoards.arena5.readingDone &&
-                ctx.getState().dailyBoards.arena5.writingDone
-                  ? '🖼️ Hang On My 3D Island! (+30 Gems & ⭐)'
-                  : '🖼️ Hang On My 3D Island! (+30 Gems)'
-              }
+              ${icon('sparkle', 17)}
+              <span>Hang On My 3D Island</span>
             </button>
           </div>
         </div>
@@ -463,34 +472,37 @@ export function mountArena5CozyCabin(
   };
 
   const render = () => {
-    const db = ctx.getState().dailyBoards.arena5;
+    const s1 = isStage1Done();
+    const s2 = isStage2Done();
+    const s3 = isStage3Done();
+    const steps: FocusStepSpec[] = [
+      { id: '1', label: 'Live-Pet Reading Stage', done: s1, unlocked: true },
+      { id: '2', label: 'Opinion & Narrative', done: s2, unlocked: s1 },
+      { id: '3', label: 'Live 3D Voxel Easel', done: s3, unlocked: s1 && s2 },
+    ];
+
     container.innerHTML = `
-      <div class="arena-shell">
-        <div class="arena-header">
-          <div>
-            <div class="arena-kicker">ARENA 5 • COZY CABIN STUDIO</div>
-            <h2>🎨 Fluency Reading, Opinion Writing &amp; 3D Mosaic Easel</h2>
-          </div>
-          <button type="button" class="pill-btn secondary" data-action="close">Return to Island</button>
-        </div>
-
-        <div class="stage-tabs">
-          <button type="button" class="stage-tab ${activeStage === 'A' ? 'active' : ''}" data-goto-stage="A">
-            A. Live-Pet Reading Stage ${db.readingDone ? '✓' : ''}
-          </button>
-          <button type="button" class="stage-tab ${activeStage === 'B' ? 'active' : ''}" data-goto-stage="B">
-            B. Opinion &amp; Narrative ${db.writingDone ? '✓' : ''}
-          </button>
-          <button type="button" class="stage-tab ${activeStage === 'C' ? 'active' : ''}" data-goto-stage="C">
-            C. Live 3D Voxel Easel ${db.easelDone ? '✓' : ''}
-          </button>
-        </div>
-
-        ${activeStage === 'A' ? renderStageA() : activeStage === 'B' ? renderStageB() : renderStageC()}
+      <div class="focus-studio">
+        ${renderFocusBar({
+          title: 'Cozy Cabin Studio',
+          steps,
+          activeStepId: activeStage,
+          ctx,
+        })}
+        ${activeStage === '1' ? renderStage1() : activeStage === '2' ? renderStage2() : renderStage3()}
       </div>
     `;
 
     wireEvents();
+  };
+
+  const gotoStage = (next: StageKey) => {
+    if (next === '2' && !isStage1Done()) return;
+    if (next === '3' && (!isStage1Done() || !isStage2Done())) return;
+    if (activeStage === '1' && next !== '1') stopMic();
+    activeStage = next;
+    sfx.playTap();
+    render();
   };
 
   const wireEvents = () => {
@@ -500,17 +512,19 @@ export function mountArena5CozyCabin(
       ctx.closeArena();
     });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const nextStage = btn.dataset.gotoStage as StageKey;
-        if (activeStage === 'A' && nextStage !== 'A') stopMic();
-        activeStage = nextStage;
-        sfx.playTap();
-        render();
-      });
+    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
+      ctx.toggleSfx();
+      render();
     });
 
-    // Stage A events
+    container.querySelectorAll<HTMLButtonElement>('[data-focus-step]').forEach((btn) => {
+      btn.addEventListener('click', () => gotoStage(btn.dataset.focusStep as StageKey));
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
+      btn.addEventListener('click', () => gotoStage(btn.dataset.gotoStage as StageKey));
+    });
+
     container.querySelector('[data-action="toggle-mic"]')?.addEventListener('click', () => {
       void startMic();
     });
@@ -537,9 +551,10 @@ export function mountArena5CozyCabin(
             ctx.awardGems(10, 'Reading Comprehension');
           }
           readingTone = 'good';
-          readingFeedback = '✨ Spot-on reading detective work!';
+          readingFeedback = 'Spot-on reading detective work!';
           const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
           if (answeredQuestions.size >= totalQuestions) {
+            const alreadyDone = isStage1Done();
             ctx.updateState((s) => ({
               ...s,
               dailyBoards: {
@@ -547,21 +562,19 @@ export function mountArena5CozyCabin(
                 arena5: { ...s.dailyBoards.arena5, readingDone: true },
               },
             }));
+            if (!alreadyDone) ctx.awardBlocks(10, 'Live-Pet Reading Stage');
             const starRes = ctx.completeArena(5);
-            if (starRes.newlyAwarded) {
-              ctx.toast('⭐ Arena 5 Star Earned! Cozy Cabin Master!', 'gold');
-            }
+            if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
           }
         } else {
           sfx.playRewindWobble();
           readingTone = 'warn';
-          readingFeedback = `🛡️ Rewind Shield! ${q.hint}`;
+          readingFeedback = `Rewind Shield: ${q.hint}`;
         }
         render();
       });
     });
 
-    // Stage B events
     container.querySelectorAll<HTMLSelectElement>('[data-op]').forEach((sel) => {
       sel.addEventListener('change', () => {
         const val = Number(sel.value);
@@ -601,12 +614,14 @@ export function mountArena5CozyCabin(
     container.querySelector('[data-action="save-writing"]')?.addEventListener('click', () => {
       if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
         sfx.playRewindWobble();
-        ctx.toast('Check all 3 Self-Editor boxes and write a sentence to lock in your story!', 'warn');
+        ctx.toast('Check all 3 Self-Editor boxes and write a sentence first.', 'warn');
         return;
       }
       sfx.playGoldenCrit();
-      if (!ctx.getState().dailyBoards.arena5.writingDone) {
+      const alreadyDone = isStage2Done();
+      if (!alreadyDone) {
         ctx.awardGems(15, 'Opinion & Narrative Writer');
+        ctx.awardBlocks(10, 'Opinion & Narrative Studio');
       }
       ctx.updateState((s) => ({
         ...s,
@@ -616,14 +631,11 @@ export function mountArena5CozyCabin(
         },
       }));
       const starRes = ctx.completeArena(5);
-      if (starRes.newlyAwarded) {
-        ctx.toast('⭐ Arena 5 Star Earned! Cozy Cabin Master!', 'gold');
-      }
-      activeStage = 'C';
+      if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
+      activeStage = '3';
       render();
     });
 
-    // Stage C Mosaic Easel events
     container.querySelectorAll<HTMLButtonElement>('[data-color]').forEach((btn) => {
       btn.addEventListener('click', () => {
         activeColor = Number(btn.dataset.color);
@@ -683,8 +695,10 @@ export function mountArena5CozyCabin(
       const encoded = pixels.map((n) => String(Math.max(0, Math.min(7, n)))).join('');
       sfx.playStarFanfare();
       ctx.updateMosaic(encoded);
-      if (!ctx.getState().dailyBoards.arena5.easelDone) {
-        ctx.awardGems(30, 'Hung 3D Voxel Mosaic Art');
+      const alreadyDone = isStage3Done();
+      if (!alreadyDone) {
+        ctx.awardGems(30, 'Hung 3D Mosaic Art');
+        ctx.awardBlocks(10, '3D Voxel Mosaic Easel');
       }
       ctx.updateState((s) => ({
         ...s,
@@ -696,16 +710,12 @@ export function mountArena5CozyCabin(
       }));
       const starRes = ctx.completeArena(5);
       if (starRes.newlyAwarded) {
-        ctx.toast('🖼️ Masterpiece Hung On Your 3D Island! ⭐ Arena 5 Star Earned!', 'gold');
+        ctx.toast('Masterpiece hung! Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
         ctx.closeArena();
       } else if (starRes.eligible) {
-        ctx.toast('🖼️ Masterpiece Hung On Your 3D Island! Weekly ⭐ already glowing!', 'gold');
+        ctx.toast('Masterpiece hung on your 3D Island!', 'gold');
         ctx.closeArena();
       } else {
-        ctx.toast(
-          `🖼️ Masterpiece Hung On Your 3D Island! Finish ${starRes.missingStages.join(' & ')} to unlock your ⭐ Arena 5 Star!`,
-          'gold',
-        );
         render();
       }
     });

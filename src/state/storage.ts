@@ -1,4 +1,4 @@
-import { ACTIVE_WEEK_ID } from '../weeks';
+import { ACTIVE_WEEK_ID, getChapterEntry } from '../weeks';
 import {
   STORAGE_KEY,
   healLocalStorageFromCookies,
@@ -10,6 +10,31 @@ export type QualityTierSetting = 'auto' | 'ultra-4k' | 'tablet-cozy' | '2d-safe'
 export type ResolvedQualityTier = 'ultra-4k' | 'tablet-cozy' | '2d-safe';
 export type SkyMode = 'day' | 'aurora';
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
+
+export const BUILD_BLOCK_IDS = [
+  'amethyst',
+  'rose_glow',
+  'snow_pine',
+  'starlight_gold',
+  'crystal_glass',
+  'fairy_lantern',
+  'pink_heart',
+] as const;
+
+export type BuildBlockType = (typeof BUILD_BLOCK_IDS)[number];
+
+export interface PlacedBlock {
+  x: number;
+  y: number;
+  z: number;
+  type: BuildBlockType;
+}
+
+export const BUILD_GRID_X = 12;
+export const BUILD_GRID_Y = 8;
+export const BUILD_GRID_Z = 12;
+export const MAX_PLACED_BLOCKS = 256;
+export const STARTER_BLOCK_INVENTORY = 24;
 
 export interface SpellingSlipRecord {
   word: string;
@@ -69,14 +94,20 @@ export interface DailyArenaBoards {
 export interface UniverseState {
   version: number;
   weekId: string;
+  /** Local calendar date YYYY-MM-DD for automatic new-day board rollover */
+  lastActiveDate: string;
   gems: number;
   streak: number;
   readyCheckDone: boolean;
   affirmationClaimed: boolean;
   completedArenas: number[]; // Arena IDs 1..5 earning Arena Stars
+  completedChapters: string[];
+  chapterTrophies: string[];
   unlockedPets: string[];
   activePetId: string;
   unlockedDecor: string[];
+  blockInventory: number;
+  placedBlocks: PlacedBlock[];
   signOffs: Record<SignOffDay, boolean>;
   skyMode: SkyMode;
   qualityTier: QualityTierSetting;
@@ -98,6 +129,13 @@ export const MOSAIC_PALETTE = [
   '#4c1d95', // 6 deep midnight violet
   '#f472b6', // 7 sparkle pastel pink
 ] as const;
+
+export function getLocalDateString(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
 
 export function createStarterMosaic(): string {
   // Cute default 16x16 amethyst crystal heart on snow background
@@ -143,18 +181,26 @@ export function createEmptyCoachRadar(): CoachRadarData {
   };
 }
 
-export function createDefaultState(weekId = ACTIVE_WEEK_ID): UniverseState {
+export function createDefaultState(
+  weekId = ACTIVE_WEEK_ID,
+  todayStr = getLocalDateString(),
+): UniverseState {
   return {
     version: 1,
     weekId,
-    gems: 40, // Warm welcome crystal pouch!
+    lastActiveDate: todayStr,
+    gems: 40, // Warm welcome crystal pouch
     streak: 1,
     readyCheckDone: false,
     affirmationClaimed: false,
     completedArenas: [],
+    completedChapters: [],
+    chapterTrophies: [],
     unlockedPets: ['pip'], // Snow-Fox Pip unlocked free on day 1
     activePetId: 'pip',
     unlockedDecor: [],
+    blockInventory: STARTER_BLOCK_INVENTORY,
+    placedBlocks: [],
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
     skyMode: 'aurora',
     qualityTier: 'auto',
@@ -179,6 +225,39 @@ const SAFE_WORD_RE = /^[a-zA-Z][a-zA-Z\s'-]{0,31}$/;
 const SAFE_MATH_PROMPT_RE = /^[0-9\s+\-×÷=()?]{1,32}$/;
 const SAFE_CLOCK_TARGET_RE = /^[0-9:\sAPMapm-]{1,32}$/;
 const SAFE_ID_RE = /^[a-z0-9_-]{1,32}$/i;
+const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const SAFE_TROPHY_RE = /^[a-zA-Z0-9\s'-]{1,48}$/;
+const VALID_BLOCK_SET = new Set<string>(BUILD_BLOCK_IDS);
+
+function sanitizePlacedBlocks(raw: unknown): PlacedBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: PlacedBlock[] = [];
+  for (const item of raw) {
+    if (out.length >= MAX_PLACED_BLOCKS) break;
+    if (!isRecord(item)) continue;
+    const { x, y, z, type } = item;
+    if (
+      typeof x !== 'number' ||
+      typeof y !== 'number' ||
+      typeof z !== 'number' ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      !Number.isInteger(z)
+    ) {
+      continue;
+    }
+    if (x < 0 || x >= BUILD_GRID_X || y < 0 || y >= BUILD_GRID_Y || z < 0 || z >= BUILD_GRID_Z) {
+      continue;
+    }
+    if (typeof type !== 'string' || !VALID_BLOCK_SET.has(type)) continue;
+    const key = `${x},${y},${z}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ x, y, z, type: type as BuildBlockType });
+  }
+  return out;
+}
 
 function sanitizeSpellingSlips(raw: unknown): SpellingSlipRecord[] {
   if (!Array.isArray(raw)) return [];
@@ -259,6 +338,26 @@ export function sanitizeState(raw: unknown): UniverseState {
           ),
         ),
       ).sort((a, b) => a - b)
+    : [];
+
+  const completedChapters = Array.isArray(r.completedChapters)
+    ? Array.from(
+        new Set(
+          r.completedChapters.filter(
+            (id): id is string => typeof id === 'string' && SAFE_ID_RE.test(id),
+          ),
+        ),
+      ).slice(0, 50)
+    : [];
+
+  const chapterTrophies = Array.isArray(r.chapterTrophies)
+    ? Array.from(
+        new Set(
+          r.chapterTrophies
+            .filter((t): t is string => typeof t === 'string' && SAFE_TROPHY_RE.test(t.trim()))
+            .map((t) => t.trim()),
+        ),
+      ).slice(0, 50)
     : [];
 
   const unlockedPets = Array.isArray(r.unlockedPets)
@@ -346,10 +445,17 @@ export function sanitizeState(raw: unknown): UniverseState {
 
   const skyMode: SkyMode = r.skyMode === 'day' || r.skyMode === 'aurora' ? r.skyMode : 'aurora';
 
+  const lastActiveDate =
+    typeof r.lastActiveDate === 'string' && SAFE_DATE_RE.test(r.lastActiveDate)
+      ? r.lastActiveDate
+      : base.lastActiveDate;
+
   return {
     version: 1,
     weekId: typeof r.weekId === 'string' && SAFE_ID_RE.test(r.weekId) ? r.weekId : base.weekId,
-    gems: typeof r.gems === 'number' && Number.isFinite(r.gems) ? Math.max(0, Math.round(r.gems)) : base.gems,
+    lastActiveDate,
+    gems:
+      typeof r.gems === 'number' && Number.isFinite(r.gems) ? Math.max(0, Math.round(r.gems)) : base.gems,
     streak:
       typeof r.streak === 'number' && Number.isFinite(r.streak)
         ? Math.max(1, Math.round(r.streak))
@@ -357,12 +463,16 @@ export function sanitizeState(raw: unknown): UniverseState {
     readyCheckDone: Boolean(r.readyCheckDone),
     affirmationClaimed: Boolean(r.affirmationClaimed),
     completedArenas,
+    completedChapters,
+    chapterTrophies,
     unlockedPets,
     activePetId:
       typeof r.activePetId === 'string' && unlockedPets.includes(r.activePetId)
         ? r.activePetId
         : 'pip',
     unlockedDecor,
+    blockInventory: sanitizeBoundedInt(r.blockInventory, 0, 9999, STARTER_BLOCK_INVENTORY),
+    placedBlocks: sanitizePlacedBlocks(r.placedBlocks),
     signOffs,
     skyMode,
     qualityTier,
@@ -378,13 +488,22 @@ export function sanitizeState(raw: unknown): UniverseState {
 }
 
 /**
- * Reset Daily clears daily exercise boards & ready-check for fresh Tue/Wed/Thu practice
- * while KEEPING permanent Gems, Unlocked Pets/Decor, Mosaic Art, Arena Stars,
- * Mon-Thu Parent Sign-Offs, and Tonight's Coach Radar.
+ * Automatic Calendar-Day Rollover (Path A Silent Persistence):
+ * When local date changes (lastActiveDate !== today), rolls daily practice boards
+ * cleanly while preserving ALL permanent progression forever:
+ * Gems, Unlocked Pets, Decor, Block Inventory, Placed 3D Builds, Mosaic,
+ * Arena Stars, Completed Chapters, Trophies, Coach Radar, and Sign-Offs.
  */
-export function applyResetDaily(state: UniverseState): UniverseState {
+export function applyCalendarDayRollover(
+  state: UniverseState,
+  todayStr = getLocalDateString(),
+): UniverseState {
+  if (state.lastActiveDate === todayStr) {
+    return state;
+  }
   return {
     ...state,
+    lastActiveDate: todayStr,
     readyCheckDone: false,
     affirmationClaimed: false,
     dailyBoards: createEmptyDailyBoards(),
@@ -394,17 +513,39 @@ export function applyResetDaily(state: UniverseState): UniverseState {
 }
 
 /**
- * Full Weekly Reset clears weekly stars, sign-offs, radar, and daily boards,
+ * Start Fresh Today / Reset Daily clears daily exercise boards & ready-check
+ * while KEEPING permanent Gems, Unlocked Pets/Decor, Block Inventory, Placed Builds,
+ * Mosaic Art, Arena Stars, Completed Chapters, Trophies, Mon-Thu Sign-Offs, and Coach Radar.
+ */
+export function applyResetDaily(
+  state: UniverseState,
+  todayStr = getLocalDateString(),
+): UniverseState {
+  return {
+    ...state,
+    lastActiveDate: todayStr,
+    readyCheckDone: false,
+    affirmationClaimed: false,
+    dailyBoards: createEmptyDailyBoards(),
+    streak: state.streak + 1,
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Full Weekly / Chapter Reset clears weekly stars, sign-offs, radar, and daily boards,
  * and advances weekId to the currently active published cartridge
- * while STILL preserving permanent Sanctuary progression (Gems, Pets, Decor, Mosaic).
+ * while STILL preserving permanent Sanctuary progression (Gems, Pets, Decor, Blocks, Builds, Mosaic, Trophies).
  */
 export function applyFullWeeklyReset(
   state: UniverseState,
   activeWeekId = ACTIVE_WEEK_ID,
+  todayStr = getLocalDateString(),
 ): UniverseState {
   return {
     ...state,
     weekId: activeWeekId,
+    lastActiveDate: todayStr,
     readyCheckDone: false,
     affirmationClaimed: false,
     completedArenas: [],
@@ -417,7 +558,7 @@ export function applyFullWeeklyReset(
 
 /**
  * Transitions a returning save from a previous week onto the newly published active cartridge.
- * Preserves permanent Sanctuary progression (Gems, Pets, Decor, Mosaic, Streak, Preferences)
+ * Preserves permanent Sanctuary progression (Gems, Pets, Decor, Blocks, Builds, Mosaic, Chapters, Trophies, Streak)
  * while resetting weekly-scoped stars, sign-offs, daily boards, and Coach Radar.
  */
 export function migrateStateToActiveWeek(
@@ -448,36 +589,36 @@ export function getArenaStageStatus(
         ? requiredSpellingWords.every((w) => tapped.has(w))
         : tapped.size >= 10;
       const missing: string[] = [];
-      if (!stageADone) missing.push('Stage A (Arm-Tap Soundboard)');
-      if (!db.arena1.sorterDone) missing.push('Stage B (3-Crystal Ore Sorter)');
-      if (!db.arena1.forgeDone) missing.push('Stage C (Blind Audio Spell-Forge)');
+      if (!stageADone) missing.push('Arm-Tap Soundboard');
+      if (!db.arena1.sorterDone) missing.push('3-Crystal Ore Sorter');
+      if (!db.arena1.forgeDone) missing.push('Cold Keyboard Boss Forge');
       return { complete: missing.length === 0, missingStages: missing };
     }
     case 2: {
       const missing: string[] = [];
-      if (!db.arena2.clockDone) missing.push('Stage A (Frost-Clocktower)');
-      if (!db.arena2.coinsDone) missing.push('Stage B (Snow-Village Coin Checkout)');
+      if (!db.arena2.clockDone) missing.push('Frost-Clocktower');
+      if (!db.arena2.coinsDone) missing.push('Snow-Village Coin Checkout');
       return { complete: missing.length === 0, missingStages: missing };
     }
     case 3: {
       const missing: string[] = [];
-      if (!db.arena3.flashcardsDone) missing.push('Stage A (+6 Challenger Deck)');
-      if (!db.arena3.expandedDone) missing.push('Stage B (Block-Shatter Expanded Form)');
-      if (!db.arena3.numberLineDone) missing.push('Stage C (Open Number Line Stories)');
+      if (!db.arena3.flashcardsDone) missing.push('+6 Challenger Deck');
+      if (!db.arena3.expandedDone) missing.push('Block-Shatter Expanded Form');
+      if (!db.arena3.numberLineDone) missing.push('Open Number Line Stories');
       return { complete: missing.length === 0, missingStages: missing };
     }
     case 4: {
       const missing: string[] = [];
-      if (!db.arena4.grammarDone) missing.push('Stage A (Grammar Block-Bridge)');
-      if (!db.arena4.insectDone) missing.push('Stage B (Insect Builder & Scanner)');
-      if (!db.arena4.movementDone) missing.push('Stage C (5-Min Movement Wheel)');
+      if (!db.arena4.grammarDone) missing.push('Grammar Block-Bridge');
+      if (!db.arena4.insectDone) missing.push('Insect Builder & Scanner');
+      if (!db.arena4.movementDone) missing.push('Movement Break');
       return { complete: missing.length === 0, missingStages: missing };
     }
     case 5: {
       const missing: string[] = [];
-      if (!db.arena5.readingDone) missing.push('Stage A (Live-Pet Reading Stage)');
-      if (!db.arena5.writingDone) missing.push('Stage B (Opinion & Narrative)');
-      if (!db.arena5.easelDone) missing.push('Stage C (Live 3D Voxel Easel)');
+      if (!db.arena5.readingDone) missing.push('Live-Pet Reading Stage');
+      if (!db.arena5.writingDone) missing.push('Opinion & Narrative');
+      if (!db.arena5.easelDone) missing.push('Live 3D Voxel Easel');
       return { complete: missing.length === 0, missingStages: missing };
     }
     default:
@@ -508,11 +649,25 @@ export function tryAwardArenaStar(
     return { state, eligible: true, newlyAwarded: false, missingStages: [] };
   }
   const completedArenas = [...state.completedArenas, arenaIndex].sort((a, b) => a - b);
+  let completedChapters = state.completedChapters;
+  let chapterTrophies = state.chapterTrophies;
+  if (completedArenas.length >= 5) {
+    if (!completedChapters.includes(state.weekId)) {
+      completedChapters = [...completedChapters, state.weekId];
+    }
+    const trophyName = getChapterEntry(state.weekId)?.rewardTrophyName ?? 'Frostcrystal Crown';
+    if (!chapterTrophies.includes(trophyName)) {
+      chapterTrophies = [...chapterTrophies, trophyName];
+    }
+  }
   return {
     state: {
       ...state,
       completedArenas,
+      completedChapters,
+      chapterTrophies,
       gems: state.gems + 35,
+      blockInventory: state.blockInventory + 25,
     },
     eligible: true,
     newlyAwarded: true,
@@ -520,7 +675,10 @@ export function tryAwardArenaStar(
   };
 }
 
-export function loadUniverseState(activeWeekId = ACTIVE_WEEK_ID): UniverseState {
+export function loadUniverseState(
+  activeWeekId = ACTIVE_WEEK_ID,
+  todayStr = getLocalDateString(),
+): UniverseState {
   let loaded: UniverseState | null = null;
   const healed = healLocalStorageFromCookies();
   if (healed.state) {
@@ -536,10 +694,13 @@ export function loadUniverseState(activeWeekId = ACTIVE_WEEK_ID): UniverseState 
     }
   }
   if (!loaded) {
-    return createDefaultState(activeWeekId);
+    return createDefaultState(activeWeekId, todayStr);
   }
   if (loaded.weekId !== activeWeekId) {
-    return saveUniverseState(migrateStateToActiveWeek(loaded, activeWeekId));
+    return saveUniverseState(applyFullWeeklyReset(loaded, activeWeekId, todayStr));
+  }
+  if (loaded.lastActiveDate !== todayStr) {
+    return saveUniverseState(applyCalendarDayRollover(loaded, todayStr));
   }
   return loaded;
 }

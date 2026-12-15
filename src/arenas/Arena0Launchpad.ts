@@ -1,13 +1,13 @@
 import { sfx } from '../audio/sfx';
 import { voiceEngine } from '../audio/voiceEngine';
+import { renderFocusBar } from '../ui/FocusBar';
+import { icon } from '../ui/icons';
 import type { ArenaHostContext, MountedArena } from './types';
 
 /**
- * Arena 0 — Co-Op Beacon Launchpad
- * - Daily Sparkle Affirmation with spoken Read-Aloud button (+15 Gems)
- * - December Integrity Spark Card
- * - 3-Step Champion Check
- * - Dual-Thumb Co-Op Ignition (1.5s hold) + accessible 1-click Keyboard/Mouse Ignite toggle -> +50 Gems & spotlight Arena 1
+ * Arena 0 — Co-Op Beacon Launchpad (Focus Studio)
+ * Daily Sparkle Affirmation (+15 Gems), Spirit Week & Integrity Card,
+ * 3-Step Champion Check, Dual-Thumb Co-Op Ignition (+50 Gems).
  */
 export function mountArena0Launchpad(
   container: HTMLElement,
@@ -33,41 +33,36 @@ export function mountArena0Launchpad(
     const allStepsChecked = checkedSteps.size >= cartridge.championCheckSteps.length;
 
     container.innerHTML = `
-      <div class="arena-shell arena-beacon">
-        <div class="arena-header">
-          <div>
-            <div class="arena-kicker">CO-OP BEACON LAUNCHPAD • ${cartridge.title}</div>
-            <h2>✨ Power Up the Frostcrystal Beacon!</h2>
-          </div>
-          <button type="button" class="pill-btn secondary" data-action="close">Return to Island</button>
-        </div>
+      <div class="focus-studio arena-beacon">
+        ${renderFocusBar({ title: 'Co-Op Beacon Launchpad', ctx })}
 
         <div class="beacon-grid">
-          <section class="glass-card affirmation-card">
-            <div class="card-tag">💖 DAILY SPARKLE AFFIRMATION</div>
-            <blockquote class="affirmation-quote">“${cartridge.affirmation}”</blockquote>
+          <section class="glass-subcard affirmation-card">
+            <div class="card-tag">${icon('heart', 13)} DAILY AFFIRMATION</div>
+            <blockquote class="affirmation-quote">&ldquo;${cartridge.affirmation}&rdquo;</blockquote>
             <div class="row-actions">
               <button type="button" class="big-btn primary" data-action="read-affirmation">
-                🔊 Read Aloud Together ${state.affirmationClaimed ? '✓ (+15 Claimed)' : '(+15 Gems)'}
+                ${icon('volume', 17)}
+                <span>${state.affirmationClaimed ? 'Read Aloud Again (+15 Claimed)' : 'Read Aloud Together (+15 Gems)'}</span>
               </button>
             </div>
           </section>
 
-          <section class="glass-card integrity-card">
-            <div class="card-tag">🌟 DECEMBER SPARK: ${cartridge.selFocus.word.toUpperCase()}</div>
+          <section class="glass-subcard integrity-card">
+            <div class="card-tag">${icon('sparkle', 13)} FOCUS: ${cartridge.selFocus.word.toUpperCase()}</div>
             <p class="integrity-def"><strong>${cartridge.selFocus.word}:</strong> ${cartridge.selFocus.definition}</p>
             <p class="muted-note">${cartridge.selFocus.sparkPrompt}</p>
           </section>
         </div>
 
-        <section class="glass-card champion-check-card">
-          <div class="card-tag">✅ 3-STEP CHAMPION CHECK</div>
+        <section class="glass-subcard champion-check-card">
+          <div class="card-tag">${icon('check', 13)} 3-STEP CHAMPION CHECK</div>
           <div class="check-steps">
             ${cartridge.championCheckSteps
               .map(
                 (step, i) => `
               <button type="button" class="check-step-btn ${checkedSteps.has(i) ? 'checked' : ''}" data-step="${i}">
-                <span class="step-num">${checkedSteps.has(i) ? '✓' : i + 1}</span>
+                <span class="step-num">${checkedSteps.has(i) ? icon('check', 14) : i + 1}</span>
                 <span>${step}</span>
               </button>
             `,
@@ -76,23 +71,23 @@ export function mountArena0Launchpad(
           </div>
         </section>
 
-        <section class="glass-card coop-ignition-card ${allStepsChecked ? 'ready' : 'locked'}">
+        <section class="glass-subcard coop-ignition-card ${allStepsChecked ? 'ready' : 'locked'}">
           <div class="coop-top-row">
             <div>
-              <div class="card-tag">🚀 DUAL-THUMB CO-OP IGNITION</div>
+              <div class="card-tag">${icon('sparkle', 13)} CO-OP BEACON IGNITION</div>
               <p class="muted-note">
                 ${
                   ignited
-                    ? 'Beacon Ignited! Crystal Anvil Forge (Arena 1) is spotlighted and ready!'
+                    ? 'Beacon online. Arena 1 is ready.'
                     : allStepsChecked
-                      ? 'Hold BOTH Crystal Pads together for 1.5 seconds — or switch on single-click mode below!'
-                      : 'Tap all 3 Champion Check steps above to unlock the Co-Op Ignition Pads.'
+                      ? 'Hold both Crystal Pads together for 1.5s, or toggle 1-click mode.'
+                      : 'Check all 3 Champion steps above to unlock ignition.'
                 }
               </p>
             </div>
             <label class="toggle-chip">
               <input type="checkbox" data-action="single-toggle" ${singlePointerMode ? 'checked' : ''} />
-              <span>Keyboard / Mouse Ignite</span>
+              <span>1-Click Ignite</span>
             </label>
           </div>
 
@@ -104,9 +99,11 @@ export function mountArena0Launchpad(
             ignited
               ? `
             <div class="ignited-banner">
-              <span>⚡ Beacon Online! (+50 Voxel Gems)</span>
+              <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon Online (+50 Gems)</span>
               <button type="button" class="big-btn gold" data-action="launch-arena1">
-                ⚒️ Launch Arena 1: Crystal Anvil Forge →
+                ${icon('anvil', 17)}
+                <span>Start Arena 1: Spelling Forge</span>
+                ${icon('chevronRight', 16)}
               </button>
             </div>
           `
@@ -114,26 +111,44 @@ export function mountArena0Launchpad(
                 ? `
             <div class="single-ignite-wrap">
               <button type="button" class="big-btn primary mega-ignite" data-action="single-ignite" ${allStepsChecked ? '' : 'disabled'}>
-                ✨ Ignite Island Beacon Together! (+50 Gems)
+                ${icon('sparkle', 17)}
+                <span>Ignite Island Beacon (+50 Gems)</span>
               </button>
             </div>
           `
                 : `
             <div class="dual-pad-row">
               <button type="button" class="crystal-pad pad-violet" data-pad="violet" ${allStepsChecked ? '' : 'disabled'}>
-                <span class="pad-icon">💜</span>
-                <strong>Violet's Crystal Pad</strong>
-                <small>Press & Hold</small>
+                <span class="pad-icon">${icon('heart', 24)}</span>
+                <strong>Violet's Pad</strong>
+                <small>Press &amp; Hold</small>
               </button>
-              <div class="pad-spark" data-role="spark-status">⚡</div>
+              <div class="pad-spark tabular-num" data-role="spark-status">${icon('sparkle', 20)}</div>
               <button type="button" class="crystal-pad pad-coach" data-pad="coach" ${allStepsChecked ? '' : 'disabled'}>
-                <span class="pad-icon">🌟</span>
-                <strong>Coach's Crystal Pad</strong>
-                <small>Press & Hold</small>
+                <span class="pad-icon">${icon('starFilled', 24)}</span>
+                <strong>Coach's Pad</strong>
+                <small>Press &amp; Hold</small>
               </button>
             </div>
           `
           }
+        </section>
+
+        <section class="glass-subcard spirit-inline-card">
+          <div class="card-tag">${icon('snowflake', 13)} THIS WEEK'S SPIRIT DAYS</div>
+          <div class="spirit-days-strip">
+            ${cartridge.spiritWeek
+              .map(
+                (d) => `
+              <div class="spirit-day-chip">
+                <strong>${d.day}</strong>
+                <span>${d.theme}</span>
+                ${d.note ? `<small>${d.note}</small>` : ''}
+              </div>
+            `,
+              )
+              .join('')}
+          </div>
         </section>
       </div>
     `;
@@ -148,7 +163,7 @@ export function mountArena0Launchpad(
     coachHolding = false;
     sfx.playBeaconIgnite();
     ctx.completeReadyCheck();
-    ctx.toast('Beacon Ignited! +50 Voxel Gems! Arena 1 Spotlighted!', 'gold');
+    ctx.toast('Beacon ignited! +50 Gems earned.', 'gold');
     render();
   };
 
@@ -175,7 +190,8 @@ export function mountArena0Launchpad(
 
       const spark = container.querySelector<HTMLElement>('[data-role="spark-status"]');
       if (spark) {
-        spark.textContent = violetHolding && coachHolding ? `${pct}% ⚡` : '⚡';
+        spark.textContent = violetHolding && coachHolding ? `${pct}%` : '';
+        if (!(violetHolding && coachHolding)) spark.innerHTML = icon('sparkle', 20);
       }
 
       if (holdElapsed >= HOLD_TARGET_MS) {
@@ -194,12 +210,17 @@ export function mountArena0Launchpad(
       ctx.closeArena();
     });
 
+    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
+      ctx.toggleSfx();
+      render();
+    });
+
     container.querySelector('[data-action="read-affirmation"]')?.addEventListener('click', () => {
       sfx.playSparkle();
       voiceEngine.speak(cartridge.affirmation, { rate: 0.9 });
       if (!ctx.getState().affirmationClaimed) {
         ctx.updateState((s) => ({ ...s, affirmationClaimed: true }));
-        ctx.awardGems(15, 'Daily Sparkle Affirmation');
+        ctx.awardGems(15, 'Daily Affirmation');
         render();
       }
     });

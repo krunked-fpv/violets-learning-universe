@@ -12,6 +12,8 @@ export interface ArenaHostContext {
   getState: () => UniverseState;
   updateState: (updater: (prev: UniverseState) => UniverseState) => void;
   awardGems: (amount: number, reason: string) => void;
+  awardBlocks: (amount: number, reason: string) => void;
+  toggleSfx: () => void;
   completeArena: (arenaIndex: number) => CompleteArenaResult;
   completeReadyCheck: () => void;
   updateMosaic: (pixels: string) => void;

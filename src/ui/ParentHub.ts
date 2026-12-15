@@ -7,22 +7,22 @@ import {
   type SignOffDay,
   type UniverseState,
 } from '../state/storage';
-import {
-  decodeSyncCode,
-  encodeSyncCode,
-  exportStateJson,
-  importStateJson,
-} from '../state/syncCode';
+import { exportStateJson, importStateJson } from '../state/syncCode';
+import type { WeeklyCartridge } from '../weeks/types';
+import { icon } from './icons';
 
-export type ParentHubTab = 'signoff' | 'sync';
+export type ParentHubTab = 'coach' | 'print' | 'system' | 'signoff' | 'sync';
 
 export interface ParentHubCallbacks {
-  initialTab: ParentHubTab;
+  initialTab?: ParentHubTab;
+  cartridge?: WeeklyCartridge;
   getState: () => UniverseState;
   getResolvedTier: () => ResolvedQualityTier;
   onToggleSignOff: (day: SignOffDay) => void;
   onChangeQualityTier: (tier: QualityTierSetting) => void;
+  onToggleSfx?: () => void;
   onClearCoachRadar: () => void;
+  onResetDaily?: () => void;
   onFullWeeklyReset: () => void;
   onApplyImportedState: (next: UniverseState) => void;
   onPrintMats: () => void;
@@ -38,13 +38,19 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function normalizeTab(tab?: ParentHubTab): 'coach' | 'print' | 'system' {
+  if (tab === 'print') return 'print';
+  if (tab === 'system' || tab === 'sync') return 'system';
+  return 'coach';
+}
+
 function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: string; tip: string }[] {
   const rows: { badge: string; detail: string; tip: string }[] = [];
 
   const cVsKWords = radar.spellingSlips.filter((s) => s.cVsKSlip);
   if (cVsKWords.length > 0) {
     rows.push({
-      badge: '🐱 C-vs-K Spelling',
+      badge: 'C-vs-K Spelling',
       detail: cVsKWords.map((w) => `${w.word} (${w.count}x)`).join(', '),
       tip: 'Warm up tomorrow with a 30-second C-cat chant: "C comes before a, o, u, and r" on cause, crawl, and caught.',
     });
@@ -53,7 +59,7 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
   const otherSpelling = radar.spellingSlips.filter((s) => !s.cVsKSlip);
   if (otherSpelling.length > 0) {
     rows.push({
-      badge: '⚒️ /aw/ Word Teams',
+      badge: '/aw/ Word Teams',
       detail: otherSpelling.map((w) => `${w.word} [${w.pattern}] (${w.count}x)`).join(', '),
       tip: 'Arm-tap these words slowly tomorrow and listen for where /aw/ sits (middle au, ending/before-l aw, or silent-gh augh).',
     });
@@ -62,7 +68,7 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
   if (radar.mathFactSlips.length > 0) {
     const sample = radar.mathFactSlips[0];
     rows.push({
-      badge: '➕ +6 & Base Facts',
+      badge: '+6 & Base Facts',
       detail: radar.mathFactSlips.map((m) => `${m.prompt} (${m.count}x)`).join(', '),
       tip: `Use the Make-10 Bridge on ${sample.prompt} tomorrow — ask "How many to make 10?" before adding the leftovers.`,
     });
@@ -70,7 +76,7 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
 
   if (radar.coinOrderSlips > 0 || radar.coinTotalSlips > 0) {
     rows.push({
-      badge: '🪙 Coin Counting',
+      badge: 'Coin Counting',
       detail: `${radar.coinOrderSlips} biggest-first slip(s), ${radar.coinTotalSlips} cent-total slip(s)`,
       tip: 'Line up real quarters, dimes, nickels, and pennies biggest-first on the table and skip-count aloud by 25s and 10s.',
     });
@@ -78,7 +84,7 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
 
   if (radar.clockErrors.length > 0) {
     rows.push({
-      badge: '🕰️ Analog Clock',
+      badge: 'Analog Clock',
       detail: radar.clockErrors.map((c) => `${c.target} [${c.type}] (${c.count}x)`).join(', '),
       tip: 'Point to an analog clock together tomorrow and trace the short Hour hand first, then count by 5s around the minutes.',
     });
@@ -86,7 +92,7 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
 
   if (radar.expandedFormSlips > 0) {
     rows.push({
-      badge: '🧱 Expanded Form',
+      badge: 'Expanded Form',
       detail: `${radar.expandedFormSlips} tens/ones slip(s)`,
       tip: 'Ask "How much is the tens digit worth?" (e.g., the 5 in 56 means 50) before bundling 10 ones into a new ten.',
     });
@@ -95,21 +101,45 @@ function buildCoachRadarTips(radar: CoachRadarData): { badge: string; detail: st
   return rows;
 }
 
+/**
+ * Calm visionOS Slide-Over Settings & Coach Sheet
+ * 3 minimal segmented tabs: Coach Radar | Print & Timer | System (with tucked-away Transfer & Reset)
+ */
 export function mountParentHub(
   container: HTMLElement,
   cb: ParentHubCallbacks,
-): void {
-  let activeTab: ParentHubTab = cb.initialTab;
+): { destroy: () => void } {
+  let activeTab: 'coach' | 'print' | 'system' = normalizeTab(cb.initialTab);
   let fullResetArm = false;
-  let syncNotice = '';
-  let syncTone: 'neutral' | 'good' | 'warn' = 'neutral';
+  let backupNotice = '';
+  let backupTone: 'neutral' | 'good' | 'warn' = 'neutral';
+
+  // Quiet optional Sprint Timer inside Print & Timer tab
+  let timerMinutes = 10;
+  let timerSec = 600;
+  let timerRunning = false;
+  let timerInterval: number | null = null;
+
+  const stopTimer = () => {
+    if (timerInterval !== null) {
+      window.clearInterval(timerInterval);
+      timerInterval = null;
+    }
+    timerRunning = false;
+  };
+
+  const formatClock = (sec: number): string => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
 
   const renderCoachRadarHtml = (radar: CoachRadarData): string => {
     const items = buildCoachRadarTips(radar);
     if (items.length === 0) {
       return `
         <div class="radar-empty">
-          ✨ <strong>Smooth Sailing!</strong> No tricky spots logged yet — Coach Radar quietly notes missed spelling words (including c-vs-k slips), math facts, coin-order slips, and clock errors as Violet plays.
+          <strong>Smooth Sailing.</strong> No tricky spots logged yet — Coach Radar quietly tracks missed spelling words (including c-vs-k slips), math facts, coin order, and clock readings as Violet plays.
         </div>
       `;
     }
@@ -123,7 +153,7 @@ export function mountParentHub(
               <span class="radar-badge">${escapeHtml(row.badge)}</span>
               <span class="radar-detail">${escapeHtml(row.detail)}</span>
             </div>
-            <p class="radar-tip">💡 <em>Tomorrow Tip:</em> ${escapeHtml(row.tip)}</p>
+            <p class="radar-tip"><em>Tomorrow Script:</em> ${escapeHtml(row.tip)}</p>
           </div>
         `,
           )
@@ -135,117 +165,194 @@ export function mountParentHub(
   const render = () => {
     const state = cb.getState();
     const resolvedTier = cb.getResolvedTier();
-    const syncCode = encodeSyncCode(state);
-    const updatedLabel = new Date(state.updatedAt).toLocaleString();
     const days: SignOffDay[] = ['Mon', 'Tue', 'Wed', 'Thu'];
+    const cartridge = cb.cartridge;
 
     container.innerHTML = `
-      <div class="modal-card parent-modal">
-        <div class="arena-header">
+      <aside class="glass-modal settings-sheet" aria-label="Settings and Coach Sheet">
+        <div class="modal-header">
           <div>
-            <div class="arena-kicker">COACH &amp; FAMILY PORTAL</div>
-            <h2>🏡 Parent Hub, Coach Radar &amp; Local Sync</h2>
+            <div class="modal-kicker">SETTINGS &amp; COACH</div>
+            <h2>Parent &amp; Sanctuary</h2>
           </div>
-          <button type="button" class="pill-btn secondary" data-action="close">Close</button>
-        </div>
-
-        <div class="stage-tabs">
-          <button type="button" class="stage-tab ${activeTab === 'signoff' ? 'active' : ''}" data-tab="signoff">
-            📋 Sign-Off, Coach Radar &amp; Settings
-          </button>
-          <button type="button" class="stage-tab ${activeTab === 'sync' ? 'active' : ''}" data-tab="sync">
-            🔄 Sync Code &amp; JSON Backup
+          <button type="button" class="glass-icon-close" data-action="close" aria-label="Close">
+            ${icon('close', 18)}
           </button>
         </div>
 
-        ${
-          activeTab === 'signoff'
-            ? `
-          <section class="glass-card radar-card">
-            <div class="radar-card-header">
-              <div>
-                <div class="card-tag">🎯 TONIGHT'S COACH RADAR</div>
-                <p class="muted-note">Gentle 1-sentence pointers on what to warmly reinforce tomorrow.</p>
+        <div class="segmented-tabs" role="tablist">
+          <button type="button" class="seg-tab ${activeTab === 'coach' ? 'active' : ''}" data-tab="coach" role="tab" aria-selected="${activeTab === 'coach'}">
+            Coach Radar
+          </button>
+          <button type="button" class="seg-tab ${activeTab === 'print' ? 'active' : ''}" data-tab="print" role="tab" aria-selected="${activeTab === 'print'}">
+            Print &amp; Timer
+          </button>
+          <button type="button" class="seg-tab ${activeTab === 'system' ? 'active' : ''}" data-tab="system" role="tab" aria-selected="${activeTab === 'system'}">
+            System
+          </button>
+        </div>
+
+        <div class="settings-body">
+          ${
+            activeTab === 'coach'
+              ? `
+            <section class="glass-subcard">
+              <div class="radar-card-header">
+                <div>
+                  <div class="card-tag">COACH RADAR</div>
+                  <p class="muted-note">Gentle 1-sentence coaching scripts based on tonight's practice.</p>
+                </div>
+                <button type="button" class="pill-btn secondary" data-action="clear-radar">Clear</button>
               </div>
-              <button type="button" class="pill-btn secondary" data-action="clear-radar">Clear Radar</button>
-            </div>
-            ${renderCoachRadarHtml(state.coachRadar)}
-          </section>
+              ${renderCoachRadarHtml(state.coachRadar)}
+            </section>
 
-          <section class="glass-card">
-            <div class="card-tag">✅ MONDAY – THURSDAY COACH SIGN-OFF</div>
-            <div class="signoff-grid">
-              ${days
-                .map(
-                  (d) => `
-                <button type="button" class="signoff-btn ${state.signOffs[d] ? 'signed' : ''}" data-signoff="${d}">
-                  <span>${state.signOffs[d] ? '⭐' : '⬜'}</span>
-                  <strong>${d}</strong>
-                  <small>${state.signOffs[d] ? 'Signed Off!' : 'Tap to Sign'}</small>
+            <section class="glass-subcard">
+              <div class="card-tag">MONDAY – THURSDAY CHECKMARKS</div>
+              <div class="signoff-grid">
+                ${days
+                  .map(
+                    (d) => `
+                  <button type="button" class="signoff-btn ${state.signOffs[d] ? 'signed' : ''}" data-signoff="${d}">
+                    <span class="signoff-check">${state.signOffs[d] ? icon('check', 16) : ''}</span>
+                    <strong>${d}</strong>
+                    <small>${state.signOffs[d] ? 'Done' : 'Tap'}</small>
+                  </button>
+                `,
+                  )
+                  .join('')}
+              </div>
+            </section>
+
+            ${
+              cartridge
+                ? `
+              <section class="glass-subcard">
+                <div class="card-tag">${icon('calendar', 14)} SPIRIT WEEK &amp; ${escapeHtml(cartridge.selFocus.word.toUpperCase())}</div>
+                <p class="muted-note"><strong>${escapeHtml(cartridge.selFocus.word)}:</strong> ${escapeHtml(cartridge.selFocus.definition)}</p>
+                <ul class="spirit-clean-list">
+                  ${cartridge.spiritWeek
+                    .map(
+                      (d) =>
+                        `<li><strong>${escapeHtml(d.day)}:</strong> ${escapeHtml(d.theme)}${d.note ? ` <em>(${escapeHtml(d.note)})</em>` : ''}</li>`,
+                    )
+                    .join('')}
+                </ul>
+              </section>
+            `
+                : ''
+            }
+          `
+              : activeTab === 'print'
+                ? `
+            <section class="glass-subcard">
+              <div class="card-tag">OFFLINE PRACTICE MATS</div>
+              <p class="muted-note">Ink-friendly black-and-white sheets with /aw/ spelling boxes, blank analog clocks, coin grids, expanded-form scratch boxes, and open number lines.</p>
+              <button type="button" class="big-btn primary full-width" data-action="print-mats">
+                ${icon('print', 18)}
+                <span>Print Practice Mats</span>
+              </button>
+            </section>
+
+            <section class="glass-subcard">
+              <div class="card-tag">QUIET SPRINT TIMER</div>
+              <p class="muted-note">Optional gentle pace timer for cozy homework sessions.</p>
+              <div class="timer-preset-row">
+                ${[5, 10, 15]
+                  .map(
+                    (m) => `
+                  <button type="button" class="pill-btn ${timerMinutes === m ? 'primary' : 'secondary'}" data-timer-min="${m}">
+                    ${m} min
+                  </button>
+                `,
+                  )
+                  .join('')}
+              </div>
+              <div class="sheet-timer-readout tabular-num" data-role="sheet-clock">${formatClock(timerSec)}</div>
+              <div class="row-actions">
+                <button type="button" class="pill-btn gold" data-action="timer-toggle">
+                  ${icon(timerRunning ? 'pause' : 'play', 16)}
+                  <span>${timerRunning ? 'Pause' : 'Start Timer'}</span>
                 </button>
-              `,
+                <button type="button" class="pill-btn secondary" data-action="timer-reset">
+                  ${icon('refresh', 15)}
+                  <span>Reset</span>
+                </button>
+              </div>
+            </section>
+          `
+                : `
+            <section class="glass-subcard">
+              <div class="card-tag">${icon('monitor', 14)} 3D GRAPHICS TIER (ACTIVE: ${escapeHtml(resolvedTier.toUpperCase())})</div>
+              <p class="muted-note">Auto selects Ultra 4K on laptops/desktops and Tablet Cozy on smaller tablets, with automatic 2D Safe fallback.</p>
+              <div class="tier-btn-row">
+                ${(
+                  [
+                    { id: 'auto', label: 'Auto' },
+                    { id: 'ultra-4k', label: 'Ultra 4K' },
+                    { id: 'tablet-cozy', label: 'Tablet Cozy' },
+                    { id: '2d-safe', label: '2D Safe' },
+                  ] as { id: QualityTierSetting; label: string }[]
                 )
-                .join('')}
-            </div>
-          </section>
+                  .map(
+                    (t) => `
+                  <button type="button" class="pill-btn ${state.qualityTier === t.id ? 'gold' : 'secondary'}" data-tier="${t.id}">${t.label}</button>
+                `,
+                  )
+                  .join('')}
+              </div>
+            </section>
 
-          <section class="glass-card">
-            <div class="card-tag">🖥️ 3D GRAPHICS QUALITY TIER (Active: ${escapeHtml(resolvedTier.toUpperCase())})</div>
-            <p class="muted-note">Auto picks Ultra 4K on desktop and Tablet Cozy on Amazon Fire Kids tablets, with automatic 2D Safe fallback.</p>
-            <div class="tier-btn-row">
-              ${(
-                [
-                  { id: 'auto', label: 'Auto (Recommended)' },
-                  { id: 'ultra-4k', label: 'Ultra 4K' },
-                  { id: 'tablet-cozy', label: 'Tablet Cozy' },
-                  { id: '2d-safe', label: '2D Safe' },
-                ] as { id: QualityTierSetting; label: string }[]
-              )
-                .map(
-                  (t) => `
-                <button type="button" class="pill-btn ${state.qualityTier === t.id ? 'gold' : 'secondary'}" data-tier="${t.id}">${t.label}</button>
-              `,
-                )
-                .join('')}
-            </div>
-          </section>
+            <section class="glass-subcard">
+              <div class="card-tag">AUDIO</div>
+              <div class="row-actions">
+                <button type="button" class="pill-btn ${state.sfxMuted ? 'secondary' : 'primary'}" data-action="toggle-audio">
+                  ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 16)}
+                  <span>${state.sfxMuted ? 'Sound Effects Muted' : 'Sound Effects Enabled'}</span>
+                </button>
+              </div>
+            </section>
 
-          <div class="parent-bottom-actions">
-            <button type="button" class="big-btn primary" data-action="print-mats">
-              🖨️ Print Ink-Friendly Practice Mats
-            </button>
-            <button type="button" class="pill-btn ${fullResetArm ? 'danger-armed' : 'danger'}" data-action="full-weekly-reset">
-              ${fullResetArm ? '⚠️ Tap Again to Confirm Full Weekly Reset' : '🔄 Full Weekly Reset'}
-            </button>
-          </div>
-        `
-            : `
-          <section class="glass-card">
-            <div class="sync-stamp-row">
-              <span class="sync-live-pill">🟢 Local Vault &amp; Shadow-Cookie Synced: ${escapeHtml(updatedLabel)}</span>
-            </div>
+            <section class="glass-subcard transfer-reset-card">
+              <div class="card-tag">TRANSFER &amp; RESET</div>
+              <p class="muted-note">
+                Progress auto-saves silently after every tap and refreshes daily boards automatically each new calendar day (${escapeHtml(state.lastActiveDate)}).
+              </p>
 
-            <div class="card-tag">📋 COMPACT SYNC CODE (MOVE BETWEEN FIRE TABLET, LAPTOP &amp; PHONE)</div>
-            <textarea class="sync-code-box" rows="3" readonly data-role="export-code">${escapeHtml(syncCode)}</textarea>
-            <div class="row-actions">
-              <button type="button" class="pill-btn primary" data-action="copy-code">📋 Copy Compact Sync Code</button>
-              <button type="button" class="pill-btn secondary" data-action="export-json">⬇️ Export JSON File</button>
-              <label class="pill-btn secondary file-btn">
-                ⬆️ Import JSON File
-                <input type="file" accept=".json,application/json" data-action="import-json" hidden />
-              </label>
-            </div>
-          </section>
+              <div class="row-actions">
+                <button type="button" class="pill-btn secondary" data-action="export-json">
+                  ${icon('download', 15)}
+                  <span>Download Backup (.json)</span>
+                </button>
+                <label class="pill-btn secondary file-btn">
+                  ${icon('upload', 15)}
+                  <span>Restore Backup (.json)</span>
+                  <input type="file" accept=".json,application/json" data-action="import-json" hidden />
+                </label>
+              </div>
 
-          <section class="glass-card">
-            <div class="card-tag">📥 PASTE SYNC CODE FROM ANOTHER DEVICE</div>
-            <textarea class="sync-code-box" rows="3" placeholder="Paste VLU1.xxxxxxxx.payload here…" data-role="import-code"></textarea>
-            <div class="feedback-banner tone-${syncTone}">${escapeHtml(syncNotice || 'Checksum verification protects against accidental typos.')}</div>
-            <button type="button" class="big-btn gold" data-action="apply-code">✨ Apply Compact Sync Code</button>
-          </section>
-        `
-        }
-      </div>
+              ${
+                backupNotice
+                  ? `<div class="feedback-banner tone-${backupTone}">${escapeHtml(backupNotice)}</div>`
+                  : ''
+              }
+
+              <div class="reset-divider"></div>
+              <div class="row-actions">
+                <button type="button" class="pill-btn secondary" data-action="reset-daily">
+                  ${icon('refresh', 15)}
+                  <span>Start Fresh Today</span>
+                </button>
+                <button type="button" class="pill-btn ${fullResetArm ? 'danger-armed' : 'danger'}" data-action="full-weekly-reset">
+                  ${icon('trash', 15)}
+                  <span>${fullResetArm ? 'Tap Again to Reset Chapter' : 'Reset Chapter Progress'}</span>
+                </button>
+              </div>
+            </section>
+          `
+          }
+        </div>
+      </aside>
     `;
 
     wireEvents();
@@ -253,13 +360,14 @@ export function mountParentHub(
 
   const wireEvents = () => {
     container.querySelector('[data-action="close"]')?.addEventListener('click', () => {
+      stopTimer();
       sfx.playTap();
       cb.onClose();
     });
 
     container.querySelectorAll<HTMLButtonElement>('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeTab = btn.dataset.tab as ParentHubTab;
+        activeTab = normalizeTab(btn.dataset.tab as ParentHubTab);
         fullResetArm = false;
         sfx.playTap();
         render();
@@ -282,10 +390,14 @@ export function mountParentHub(
       });
     });
 
+    container.querySelector('[data-action="toggle-audio"]')?.addEventListener('click', () => {
+      cb.onToggleSfx?.();
+      render();
+    });
+
     container.querySelector('[data-action="clear-radar"]')?.addEventListener('click', () => {
       sfx.playTap();
       cb.onClearCoachRadar();
-      // Ensure local view updates immediately
       void createEmptyCoachRadar();
       render();
     });
@@ -293,6 +405,53 @@ export function mountParentHub(
     container.querySelector('[data-action="print-mats"]')?.addEventListener('click', () => {
       sfx.playTap();
       cb.onPrintMats();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-timer-min]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        stopTimer();
+        timerMinutes = Number(btn.dataset.timerMin);
+        timerSec = timerMinutes * 60;
+        sfx.playTap();
+        render();
+      });
+    });
+
+    container.querySelector('[data-action="timer-toggle"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      if (timerRunning) {
+        stopTimer();
+      } else {
+        if (timerSec <= 0) timerSec = timerMinutes * 60;
+        timerRunning = true;
+        timerInterval = window.setInterval(() => {
+          if (timerSec > 0) {
+            timerSec--;
+            const clock = container.querySelector('[data-role="sheet-clock"]');
+            if (clock) clock.textContent = formatClock(timerSec);
+          } else {
+            stopTimer();
+            sfx.playStarFanfare();
+            render();
+          }
+        }, 1000);
+      }
+      render();
+    });
+
+    container.querySelector('[data-action="timer-reset"]')?.addEventListener('click', () => {
+      stopTimer();
+      timerSec = timerMinutes * 60;
+      sfx.playTap();
+      render();
+    });
+
+    container.querySelector('[data-action="reset-daily"]')?.addEventListener('click', () => {
+      sfx.playSparkle();
+      cb.onResetDaily?.();
+      backupTone = 'good';
+      backupNotice = 'Daily practice boards refreshed! Gems, Pets, 3D Builds, and Stars stayed safe.';
+      render();
     });
 
     container.querySelector('[data-action="full-weekly-reset"]')?.addEventListener('click', () => {
@@ -305,40 +464,8 @@ export function mountParentHub(
       fullResetArm = false;
       sfx.playSparkle();
       cb.onFullWeeklyReset();
-      render();
-    });
-
-    container.querySelector('[data-action="copy-code"]')?.addEventListener('click', async () => {
-      const box = container.querySelector<HTMLTextAreaElement>('[data-role="export-code"]');
-      if (!box) return;
-      try {
-        await navigator.clipboard.writeText(box.value);
-        sfx.playSparkle();
-        syncTone = 'good';
-        syncNotice = '✅ Compact Sync Code copied! Paste it on your other device.';
-      } catch {
-        box.select();
-        syncTone = 'neutral';
-        syncNotice = 'Selected Sync Code — press Ctrl+C (or long-press Copy)!';
-      }
-      render();
-    });
-
-    container.querySelector('[data-action="apply-code"]')?.addEventListener('click', () => {
-      const box = container.querySelector<HTMLTextAreaElement>('[data-role="import-code"]');
-      const raw = box?.value.trim() || '';
-      const res = decodeSyncCode(raw);
-      if (!res.ok) {
-        sfx.playRewindWobble();
-        syncTone = 'warn';
-        syncNotice = `🛡️ ${res.error}`;
-        render();
-        return;
-      }
-      sfx.playStarFanfare();
-      cb.onApplyImportedState(res.state);
-      syncTone = 'good';
-      syncNotice = '✨ Progress synced cleanly across devices!';
+      backupTone = 'good';
+      backupNotice = 'Chapter stars reset! Permanent Sanctuary progression stayed safe.';
       render();
     });
 
@@ -352,8 +479,8 @@ export function mountParentHub(
       a.click();
       URL.revokeObjectURL(url);
       sfx.playSparkle();
-      syncTone = 'good';
-      syncNotice = '⬇️ Downloaded local JSON backup file!';
+      backupTone = 'good';
+      backupNotice = 'Backup downloaded (.json).';
       render();
     });
 
@@ -366,18 +493,24 @@ export function mountParentHub(
         const res = importStateJson(text);
         if (!res.ok) {
           sfx.playRewindWobble();
-          syncTone = 'warn';
-          syncNotice = `🛡️ ${res.error}`;
+          backupTone = 'warn';
+          backupNotice = res.error;
           render();
           return;
         }
         sfx.playStarFanfare();
         cb.onApplyImportedState(res.state);
-        syncTone = 'good';
-        syncNotice = '✨ JSON backup restored cleanly!';
+        backupTone = 'good';
+        backupNotice = 'Backup restored cleanly.';
         render();
       });
   };
 
   render();
+
+  return {
+    destroy: () => {
+      stopTimer();
+    },
+  };
 }

@@ -1,4 +1,5 @@
 import { sfx } from '../audio/sfx';
+import { icon } from './icons';
 
 export interface TouchKeypadOptions {
   label?: string;
@@ -52,11 +53,11 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       <button type="button" class="kp-btn" data-key="9">9</button>
       <button type="button" class="kp-btn kp-action" data-key="clear" aria-label="Clear">C</button>
       <button type="button" class="kp-btn" data-key="0">0</button>
-      <button type="button" class="kp-btn kp-action" data-key="back" aria-label="Backspace">⌫</button>
+      <button type="button" class="kp-btn kp-action" data-key="back" aria-label="Backspace">${icon('delete', 18)}</button>
     </div>
     <div class="keypad-submit-row">
       ${allowColon ? `<button type="button" class="kp-btn kp-colon" data-key=":">:</button>` : ''}
-      <button type="button" class="kp-submit-btn" data-key="submit">${opts.submitLabel ?? 'Check ✓'}</button>
+      <button type="button" class="kp-submit-btn" data-key="submit">${icon('check', 16)} <span>${opts.submitLabel ?? 'Check'}</span></button>
     </div>
   `;
 
