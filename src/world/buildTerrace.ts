@@ -243,10 +243,10 @@ export function clearAllBuildBlocks(
 // 3D VOXEL BUILD TERRACE — 12x12x8 PAD (2 MESH BATCHES TOTAL: PAD + INSTANCED BLOCKS)
 // =========================================================================
 
-export const TERRACE_CENTER = new THREE.Vector3(-1.6, 0.25, 18.6);
+export const TERRACE_CENTER = new THREE.Vector3(-2, 0.25, 23.25);
 export const BLOCK_SIZE = 0.5; // Exact 2x VOXEL_UNIT (12 * 0.50 = 6.00u grid aligned pixel-perfect to pad!)
-export const BUILD_CAMERA_POS = new THREE.Vector3(-1.6, 10.6, 30.8);
-export const BUILD_CAMERA_TARGET = new THREE.Vector3(-1.6, 0.85, 18.1);
+export const BUILD_CAMERA_POS = new THREE.Vector3(-2, 10.6, 35.45);
+export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.85, 22.75);
 
 export interface BuildPickHit {
   kind: 'place' | 'mine';

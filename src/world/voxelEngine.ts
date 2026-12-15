@@ -109,10 +109,10 @@ interface SkyPalette {
 const SKY: Record<SkyMode, SkyPalette> = {
   // Sunlit Snow-Day: bright, airy Ghibli winter daylight under an azure-lavender zenith
   day: {
-    zenith: 0x6f9cf0,
-    mid: 0xa5cdff,
-    horizon: 0xeae6ff,
-    below: 0xc6d4fb,
+    zenith: 0x5f90ee,
+    mid: 0x98c4ff,
+    horizon: 0xe6e8ff,
+    below: 0xbccdfa,
     fog: 0xd7e0fd,
     fogDensity: 0.0034,
     hemiSky: 0xe4f0ff,
@@ -135,26 +135,27 @@ const SKY: Record<SkyMode, SkyPalette> = {
     horizon: 0x47298a,
     below: 0x2b1a60,
     fog: 0x2c1b62,
-    fogDensity: 0.0046,
-    hemiSky: 0x8073d9,
-    hemiGround: 0x1d1145,
-    hemiIntensity: 0.8,
-    sun: 0xb8c2ff,
-    sunIntensity: 1.1,
+    fogDensity: 0.0040,
+    hemiSky: 0x7a6fd6,
+    hemiGround: 0x160c3a,
+    hemiIntensity: 0.6,
+    sun: 0xb4c8ff,
+    sunIntensity: 1.12,
     rim: 0xf472b6,
-    rimIntensity: 0.5,
-    exposure: 1.16,
-    glowScale: 1.65,
-    skyTint: 0xa594ff,
+    rimIntensity: 0.6,
+    exposure: 1.1,
+    glowScale: 1.85,
+    // Lagoon glints + fresnel pick up the mint hem of the aurora: shimmering ice-turquoise at night
+    skyTint: 0x7fe6ec,
     mistColor: [0x6f5fc4, 0x56469f],
     mistOpacity: [0.48, 0.42],
   },
 };
 
 const MIST_Y = [-31, -39];
-const HERO_HALF_WIDTH = 28.5;
+const HERO_HALF_WIDTH = 33.5;
 const MIN_CAM_DISTANCE = 11;
-const MAX_CAM_DISTANCE = 112;
+const MAX_CAM_DISTANCE = 128;
 const ROOF_SLIDE_SECONDS = 0.95;
 
 function mulberry32(seed: number): () => number {
@@ -721,7 +722,7 @@ export class VoxelEngine {
     scene.add(island.group);
     this.island = island;
 
-    // Build 12x12x8 Minecraft Build Terrace integrated cleanly alongside the front-south rim (2 batches)
+    // 12x12x8 Minecraft Build Terrace, seated flush on the island's sculpted Builder's Wing (2 batches)
     const terrace = new BuildTerrace3D(ultra);
     terrace.syncBlocks(this.placedBlocks);
     terrace.setBuildMode(this.buildMode);
@@ -788,6 +789,8 @@ export class VoxelEngine {
       uMid: { value: new THREE.Color() },
       uHorizon: { value: new THREE.Color() },
       uBelow: { value: new THREE.Color() },
+      uSunDir: { value: new THREE.Vector3(-42, 56, 30).normalize() },
+      uSunGlow: { value: new THREE.Color() },
     };
     const mat = new THREE.ShaderMaterial({
       uniforms,
@@ -806,13 +809,26 @@ export class VoxelEngine {
         uniform vec3 uMid;
         uniform vec3 uHorizon;
         uniform vec3 uBelow;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunGlow;
         varying vec3 vDir;
         void main() {
-          float h = normalize(vDir).y;
-          // The cloud sea sits far below the island, so the luminous "horizon" band lives below eye level
-          vec3 col = mix(uBelow, uHorizon, smoothstep(-0.66, -0.36, h));
-          col = mix(col, uMid, smoothstep(-0.36, -0.06, h));
-          col = mix(col, uZenith, smoothstep(-0.1, 0.46, h));
+          vec3 dir = normalize(vDir);
+          float h = dir.y;
+          // The cloud sea sits far below the island, so the luminous "horizon" band lives below eye level.
+          // Long overlapping ramps keep the sky-to-cloud blend silky (no visible gradient shoulders).
+          vec3 col = mix(uBelow, uHorizon, smoothstep(-0.84, -0.46, h));
+          col = mix(col, uMid, smoothstep(-0.5, -0.12, h));
+          col = mix(col, uZenith, smoothstep(-0.22, 0.5, h));
+          // Soft haze where the far cumulus dissolves into the sky
+          float haze = exp(-pow((h + 0.47) / 0.13, 2.0));
+          col = mix(col, uHorizon, haze * 0.3);
+          // Broad painterly bloom around the key light (sun by day, moon-glow by night)
+          float sd = max(dot(dir, uSunDir), 0.0);
+          col += uSunGlow * (pow(sd, 5.0) * 0.55 + pow(sd, 28.0) * 0.45);
+          // Ordered-noise dither: hides 8-bit banding in the long gradients
+          float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+          col += (n - 0.5) / 255.0;
           gl_FragColor = vec4(col, 1.0);
           #include <colorspace_fragment>
         }`,
@@ -910,7 +926,7 @@ export class VoxelEngine {
         uMint: { value: new THREE.Color(0x4fffc0) },
         uPurple: { value: new THREE.Color(0xb565ff) },
         uRose: { value: new THREE.Color(0xff7ac3) },
-        uIntensity: { value: 1.25 },
+        uIntensity: { value: 1.3 },
       },
       side: THREE.BackSide,
       transparent: true,
@@ -946,14 +962,20 @@ export class VoxelEngine {
           float a = vUv.x * 6.28318;
           float band = (sin(a * 2.0 + vSeed * 1.7 + uTime * 0.045) * 0.5 + 0.5)
                      * (sin(a * 5.0 - vSeed * 2.3 - uTime * 0.07) * 0.5 + 0.5);
-          band = smoothstep(0.16, 0.62, band);
-          float rays = 0.78 + 0.22 * sin(a * 150.0 + sin(a * 17.0 + uTime * 0.5) * 3.0 + vSeed * 9.0);
-          rays *= 0.84 + 0.16 * sin(a * 67.0 - uTime * 0.8 + vSeed * 4.0);
+          // Ribbons, not a wall: generous dark sky is left between the curtains
+          band = smoothstep(0.2, 0.7, band);
+          // Silky pleats: broad folds carry the light, fine rays only whisper on top
+          float pleat = 0.62 + 0.38 * sin(a * 41.0 + sin(a * 9.0 + uTime * 0.21) * 2.6 + vSeed * 5.0);
+          float rays = 0.86 + 0.14 * sin(a * 150.0 + sin(a * 17.0 + uTime * 0.5) * 3.0 + vSeed * 9.0);
           float v = vUv.y;
-          float profile = smoothstep(0.0, 0.05, v) * pow(1.0 - v, 1.35);
-          vec3 col = mix(uMint, uPurple, smoothstep(0.1, 0.5, v));
-          col = mix(col, uRose, smoothstep(0.5, 0.95, v));
-          float alpha = band * rays * profile * uIntensity;
+          // The hem ripples up and down along the ribbon so its lower edge is never a ruled line
+          float hem = 0.05 + 0.05 * sin(a * 11.0 + uTime * 0.13 + vSeed * 3.0);
+          float profile = smoothstep(hem - 0.05, hem + 0.07, v) * pow(1.0 - v, 1.5);
+          vec3 col = mix(uMint, uPurple, smoothstep(0.08, 0.46, v));
+          col = mix(col, uRose, smoothstep(0.46, 0.92, v));
+          // A bright mint-white lip right at the hem, like the real thing
+          col = mix(col, vec3(0.82, 1.0, 0.93), (1.0 - smoothstep(hem, hem + 0.12, v)) * 0.35);
+          float alpha = band * pleat * rays * profile * uIntensity;
           gl_FragColor = vec4(col * alpha, alpha);
           #include <colorspace_fragment>
         }`,
@@ -966,53 +988,59 @@ export class VoxelEngine {
   }
 
   private buildSunbeams(scene: THREE.Scene): void {
-    // Subtle diagonal sun shafts slanting along the key-light direction (Sunlit Snow-Day only)
-    const sun = new THREE.Vector3(-42, 56, 30).normalize();
-    const across = new THREE.Vector3().crossVectors(sun, new THREE.Vector3(0, 0.35, 1).normalize()).normalize();
-    const across2 = new THREE.Vector3().crossVectors(sun, across).normalize();
+    // Soft, wide, painterly light shafts (Sunlit Snow-Day only). Every shaft is ONE ribbon that is
+    // billboarded around its own axis in the vertex shader, so it can never be seen edge-on as a hard
+    // streak; the fragment shader feathers it to nothing on all four sides.
+    const sunPoint = new THREE.Vector3(-42, 56, 30).normalize().multiplyScalar(240);
+    // [base x, y, z, half-width]: broad shafts fanned across all three wings
     const shafts: [number, number, number, number][] = [
-      [-17, -2, 8, 3.4],
-      [-7, 5, -12, 4.6],
-      [5, -3, 14, 2.6],
-      [15, 2, -7, 4.2],
-      [-22, -8, -4, 3.0],
-      [24, -6, 6, 2.4],
+      [-24, -2, 6, 7.5],
+      [-11, 3, -10, 9.5],
+      [1, -3, 13, 6.5],
+      [13, 2, -8, 10.5],
+      [-33, -7, -5, 6.0],
+      [25, -5, 8, 8.0],
+      [35, -2, -12, 6.5],
     ];
+    const SEG = 6;
     const positions: number[] = [];
+    const axes: number[] = [];
+    const sides: number[] = [];
     const uvs: number[] = [];
     const seeds: number[] = [];
     const indices: number[] = [];
     let vi = 0;
     shafts.forEach(([bx, by, bz, w], si) => {
-      for (const side of [across, across2]) {
-        const base = new THREE.Vector3(bx, by, bz);
-        const lo = base.clone().addScaledVector(sun, -16);
-        const hi = base.clone().addScaledVector(sun, 78);
-        const corners: [THREE.Vector3, number, number][] = [
-          [lo.clone().addScaledVector(side, -w), 0, 0],
-          [lo.clone().addScaledVector(side, w), 1, 0],
-          [hi.clone().addScaledVector(side, w * 1.5), 1, 1],
-          [hi.clone().addScaledVector(side, -w * 1.5), 0, 1],
-        ];
-        for (const [p, u, v] of corners) {
+      const base = new THREE.Vector3(bx, by, bz);
+      const axis = sunPoint.clone().sub(base).normalize(); // gently convergent: a true fan of rays
+      for (let k = 0; k <= SEG; k++) {
+        const v = k / SEG;
+        const p = base.clone().addScaledVector(axis, -24 + 104 * v);
+        // Wider where the light lands, tapering toward its source
+        const half = w * (1.3 - 0.7 * v);
+        for (const side of [-1, 1]) {
           positions.push(p.x, p.y, p.z);
-          uvs.push(u, v);
-          seeds.push(si * 1.7);
+          axes.push(axis.x, axis.y, axis.z);
+          sides.push(side * half);
+          uvs.push(side * 0.5 + 0.5, v);
+          seeds.push(si * 1.7 + 0.3);
         }
-        indices.push(vi, vi + 1, vi + 2, vi, vi + 2, vi + 3);
-        vi += 4;
+        if (k < SEG) indices.push(vi, vi + 1, vi + 3, vi, vi + 3, vi + 2);
+        vi += 2;
       }
     });
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('aAxis', new THREE.Float32BufferAttribute(axes, 3));
+    geo.setAttribute('aSide', new THREE.Float32BufferAttribute(sides, 1));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seeds, 1));
     geo.setIndex(indices);
     const mat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: voxelSharedUniforms.uTime,
-        uColor: { value: new THREE.Color(0xfff2c9) },
-        uOpacity: { value: 0.085 },
+        uColor: { value: new THREE.Color(0xfff3d2) },
+        uOpacity: { value: 0.15 },
       },
       side: THREE.DoubleSide,
       transparent: true,
@@ -1020,13 +1048,24 @@ export class VoxelEngine {
       blending: THREE.AdditiveBlending,
       fog: false,
       vertexShader: `
+        attribute vec3 aAxis;
+        attribute float aSide;
         attribute float aSeed;
         varying vec2 vUv;
         varying float vSeed;
+        varying float vNear;
         void main() {
           vUv = uv;
           vSeed = aSeed;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vec3 toCam = cameraPosition - wp.xyz;
+          vec3 side = cross(aAxis, normalize(toCam));
+          float sl = length(side);
+          side = sl > 0.001 ? side / sl : vec3(1.0, 0.0, 0.0);
+          wp.xyz += side * aSide;
+          // Looking straight down a shaft (or flying through one) dissolves it instead of flashing
+          vNear = smoothstep(0.12, 0.5, sl) * smoothstep(6.0, 26.0, length(toCam));
+          gl_Position = projectionMatrix * viewMatrix * wp;
         }`,
       fragmentShader: `
         uniform float uTime;
@@ -1034,11 +1073,16 @@ export class VoxelEngine {
         uniform float uOpacity;
         varying vec2 vUv;
         varying float vSeed;
+        varying float vNear;
         void main() {
-          float edge = sin(vUv.x * 3.14159);
-          float ends = smoothstep(0.0, 0.2, vUv.y) * (1.0 - smoothstep(0.55, 1.0, vUv.y));
-          float breathe = 0.75 + 0.25 * sin(uTime * 0.35 + vSeed);
-          float alpha = edge * edge * ends * breathe * uOpacity;
+          float x = vUv.x * 2.0 - 1.0;
+          // Feathered gaussian cross-section that reaches exactly zero at both edges
+          float feather = exp(-x * x * 3.4) * (1.0 - smoothstep(0.5, 1.0, abs(x)));
+          // Two or three soft sub-shafts drifting very slowly inside the cone
+          float inner = 0.74 + 0.26 * sin(x * 4.6 + vSeed * 3.1 + uTime * 0.045) * sin(x * 2.1 - vSeed * 1.7);
+          float ends = smoothstep(0.0, 0.42, vUv.y) * (1.0 - smoothstep(0.4, 1.0, vUv.y));
+          float breathe = 0.82 + 0.18 * sin(uTime * 0.28 + vSeed);
+          float alpha = feather * inner * ends * breathe * vNear * uOpacity;
           gl_FragColor = vec4(uColor * alpha, alpha);
           #include <colorspace_fragment>
         }`,
@@ -1126,6 +1170,31 @@ export class VoxelEngine {
         opacity: 0.9,
         depthWrite: false,
       });
+      // Silky horizon: the far rim of each cumulus layer feathers out instead of ending in a hard edge
+      const fadeStart = cfg.rMax * 0.7;
+      const fadeEnd = cfg.rMax * 1.16;
+      colorMat.onBeforeCompile = (shader) => {
+        shader.vertexShader = shader.vertexShader
+          .replace('#include <common>', '#include <common>\nvarying float vMistR;')
+          .replace(
+            '#include <project_vertex>',
+            `#include <project_vertex>
+            vec4 mistWorld = vec4(transformed, 1.0);
+            #ifdef USE_INSTANCING
+              mistWorld = instanceMatrix * mistWorld;
+            #endif
+            mistWorld = modelMatrix * mistWorld;
+            vMistR = length(mistWorld.xz);`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying float vMistR;')
+          .replace(
+            '#include <color_fragment>',
+            `#include <color_fragment>
+            diffuseColor.a *= 1.0 - smoothstep(${fadeStart.toFixed(1)}, ${fadeEnd.toFixed(1)}, vMistR);`,
+          );
+      };
+      colorMat.customProgramCacheKey = () => `mist-fade-${li}`;
       const depthMat = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true });
       const depthMesh = new THREE.InstancedMesh(boxGeo, depthMat, mats.length);
       const colorMesh = new THREE.InstancedMesh(boxGeo, colorMat, mats.length);
@@ -1440,6 +1509,12 @@ export class VoxelEngine {
       (this.skyUniforms.uMid.value as THREE.Color).setHex(pal.mid);
       (this.skyUniforms.uHorizon.value as THREE.Color).setHex(pal.horizon);
       (this.skyUniforms.uBelow.value as THREE.Color).setHex(pal.below);
+      // Warm sun bloom by day; a faint cool moon-glow at night so the aurora still owns the sky
+      (this.skyUniforms.uSunGlow.value as THREE.Color).setRGB(
+        isDay ? 0.2 : 0.035,
+        isDay ? 0.165 : 0.04,
+        isDay ? 0.1 : 0.085,
+      );
     }
     if (this.hemiLight) {
       this.hemiLight.color.setHex(pal.hemiSky);

@@ -140,7 +140,8 @@ function plump(
 }
 
 /**
- * Expressive eyes as one mesh: dark pupils + white catch-lights, sitting just proud of the face.
+ * Expressive eyes as one mesh: crisp dark pupils, a bright catch-light plus a soft lower glint, and an
+ * optional gold iris ring or eye-white so they read against any coat from the hero overlook.
  * Built around the midpoint between the eyes so a blink is a simple scale.y squash.
  */
 function eyes(
@@ -150,18 +151,26 @@ function eyes(
   w: number,
   h: number,
   color: number,
-  iris?: number,
+  style: { iris?: number; sclera?: number } = {},
 ): THREE.Mesh {
   const mesh = part(parent, center, (vb) => {
     for (const sgn of [-1, 1]) {
       const x0 = sgn === 1 ? center[0] + halfGap : center[0] - halfGap - w;
       const yb = center[1] - Math.floor(h / 2);
-      if (iris !== undefined) {
-        vb.fillGrid(x0 - 1, yb - 1, center[2], x0 + w + 1, yb + h + 1, center[2] + 1, iris, GD);
+      const inner = sgn === 1 ? x0 : x0 + w - 1;
+      const outer = sgn === 1 ? x0 + w - 1 : x0;
+      if (style.iris !== undefined) {
+        vb.fillGrid(x0 - 1, yb - 1, center[2], x0 + w + 1, yb + h + 1, center[2] + 1, style.iris, GD);
+      }
+      if (style.sclera !== undefined) {
+        // Eye-white hugging the outer and lower edge of the pupil
+        vb.fillGrid(outer + sgn, yb, center[2], outer + sgn + 1, yb + h, center[2] + 1, style.sclera, MI);
+        vb.fillGrid(x0, yb - 1, center[2], x0 + w, yb, center[2] + 1, style.sclera, MI);
       }
       vb.fillGrid(x0, yb, center[2], x0 + w, yb + h, center[2] + 1, color, MI);
-      // Sparkle catch-light, top-inner corner
-      vb.setCell(sgn === 1 ? x0 : x0 + w - 1, yb + h - 1, center[2], 0xffffff, EM);
+      // Sparkle catch-light on the top-inner corner, soft second glint low on the outer side
+      vb.setCell(inner, yb + h - 1, center[2], 0xffffff, EM);
+      if (h >= 3 && w >= 2) vb.setCell(outer, yb, center[2], 0xcfe2ff, EM);
     }
   });
   mesh.scale.z = 0.45;
@@ -189,17 +198,34 @@ function buildPip(body: THREE.Group, tail: THREE.Group): PetBuild {
       vb.fillGrid(x, 0, z, x + 2, 1, z + 3, 0xc9b8f0, MI);
     }
     plump(vb, -4, 3, -6, 4, 10, 4, coat);
+    vb.fillGrid(-3, 9, -5, 3, 10, -2, 0xcbbdf2, MI); // soft lavender saddle so the white coat reads on snow
+    vb.fillGrid(-2, 9, -6, 2, 10, -5, 0xdcd2f7, MI);
     vb.fillGrid(-3, 4, 4, 3, 9, 5, 0xffffff, MI); // chest fluff
     vb.fillGrid(-2, 5, 5, 2, 8, 6, 0xffffff, MI);
+    // Berry-rose collar with a little gold star tag
+    for (let x = -5; x < 5; x++) {
+      for (let z = -2; z < 6; z++) {
+        if (x !== -5 && x !== 4 && z !== -2 && z !== 5) continue;
+        vb.setCell(x, 8, z, (x + z) % 4 === 0 ? 0xff9cc8 : 0xf0569a, MI);
+      }
+    }
+    vb.fillGrid(-1, 6, 6, 1, 8, 7, 0xfbbf24, GD);
+    vb.setCell(-1, 7, 7, 0xfde68a, GD);
+    vb.setCell(0, 7, 7, 0xfde68a, GD);
     // Big head
     plump(vb, -5, 9, -1, 5, 17, 7, coat);
     vb.fillGrid(-2, 9, 7, 2, 12, 9, 0xfff5f9, MI); // snout
     vb.fillGrid(-1, 11, 9, 1, 12, 10, 0x3b1f5c, MI); // nose
     vb.setCell(-1, 9, 9, 0xff9cc0, MI); // tiny tongue smile
     vb.setCell(0, 9, 9, 0xff9cc0, MI);
-    // Rosy cheeks
-    vb.fillGrid(-5, 10, 6, -3, 12, 7, 0xffb3cf, MI);
-    vb.fillGrid(3, 10, 6, 5, 12, 7, 0xffb3cf, MI);
+    // Rosy cheeks + fluffy cheek ruffs
+    vb.fillGrid(-5, 10, 6, -3, 12, 7, 0xff9cc0, MI);
+    vb.fillGrid(3, 10, 6, 5, 12, 7, 0xff9cc0, MI);
+    vb.fillGrid(-6, 10, 2, -5, 13, 5, coat, MI);
+    vb.fillGrid(5, 10, 2, 6, 13, 5, coat, MI);
+    vb.setCell(-6, 9, 3, 0xffffff, MI);
+    vb.setCell(5, 9, 3, 0xffffff, MI);
+    vb.fillGrid(-1, 16, 3, 1, 17, 6, 0xcbbdf2, MI); // lavender forehead blaze
     // Lavender-tipped ears with pink inner
     for (const sgn of [-1, 1]) {
       const x0 = sgn === 1 ? 2 : -5;
@@ -218,13 +244,15 @@ function buildPip(body: THREE.Group, tail: THREE.Group): PetBuild {
     plump(vb, -3, 1, -8, 3, 8, -3, coat);
     plump(vb, -2, 7, -7, 2, 12, -2, ice);
     vb.fillGrid(-2, 10, -4, 2, 13, -1, 0xbfdcff, MI); // ice-dipped curl tip
+    vb.fillGrid(-3, 3, -9, 3, 6, -8, 0xffffff, MI); // extra fluff tufts down the plume
+    vb.fillGrid(-1, 12, -6, 1, 13, -4, 0xa9cfff, MI);
   });
   return {
     name: 'Pip',
     eyes: eyes(body, [0, 14, 7], 2, 2, 3, 0x1e1033),
     parts: { tail },
     heightCells: 23,
-    scale: 1,
+    scale: 1.2,
     walkSpeed: 1.5,
     hopHeight: 0.34,
   };
@@ -236,6 +264,7 @@ function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
   part(body, [0, 0, 0], (vb) => {
     for (const [x, z] of [[-6, -6], [4, -6], [-6, 0], [4, 0]] as [number, number][]) {
       vb.fillGrid(x, 0, z, x + 2, 3, z + 2, 0xb99be9, MI); // splayed stubby legs
+      vb.fillGrid(x, 0, z + 2, x + 2, 1, z + 3, 0xefe4ff, MI); // pale toe nubs
     }
     plump(vb, -4, 1, -8, 4, 8, 3, skin);
     vb.fillGrid(-3, 1, -6, 3, 2, 2, 0xefe4ff, MI); // pale belly
@@ -245,10 +274,11 @@ function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
     vb.fillGrid(-2, 4, 8, 2, 5, 9, 0xb0508a, MI);
     vb.setCell(-3, 5, 8, 0xb0508a, MI);
     vb.setCell(2, 5, 8, 0xb0508a, MI);
-    vb.fillGrid(-5, 4, 8, -3, 5, 9, 0xffa8cf, MI);
-    vb.fillGrid(3, 4, 8, 5, 5, 9, 0xffa8cf, MI);
-    // Freckle spots along the back (one deliberate row)
-    for (const z of [-6, -3, 0]) vb.setCell(0, 7, z, 0xb99be9, MI);
+    vb.fillGrid(-5, 4, 8, -3, 6, 9, 0xff8fc0, MI);
+    vb.fillGrid(3, 4, 8, 5, 6, 9, 0xff8fc0, MI);
+    // Soft pink dorsal crest: three rounded nubs down the spine
+    for (const z of [-6, -3, 0]) vb.fillGrid(-1, 8, z, 1, 9, z + 2, 0xff9cc8, MI);
+    vb.fillGrid(-1, 10, 3, 1, 11, 6, 0xefe4ff, MI); // pale forehead stripe
   });
   // Unmistakable pink frilly external gills (three stalks per side)
   const gills = new THREE.Group();
@@ -266,6 +296,10 @@ function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
         const fx = sgn === 1 ? 7 : -8;
         vb.setCell(fx, y + 2, -1, 0xffb3d1, MI);
         vb.setCell(fx, y - 1, 0, 0xff9cc8, MI);
+        // a second, fluffier pair of fronds toward the tip
+        const fx2 = sgn === 1 ? 5 + len - 1 : -6 - len + 1;
+        vb.setCell(fx2, y + 2, 0, 0xffd0e4, MI);
+        vb.setCell(fx2 - sgn, y + 2, 0, 0xffb3d1, MI);
       };
       stalk(4, 2, 1);
       stalk(4, -1, 0);
@@ -280,10 +314,10 @@ function buildMochi(body: THREE.Group, tail: THREE.Group): PetBuild {
   });
   return {
     name: 'Mochi',
-    eyes: eyes(body, [0, 8, 9], 3, 2, 2, 0x1e1033),
+    eyes: eyes(body, [0, 8, 9], 3, 2, 3, 0x1e1033),
     parts: { tail, gills },
     heightCells: 12,
-    scale: 1.28,
+    scale: 1.5,
     walkSpeed: 0.95,
     hopHeight: 0.14,
   };
@@ -302,6 +336,9 @@ function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
       vb.setCell(x, y, 4, 0xfde68a, GD);
     }
     vb.fillGrid(-2, 2, -6, 2, 5, -4, dark, MI); // tail feathers
+    vb.fillGrid(-3, 2, -7, 3, 3, -5, 0xd9c8ff, MI); // pale fanned feather tips
+    // Fluffy scalloped chest ruff under the chin
+    for (let x = -4; x < 4; x++) vb.setCell(x, (x & 1) === 0 ? 10 : 11, 4, 0xc9b3ff, MI);
   });
   // Head on its own pivot for the signature tilt
   const head = new THREE.Group();
@@ -312,13 +349,18 @@ function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
     vb.fillGrid(-5, 1, 5, 5, 8, 6, 0xe6dcff, MI); // facial disc
     vb.fillGrid(-1, 2, 6, 1, 4, 7, 0xfbbf24, GD); // beak
     vb.setCell(0, 1, 6, 0xf59e0b, GD);
+    // Rosy cheeks on the facial disc + a little widow's-peak brow
+    vb.fillGrid(-5, 2, 5, -3, 3, 6, 0xffa8cf, MI);
+    vb.fillGrid(3, 2, 5, 5, 3, 6, 0xffa8cf, MI);
+    vb.fillGrid(-1, 7, 5, 1, 8, 6, dark, MI);
     for (const sgn of [-1, 1]) {
       const x0 = sgn === 1 ? 4 : -6;
       vb.fillGrid(x0, 9, -1, x0 + 2, 11, 2, dark, MI); // ear tufts
       vb.fillGrid(sgn === 1 ? 5 : -6, 11, 0, sgn === 1 ? 6 : -5, 13, 1, dark, MI);
+      vb.setCell(sgn === 1 ? 5 : -6, 13, 0, 0xd9c8ff, MI); // pale tuft tip
     }
   });
-  const eyeMesh = eyes(head, [0, 5, 6], 1, 2, 2, 0x1e1033, 0xffc533);
+  const eyeMesh = eyes(head, [0, 5, 6], 1, 2, 2, 0x1e1033, { iris: 0xffc533 });
   // Wings on shoulder pivots
   const wing = (sgn: number): THREE.Group => {
     const g = new THREE.Group();
@@ -329,6 +371,9 @@ function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
       vb.fillGrid(x0, -8, -3, x0 + 2, 0, 3, 0x6a3fcf, MI);
       vb.fillGrid(x0, -10, -2, x0 + 2, -8, 2, dark, MI);
       vb.fillGrid(x0, -11, -1, x0 + 2, -10, 1, 0xd9c8ff, MI);
+      // Layered feather bars across the wing
+      vb.fillGrid(x0, -4, -3, x0 + 2, -3, 3, 0x9a78ec, MI);
+      vb.fillGrid(x0, -7, -3, x0 + 2, -6, 3, 0x9a78ec, MI);
     });
     return g;
   };
@@ -337,7 +382,7 @@ function buildLuna(body: THREE.Group, wings: THREE.Group): PetBuild {
     eyes: eyeMesh,
     parts: { head, wingL: wing(-1), wingR: wing(1) },
     heightCells: 25,
-    scale: 1,
+    scale: 1.2,
     walkSpeed: 1.05,
     hopHeight: 0.26,
   };
@@ -356,6 +401,20 @@ function buildWaddles(body: THREE.Group, wings: THREE.Group): PetBuild {
     vb.fillGrid(-2, 18, 4, -1, 19, 5, 0xfdfdff, MI);
     vb.fillGrid(1, 18, 4, 2, 19, 5, 0xfdfdff, MI);
     vb.fillGrid(-1, 14, 5, 1, 16, 7, 0xff9f2e, MI); // beak
+    vb.fillGrid(-3, 14, 4, -2, 16, 5, 0xff9cc0, MI); // rosy cheeks
+    vb.fillGrid(2, 14, 4, 3, 16, 5, 0xff9cc0, MI);
+    vb.fillGrid(-2, 8, 4, 2, 11, 5, 0xffe9a8, MI); // warm golden bib
+    vb.fillGrid(-1, 1, -5, 1, 3, -4, tux, MI); // stubby tail
+    // Cosy rose beanie with a folded brim and a snow-white pom-pom
+    for (let x = -6; x < 6; x++) {
+      for (let z = -5; z < 5; z++) {
+        if (x > -6 && x < 5 && z > -5 && z < 4) continue;
+        vb.setCell(x, 19, z, 0xffd9ea, MI);
+      }
+    }
+    plump(vb, -5, 20, -4, 5, 22, 4, 0xff6fa8);
+    vb.fillGrid(-3, 22, -3, 3, 23, 3, 0xff8fbd, MI);
+    vb.fillGrid(-1, 23, -1, 1, 25, 1, 0xffffff, MI);
     // Sparkly rose-pink scarf: glitter runs in an even checker, never random
     for (let x = -6; x < 6; x++) {
       for (let z = -5; z < 5; z++) {
@@ -376,6 +435,7 @@ function buildWaddles(body: THREE.Group, wings: THREE.Group): PetBuild {
       const x0 = sgn === 1 ? 0 : -1;
       vb.fillGrid(x0, -7, -2, x0 + 1, 0, 2, tux, MI);
       vb.fillGrid(x0, -8, -1, x0 + 1, -7, 1, 0x3d3b63, MI);
+      vb.fillGrid(x0, -7, 1, x0 + 1, -1, 2, 0x5a5788, MI); // pale leading edge
     });
     return g;
   };
@@ -383,8 +443,8 @@ function buildWaddles(body: THREE.Group, wings: THREE.Group): PetBuild {
     name: 'Waddles',
     eyes: eyes(body, [0, 17, 5], 1, 2, 2, 0x0f172a),
     parts: { wingL: flipper(-1), wingR: flipper(1) },
-    heightCells: 20,
-    scale: 1.08,
+    heightCells: 25,
+    scale: 1.26,
     walkSpeed: 0.85,
     hopHeight: 0.1,
   };
@@ -402,8 +462,17 @@ function buildClover(body: THREE.Group, tail: THREE.Group): PetBuild {
     vb.fillGrid(-1, 10, 7, 1, 11, 8, 0xff8fb8, MI); // nose
     vb.setCell(-1, 9, 7, 0xd9a3b4, MI);
     vb.setCell(0, 9, 7, 0xd9a3b4, MI);
-    vb.fillGrid(-5, 9, 6, -3, 11, 7, 0xffc4da, MI); // blush
-    vb.fillGrid(3, 9, 6, 5, 11, 7, 0xffc4da, MI);
+    vb.fillGrid(-5, 9, 6, -3, 11, 7, 0xffa3c6, MI); // blush
+    vb.fillGrid(3, 9, 6, 5, 11, 7, 0xffa3c6, MI);
+    vb.fillGrid(-6, 9, 2, -5, 12, 5, cream, MI); // puffy cheek fluff
+    vb.fillGrid(5, 9, 2, 6, 12, 5, cream, MI);
+    vb.fillGrid(-2, 3, 3, 2, 6, 4, 0xffffff, MI); // white chest fluff
+    vb.fillGrid(-3, 8, -5, 3, 9, -2, 0xf6dcc0, MI); // warm biscuit saddle so the cream coat reads on snow
+    // Lucky four-leaf clover tucked between the ears
+    vb.fillGrid(-1, 16, 5, 1, 17, 6, 0x22c55e, MI);
+    vb.fillGrid(-2, 17, 5, 0, 18, 6, 0x4ade80, MI);
+    vb.fillGrid(0, 17, 5, 2, 18, 6, 0x4ade80, MI);
+    vb.fillGrid(-1, 18, 5, 1, 19, 6, 0x86efac, MI);
     // Rose collar + golden star charm
     vb.fillGrid(-4, 8, 3, 4, 9, 4, 0xff7eb6, MI);
     vb.fillGrid(-1, 5, 3, 1, 8, 4, 0xfbbf24, GD);
@@ -419,21 +488,23 @@ function buildClover(body: THREE.Group, tail: THREE.Group): PetBuild {
       vb.fillGrid(x0, 0, -1, x0 + 2, 9, 1, cream, MI);
       vb.fillGrid(x0, 1, 1, x0 + 2, 8, 2, 0xffb3cf, MI); // pink lining faces forward
       const flop = sgn === 1 ? 1 : 0; // right ear tip flops forward
-      vb.fillGrid(x0, 9, -1 + flop, x0 + 2, 10, 1 + flop, cream, MI);
+      vb.fillGrid(x0, 9, -1 + flop, x0 + 2, 10, 1 + flop, 0xf6dcc0, MI);
+      vb.fillGrid(x0, 8, -1, x0 + 2, 9, 0, 0xf6dcc0, MI); // biscuit-tipped ear backs
     }
   });
   // Fluffy cotton tail
   tail.position.set(0, 5 * CELL, -6 * CELL);
   part(tail, [0, 0, 0], (vb) => {
-    plump(vb, -2, -2, -3, 2, 2, 0, 0xffffff);
-    vb.fillGrid(-1, -1, -4, 1, 1, -3, 0xffffff, MI);
+    plump(vb, -3, -3, -4, 3, 3, 0, 0xffffff);
+    vb.fillGrid(-2, -2, -5, 2, 2, -4, 0xffffff, MI);
+    vb.fillGrid(-1, 3, -3, 1, 4, -1, 0xffffff, MI);
   });
   return {
     name: 'Clover',
     eyes: eyes(body, [0, 13, 7], 2, 2, 3, 0x1e1033),
     parts: { tail, ears },
     heightCells: 26,
-    scale: 1,
+    scale: 1.2,
     walkSpeed: 1.3,
     hopHeight: 0.42,
   };
@@ -481,11 +552,15 @@ function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
     vb.setCell(-2, 12, 10, 0x4c1d95, MI);
     vb.setCell(1, 12, 10, 0x4c1d95, MI);
     vb.fillGrid(-2, 9, 10, 2, 10, 11, 0xffc9de, MI); // smile
+    vb.fillGrid(-4, 10, 7, -3, 12, 8, 0xff8fc0, MI); // rosy cheeks
+    vb.fillGrid(3, 10, 7, 4, 12, 8, 0xff8fc0, MI);
+    for (const y of [3, 5, 7]) vb.fillGrid(-3, y, 3, 3, y + 1, 4, 0xffe0ec, MI); // banded belly plates
     // Tiny crown horns (a three-point tiara)
     vb.fillGrid(-4, 17, 3, -3, 19, 5, 0xffd45e, GD);
     vb.fillGrid(-1, 17, 3, 1, 20, 5, 0xffd45e, GD);
     vb.fillGrid(3, 17, 3, 4, 19, 5, 0xffd45e, GD);
     vb.fillGrid(-1, 20, 3, 1, 21, 5, 0xfff1b8, GD);
+    vb.fillGrid(-1, 18, 5, 1, 19, 6, 0xff7eb6, EM); // rose gem set in the tiara
     // Ice crystal back spines
     for (const z of [-5, -2, 1]) vb.fillGrid(-1, 10, z, 1, 12, z + 2, iri, CR);
   });
@@ -498,6 +573,9 @@ function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
     vb.fillGrid(-1, -2, -8, 1, 1, -4, scaleB, CR);
     vb.fillGrid(-2, -3, -11, 2, -1, -8, iri, CR);
     vb.fillGrid(-1, -3, -12, 1, -1, -11, 0xe0f4ff, CR);
+    vb.fillGrid(-3, -3, -10, 3, -1, -9, 0xe0f4ff, CR); // flared arrow barbs
+    vb.fillGrid(-1, 3, -3, 1, 4, -1, iri, CR); // crystal spine nubs
+    vb.fillGrid(-1, 1, -7, 1, 2, -5, iri, CR);
   });
   // Translucent fluttering ice wings
   const wing = (sgn: number): THREE.Group => {
@@ -508,11 +586,13 @@ function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
       g,
       [0, 0, 0],
       (vb) => {
-        for (let i = 0; i < 9; i++) {
+        for (let i = 0; i < 11; i++) {
           const x = sgn === 1 ? i : -1 - i;
-          const top = 7 - Math.floor(i / 3);
+          const top = 9 - Math.floor(i / 3);
           const bottom = i % 3 === 2 ? 2 : i % 3 === 1 ? 1 : 0; // scalloped trailing edge
           vb.fillGrid(x, bottom, 0, x + 1, top, 1, i % 3 === 0 ? 0xe6f6ff : 0xbfeaff, CR);
+          vb.setCell(x, top - 1, 0, 0xc9b6fb, CR); // lavender leading edge
+          if (i % 3 === 0 && i > 0) vb.setCell(x, bottom, 0, 0xffc9de, CR); // rose-tipped wing fingers
         }
       },
       getIceWingMaterial(),
@@ -521,10 +601,10 @@ function buildSparkle(body: THREE.Group, wings: THREE.Group): PetBuild {
   };
   return {
     name: 'Sparkle',
-    eyes: eyes(body, [0, 14, 8], 2, 2, 3, 0x4c1d95),
+    eyes: eyes(body, [0, 14, 8], 2, 2, 3, 0x2e1065, { sclera: 0xffffff }),
     parts: { tail, wingL: wing(-1), wingR: wing(1) },
     heightCells: 21,
-    scale: 1.05,
+    scale: 1.25,
     walkSpeed: 1.15,
     hopHeight: 0.3,
   };
