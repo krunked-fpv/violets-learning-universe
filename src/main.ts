@@ -35,6 +35,7 @@ import { mountChaptersDrawer } from './ui/ChaptersDrawer';
 import { mountQuestDrawer } from './ui/QuestDrawer';
 import { renderPrintMats } from './ui/PrintMats';
 import { applyHubChromeState, captureFocusSelector, restoreFocusSelector } from './ui/focusChrome';
+import { createToastManager } from './ui/toastManager';
 import { mountArena0Launchpad } from './arenas/Arena0Launchpad';
 import { mountArena1AnvilForge } from './arenas/Arena1AnvilForge';
 import { mountArena2ClockMarket } from './arenas/Arena2ClockMarket';
@@ -184,15 +185,9 @@ function bootUniverse(): void {
   let buildUndoStack: BuildUndoEntry[] = [];
   let pendingIslandBlocksToast = 0;
 
+  const toastManager = createToastManager(toastHost);
   const toast = (message: string, tone: 'sparkle' | 'warn' | 'gold' = 'sparkle') => {
-    const el = document.createElement('div');
-    el.className = `toast-item tone-${tone}`;
-    el.textContent = message;
-    toastHost.appendChild(el);
-    window.setTimeout(() => {
-      el.classList.add('fade-out');
-      window.setTimeout(() => el.remove(), 320);
-    }, 3200);
+    toastManager.show(message, tone);
   };
 
   // Keyboard focus hand-off: remember which Hub control opened an overlay so focus returns to it
@@ -214,8 +209,9 @@ function bootUniverse(): void {
     overlayPanel.focus({ preventScroll: true });
   };
 
-  const setFocusUiMode = (inFocus: boolean, overlayOpen: boolean = inFocus) => {
+  const setFocusUiMode = (inFocus: boolean, overlayOpen: boolean = inFocus, sheetOpen = false) => {
     applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl], { focus: inFocus, overlayOpen });
+    appEl.classList.toggle('sheet-open', sheetOpen);
     engine.setFocusMode(inFocus);
     // 1-on-1 Focus Arenas: the OST cross-fades down to a whisper, then swells back on the Hub
     cozyOst.setDuck('focus', inFocus);
@@ -338,7 +334,7 @@ function bootUniverse(): void {
           engine.triggerFireworks();
           if (res.state.completedArenas.length >= 5) {
             sfx.playCrownFinale();
-            toast('Frostcrystal Crown Ignited! Free Creative Time Unlocked!', 'gold');
+            toast('Frostcrystal Crown Ignited! 30+ Min Free Creative Time Unlocked!', 'gold');
           } else {
             sfx.playStarFanfare();
           }
@@ -391,7 +387,7 @@ function bootUniverse(): void {
     mountedModalCleanup = null;
     activeArena = null;
     activeModal = kind;
-    setFocusUiMode(false, true);
+    setFocusUiMode(false, true, kind === 'settings');
     overlayPanel.innerHTML = '';
     overlayBackdrop.hidden = false;
     overlayBackdrop.classList.remove('is-focus');

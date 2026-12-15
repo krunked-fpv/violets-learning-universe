@@ -54,7 +54,7 @@ function renderMakeTenBridge(a: number, b: number, autoBridge: boolean): string 
       <div class="make-ten-title">
         ${
           canBridge && autoBridge
-            ? `Make-10 Bridge: Move <strong>${need}</strong> to make 10 &rarr; <strong>10 + ${rem} = ${a + b}</strong>`
+            ? `Make-10 Bridge: Move <strong>${need}</strong> to make 10 &rarr; <strong>10 + ${rem} = ?</strong>`
             : `Ten-Frame Visual (${big} + ${small})`
         }
       </div>

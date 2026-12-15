@@ -18,8 +18,9 @@ export function applyHubChromeState(
   chromeEls: readonly HTMLElement[],
   chrome: HubChromeState,
 ): void {
-  appEl.classList.toggle('focus-mode', chrome.focus);
   const blocked = chrome.focus || chrome.overlayOpen;
+  appEl.classList.toggle('focus-mode', chrome.focus);
+  appEl.classList.toggle('overlay-open', blocked);
   for (const el of chromeEls) {
     el.toggleAttribute('inert', blocked);
     if (chrome.focus) {
