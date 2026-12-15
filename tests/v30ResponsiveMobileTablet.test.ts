@@ -88,6 +88,13 @@ describe('v3.0 #17 — Mobile Portrait, Short-Landscape & Fire Kids Tablet Respo
     expect(declaresIn(portrait, '.island-dock .dock-action', 'min-width', /^0$/)).toBe(true);
     expect(declaresIn(portrait, '.build-hotbar .hotbar-slots', 'grid-template-columns', /^repeat\(6, minmax\(0, 1fr\)\)$/)).toBe(true);
     expect(declaresIn(portrait, '.build-hotbar .hotbar-slot', 'min-height', /^48px$/)).toBe(true);
+
+    // Locked Crown slots explicitly pinned under .crown-lock (row 2, cols 2..4) so auto-placement never spills to a 3rd row
+    expect(declaresIn(portrait, '.build-hotbar .locked-slot:nth-child(8)', 'grid-area', /^2 \/ 2$/)).toBe(true);
+    expect(declaresIn(portrait, '.build-hotbar .locked-slot:nth-child(9)', 'grid-area', /^2 \/ 3$/)).toBe(true);
+    expect(declaresIn(portrait, '.build-hotbar .locked-slot:nth-child(10)', 'grid-area', /^2 \/ 4$/)).toBe(true);
+    expect(declaresIn(portrait, '.build-hotbar .crown-lock', 'grid-column', /^2 \/ 5$/)).toBe(true);
+    expect(declaresIn(portrait, '.build-hotbar .crown-lock', 'grid-row', /^2$/)).toBe(true);
   });
 
   it('Short-landscape (@media max-height: 500px and min-width: 560px) collapses header to single row and splits Arenas 1-5 side-by-side', () => {
@@ -95,10 +102,21 @@ describe('v3.0 #17 — Mobile Portrait, Short-Landscape & Fire Kids Tablet Respo
     expect(blocks.length).toBeGreaterThanOrEqual(1);
     const landscape = blocks.join('\n');
 
-    // Slim horizontal Focus Bar & suppressed subtitle blurbs (while keeping target prompts visible)
+    // Slim horizontal Focus Bar & suppressed subtitle blurbs (while keeping target & Arena 4 word-sort prompts visible)
     expect(declaresIn(landscape, '.focus-bar .focus-center', 'flex-direction', /^row$/)).toBe(true);
     expect(declaresIn(landscape, '.overlay-backdrop.is-focus .studio-head p', 'display', /^none$/)).toBe(true);
     expect(declaresIn(landscape, '.overlay-backdrop.is-focus .studio-head p.target-callout', 'display', /^block$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .word-sort-card .studio-head p', 'display', /^block$/)).toBe(true);
+
+    // Touch targets meet >= 40px bar across Focus Bar, Ask Pip, Crystal Tool, and Arena 5 Reading controls
+    expect(declaresIn(landscape, '.focus-bar .focus-back-btn', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.focus-bar .focus-icon-btn', 'height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.focus-bar .focus-pet-badge', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .ask-pip-pill', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .crystal-tool-btn', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .reading-head .passage-tabs .pill-btn', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .reading-pet-bar .pill-btn', 'min-height', /^40px$/)).toBe(true);
+    expect(declaresIn(landscape, '.overlay-backdrop.is-focus .comp-choice-btn', 'min-height', /^40px$/)).toBe(true);
 
     // Side-by-side Touch Keypad (classic 3x4 grid + display/submit column)
     expect(declaresIn(landscape, '.overlay-backdrop.is-focus .touch-keypad', 'display', /^grid$/)).toBe(true);
@@ -118,8 +136,13 @@ describe('v3.0 #17 — Mobile Portrait, Short-Landscape & Fire Kids Tablet Respo
     expect(declaresIn(landscape, '.floating-dock.build-hotbar', 'display', /^grid$/)).toBe(true);
   });
 
-  it('Amazon Fire Kids tablet (1024x600) has a dedicated bounded media block that never hits 1280x720 desktop', () => {
-    const blocks = mediaBlocks('(max-width: 1060px) and (max-height: 640px) and (min-height: 501px)');
+  it('Amazon Fire Kids tablet (1024x600) has a dedicated landscape-guarded media block that never hits 1280x720 desktop or short portrait phones', () => {
+    // Unguarded query must not exist (would catch 375x550-630 / 360x640 / 320x568 short portrait phones)
+    expect(mediaBlocks('(max-width: 1060px) and (max-height: 640px) and (min-height: 501px)')).toHaveLength(0);
+
+    const blocks = mediaBlocks(
+      '(min-width: 761px) and (max-width: 1060px) and (max-height: 640px) and (min-height: 501px) and (orientation: landscape)',
+    );
     expect(blocks.length).toBeGreaterThanOrEqual(1);
     const tablet = blocks.join('\n');
 
