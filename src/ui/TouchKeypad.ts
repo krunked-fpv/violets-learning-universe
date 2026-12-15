@@ -1,4 +1,4 @@
-import { sfx } from '../audio/sfx';
+﻿import { sfx } from '../audio/sfx';
 import { icon } from './icons';
 
 export interface TouchKeypadOptions {
@@ -17,6 +17,8 @@ export interface TouchKeypadController {
   setValue: (val: string) => void;
   clear: () => void;
   setFeedback: (msg: string, tone?: 'neutral' | 'good' | 'warn') => void;
+  /** Updates the keypad heading in place (no remount). */
+  setLabel: (label: string) => void;
   destroy: () => void;
 }
 
@@ -157,6 +159,10 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       setFeedback('', 'neutral');
     },
     setFeedback,
+    setLabel: (label: string) => {
+      const labelEl = root.querySelector<HTMLElement>('.keypad-label');
+      if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;
+    },
     destroy: () => {
       window.removeEventListener('keydown', onWindowKeyDown);
     },

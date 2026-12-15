@@ -1,8 +1,12 @@
 /**
  * Warm Voice Manifest + Offline-Safe Amazon Fire Kids Spoken-Word Audio Engine
  *
- * 1) Checks cartridge.voiceManifest first to play local `./audio/<weekId>/<slug>.mp3`
+ * 1) Checks cartridge.voiceManifest first to play local `<BASE_URL>audio/<weekId>/<slug>.mp3`
  *    via HTML5 <audio> ONLY when listed in the manifest (zero 404 console errors!).
+ *    The slug is `opts.clipSlug` (affirmation / sentence clips) when it is in the manifest,
+ *    otherwise the single spelling word. Pre-baked neural clips: `scripts/bake-voice.py`.
+ *    Clips always play at natural speed (the TTS `rate` option never distorts them). If a clip
+ *    cannot start (autoplay block, decode error, stall) it falls back to synthesis cleanly.
  * 2) Cleanly falls back to offline-safe Web Speech API (`window.speechSynthesis`):
  *    (a) 60ms debounce between speechSynthesis.cancel() and speechSynthesis.speak() on Android/Fire OS
  *    (b) Flexible en-US / en_US voice matching without forcing broken voices when getVoices() is empty
@@ -14,11 +18,20 @@
  */
 
 export interface SpeakOptions {
+  /** Speech-synthesis rate (fallback TTS only; manifest clips always play at natural speed) */
   rate?: number;
+  /** Speech-synthesis pitch (fallback TTS only) */
   pitch?: number;
   /** Single spelling word hint for manifest clip playback */
   wordHint?: string;
+  /**
+   * Explicit manifest clip slug (e.g. 'affirmation', 'pause-sentence'). When listed in the
+   * cartridge voiceManifest that clip plays instead of TTS; otherwise `text` is spoken as usual.
+   */
+  clipSlug?: string;
 }
+
+export type VoiceSource = 'clip' | 'synthesis';
 
 export type VoiceFailureReason = 'no-synthesis' | 'synthesis-error' | 'start-timeout' | 'speak-threw';
 
@@ -40,6 +53,10 @@ export interface VoiceDiagnostics {
   readonly spokenCount: number;
   readonly synthesisAvailable: boolean;
   readonly manifestClipCount: number;
+  /** Which path the most recent speak() used (null before the first speak) */
+  readonly lastSource: VoiceSource | null;
+  /** Manifest clips that could not start and fell back to synthesis */
+  readonly clipFallbackCount: number;
 }
 
 /** Error codes Chromium / WebKit raise when WE cancel or replace an utterance — not real failures. */
@@ -54,6 +71,23 @@ export function describeVoiceFailure(reason: VoiceFailureReason): string {
 }
 
 const SYNTH_START_WATCHDOG_MS = 450;
+/** A local clip that has not started by now (stalled decode / blocked autoplay) falls back to TTS. */
+const CLIP_START_WATCHDOG_MS = 2500;
+
+/**
+ * Base path for bundled clips. Vite's BASE_URL ('./' with this repo's config, or '/<repo>/' for a
+ * GitHub Pages subpath build); a bare '/' or missing value stays page-relative ('./').
+ */
+function clipBaseUrl(): string {
+  let base = './';
+  try {
+    const envBase: unknown = import.meta.env?.BASE_URL;
+    if (typeof envBase === 'string' && envBase && envBase !== '/') base = envBase;
+  } catch {
+    // Non-Vite runtime: keep page-relative
+  }
+  return base.endsWith('/') ? base : `${base}/`;
+}
 
 class VoiceEngine {
   private sharedAudio: HTMLAudioElement | null = null;
@@ -78,6 +112,8 @@ class VoiceEngine {
   private lastErrorCode = '';
   private failureCount = 0;
   private spokenCount = 0;
+  private lastSource: VoiceSource | null = null;
+  private clipFallbackCount = 0;
 
   constructor() {
     if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
@@ -122,7 +158,17 @@ class VoiceEngine {
   public getLocalClipUrl(slug: string): string | null {
     const clean = slug.trim().toLowerCase();
     if (!this.activeWeekId || !this.voiceManifest.has(clean)) return null;
-    return `./audio/${encodeURIComponent(this.activeWeekId)}/${encodeURIComponent(clean)}.mp3`;
+    return `${clipBaseUrl()}audio/${encodeURIComponent(this.activeWeekId)}/${encodeURIComponent(clean)}.mp3`;
+  }
+
+  /** Local clip URL speak() would play for this text + options, or null when it would use TTS. */
+  public resolveClipUrl(text: string, opts: SpeakOptions = {}): string | null {
+    if (opts.clipSlug) {
+      const explicit = this.getLocalClipUrl(opts.clipSlug);
+      if (explicit) return explicit;
+    }
+    const singleWord = this.extractSingleWord(text, opts.wordHint);
+    return singleWord ? this.getLocalClipUrl(singleWord) : null;
   }
 
   public isAudioFallbackReady(): boolean {
@@ -159,6 +205,8 @@ class VoiceEngine {
       spokenCount: this.spokenCount,
       synthesisAvailable: this.hasSynthesis(),
       manifestClipCount: this.voiceManifest.size,
+      lastSource: this.lastSource,
+      clipFallbackCount: this.clipFallbackCount,
     });
   }
 
@@ -340,24 +388,63 @@ class VoiceEngine {
       const audio = this.sharedAudio;
       this.activeAudioGen = gen;
       let settled = false;
+      let startTimer: number | null = null;
+      // Only the CURRENT clip may touch the shared element: a stale play() rejection (AbortError
+      // after we replaced the src) must never clear handlers or pause the newer clip.
+      const owns = () => gen === this.speakGen && this.activeAudioGen === gen;
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
-        audio.onended = null;
-        audio.onerror = null;
-        audio.onplaying = null;
-        if (!ok && this.activeAudioGen === gen) {
-          this.activeAudioGen = 0;
+        if (startTimer !== null) {
+          window.clearTimeout(startTimer);
+          startTimer = null;
+        }
+        if (owns()) {
+          audio.onplaying = null;
+          if (ok) {
+            // A decode / network error AFTER the clip started: release the duck, never re-speak
+            audio.onerror = () => {
+              audio.onerror = null;
+              if (!owns()) return;
+              this.activeAudioGen = 0;
+              this.lastOutcome = 'cancelled';
+              this.setSpeaking(false);
+            };
+          } else {
+            audio.onerror = null;
+            this.activeAudioGen = 0;
+            try {
+              // Make sure a late-starting clip can't talk over the TTS fallback
+              audio.pause();
+            } catch {
+              // Ignore
+            }
+          }
         }
         resolve(ok && gen === this.speakGen);
       };
       audio.onerror = () => finish(false);
       audio.onplaying = () => finish(true);
+      startTimer = window.setTimeout(() => {
+        startTimer = null;
+        let playing = false;
+        try {
+          playing = !audio.paused && audio.currentTime > 0;
+        } catch {
+          playing = false;
+        }
+        finish(playing);
+      }, CLIP_START_WATCHDOG_MS);
       try {
+        // Clips are pre-baked at a warm, slightly slowed pace: never time-stretch them
+        audio.playbackRate = 1;
         audio.src = url;
         const p = audio.play();
         if (p && typeof p.then === 'function') {
-          p.then(() => finish(true)).catch(() => finish(false));
+          p.then(
+            () => finish(true),
+            () => finish(false),
+          );
         }
       } catch {
         finish(false);
@@ -373,23 +460,24 @@ class VoiceEngine {
     this.lastOutcome = 'speaking';
     this.setSpeaking(true, text);
 
-    const singleWord = this.extractSingleWord(text, opts.wordHint);
-
-    // 1) Local cartridge voiceManifest check (plays ONLY when listed — zero 404 console errors)
-    if (singleWord && this.sharedAudio) {
-      const localUrl = this.getLocalClipUrl(singleWord);
-      if (localUrl) {
-        void this.playUrl(localUrl, gen).then((played) => {
-          if (gen !== this.speakGen) return;
-          if (!played) {
-            this.speakViaSynthesis(text, opts, gen);
-          }
-        });
-        return;
-      }
+    // 1) Local cartridge voiceManifest check (plays ONLY when listed — zero 404 console errors).
+    //    Explicit clipSlug (affirmation / sentence clips) wins, then the single spelling word.
+    const localUrl = this.sharedAudio ? this.resolveClipUrl(text, opts) : null;
+    if (localUrl) {
+      this.lastSource = 'clip';
+      void this.playUrl(localUrl, gen).then((played) => {
+        if (gen !== this.speakGen) return;
+        if (!played) {
+          this.clipFallbackCount++;
+          this.lastSource = 'synthesis';
+          this.speakViaSynthesis(text, opts, gen);
+        }
+      });
+      return;
     }
 
     // 2) Offline-safe Web Speech synthesis (never fires external network fetches)
+    this.lastSource = 'synthesis';
     this.speakViaSynthesis(text, opts, gen);
   }
 

@@ -223,6 +223,9 @@ function bootUniverse(): void {
     applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl], { focus: inFocus, overlayOpen });
     appEl.classList.toggle('sheet-open', sheetOpen);
     engine.setFocusMode(inFocus);
+    // Smart render-pause: behind any glass overlay the island freezes on one clean backdrop frame
+    // (after any focusLandmark glide lands); it resumes live the moment the overlay closes
+    engine.setOverlayPaused(overlayOpen);
     // 1-on-1 Focus Arenas: the OST cross-fades down to a whisper, then swells back on the Hub
     cozyOst.setDuck('focus', inFocus);
   };
@@ -487,6 +490,7 @@ function bootUniverse(): void {
       cartridge,
       getState: () => state,
       getResolvedTier: () => engine.getTelemetry().tier,
+      getGpuInfo: () => engine.getGpuInfo(),
       onToggleSignOff: (day: SignOffDay) => {
         commitState({
           ...state,

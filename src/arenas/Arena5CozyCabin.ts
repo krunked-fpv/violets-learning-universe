@@ -2,6 +2,7 @@ import { sfx } from '../audio/sfx';
 import { MOSAIC_PALETTE } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon, petPortrait, type IconName } from '../ui/icons';
+import { BEAT_MS, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -82,7 +83,10 @@ export function mountArena5CozyCabin(
   container: HTMLElement,
   ctx: ArenaHostContext,
 ): MountedArena {
+  const kit = createStudio(container);
   const data = ctx.cartridge.arena5;
+  /** Question id holding its calm solved beat (input locked). */
+  let solvingQuestion: string | null = null;
   const isStage1Done = () => ctx.getState().dailyBoards.arena5.readingDone;
   const isStage2Done = () => ctx.getState().dailyBoards.arena5.writingDone;
   const isStage3Done = () => ctx.getState().dailyBoards.arena5.easelDone;
@@ -249,12 +253,28 @@ export function mountArena5CozyCabin(
     const canAdvance = isStage1Done();
 
     return `
-      <div class="studio-card">
-        <div class="studio-head">
+      <div class="studio-card" data-pk="s1-reading">
+        <div class="studio-head reading-head">
+          <div>
           <h2>Live-Pet Reading Stage <span class="head-count tabular-num">${passageIdx + 1}/${data.passages.length}</span></h2>
           <p>Read aloud with expressive voices inside the highlighted <span class="quote-highlight">&ldquo;quotation marks&rdquo;</span>.</p>
+          </div>
+        <div class="passage-tabs" role="tablist" aria-label="Stories">
+          ${data.passages
+            .map(
+              (pas, idx) => `
+            <button type="button" class="pill-btn ${idx === passageIdx ? 'primary' : 'secondary'}" data-passage="${idx}">
+              ${icon('book', 14)}
+              <span>Story ${idx + 1}: ${pas.title}</span>
+            </button>
+          `,
+            )
+            .join('')}
+        </div>
         </div>
 
+        <div class="reading-split">
+        <div class="reading-left">
         <div class="reading-pet-bar">
           <div class="reading-pet-avatar" data-role="reading-pet" style="--pet-accent:${petSpec.accentColor};">
             ${petPortrait(petSpec.id, 36)}
@@ -272,29 +292,18 @@ export function mountArena5CozyCabin(
           </div>
         </div>
 
-        <div class="passage-tabs">
-          ${data.passages
-            .map(
-              (pas, idx) => `
-            <button type="button" class="pill-btn ${idx === passageIdx ? 'primary' : 'secondary'}" data-passage="${idx}">
-              ${icon('book', 14)}
-              <span>Story ${idx + 1}: ${pas.title}</span>
-            </button>
-          `,
-            )
-            .join('')}
-        </div>
-
-        <article class="passage-box">
+        <article class="passage-box glide-in" data-pk="passage-${passageIdx}">
           <h4>${p.title}</h4>
           ${p.paragraphs.map((para) => `<p>${highlightQuotes(para)}</p>`).join('')}
         </article>
+        </div>
 
+        <div class="reading-right">
         <div class="comp-questions">
           ${p.questions
             .map(
               (q) => `
-            <div class="comp-q-card ${answeredQuestions.has(q.id) ? 'done' : ''}">
+            <div class="comp-q-card ${answeredQuestions.has(q.id) ? 'done' : ''} ${solvingQuestion === q.id ? 'is-solved' : ''}" data-pk="q-${q.id}">
               <div class="comp-q-prompt">
                 ${answeredQuestions.has(q.id) ? icon('check', 15, 'icon-mint') : icon('sparkle', 14, 'icon-amethyst')}
                 <span>${q.prompt}</span>
@@ -313,11 +322,12 @@ export function mountArena5CozyCabin(
             )
             .join('')}
         </div>
+        </div>
+        </div>
 
-        <div class="feedback-banner tone-${readingTone}">${readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.'}</div>
-
-        <div class="stage-footer">
-          <span class="tabular-num">Questions mastered: <strong>${answeredQuestions.size} / 4</strong></span>
+        <div class="stage-footer reading-footer">
+          <div class="feedback-banner footer-feedback tone-${readingTone}" role="status">${readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.'}</div>
+          <span class="tabular-num">Mastered: <strong>${answeredQuestions.size} / 4</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
             <span>${canAdvance ? 'Continue to Writing Studio' : 'Answer all 4 questions to unlock'}</span>
@@ -333,12 +343,13 @@ export function mountArena5CozyCabin(
     const allSelfChecked = selfChecks.size >= 3;
 
     return `
-      <div class="studio-card">
+      <div class="studio-card" data-pk="s2-writing">
         <div class="studio-head">
           <h2>Opinion &amp; Narrative Studio</h2>
           <p>Assemble your 4-part opinion paragraph and polish a short personal narrative.</p>
         </div>
 
+        <div class="writing-split">
         <div class="opinion-builder">
           <div class="opinion-row">
             <label>1. Topic Sentence</label>
@@ -410,6 +421,7 @@ export function mountArena5CozyCabin(
             </button>
           </div>
         </div>
+        </div>
       </div>
     `;
   };
@@ -424,7 +436,7 @@ export function mountArena5CozyCabin(
       .join('');
 
     return `
-      <div class="studio-card">
+      <div class="studio-card" data-pk="s3-easel">
         <div class="studio-head">
           <h2>Live 16&times;16 Voxel Mosaic Easel</h2>
           <p>Paint or stamp your artwork, then hang it live on the 3D Cozy Cabin Easel.</p>
@@ -472,6 +484,7 @@ export function mountArena5CozyCabin(
   };
 
   const render = () => {
+    if (destroyed) return;
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const s3 = isStage3Done();
@@ -481,8 +494,8 @@ export function mountArena5CozyCabin(
       { id: '3', label: 'Live 3D Voxel Easel', done: s3, unlocked: s1 && s2 },
     ];
 
-    container.innerHTML = `
-      <div class="focus-studio">
+    kit.patch(`
+      <div class="focus-studio arena-cabin">
         ${renderFocusBar({
           title: 'Cozy Cabin Studio',
           steps,
@@ -491,235 +504,227 @@ export function mountArena5CozyCabin(
         })}
         ${activeStage === '1' ? renderStage1() : activeStage === '2' ? renderStage2() : renderStage3()}
       </div>
-    `;
-
-    wireEvents();
+    `);
   };
 
   const gotoStage = (next: StageKey) => {
     if (next === '2' && !isStage1Done()) return;
     if (next === '3' && (!isStage1Done() || !isStage2Done())) return;
+    if (next === activeStage) return;
     if (activeStage === '1' && next !== '1') stopMic();
+    kit.beat.cancel();
+    solvingQuestion = null;
     activeStage = next;
     sfx.playTap();
     render();
   };
 
-  const wireEvents = () => {
-    container.querySelector('[data-action="close"]')?.addEventListener('click', () => {
-      stopMic();
-      sfx.playTap();
-      ctx.closeArena();
-    });
+  // ---- Delegated events (bound once per arena open) ----
+  kit.on('click', '[data-action="close"]', () => {
+    stopMic();
+    sfx.playTap();
+    ctx.closeArena();
+  });
 
-    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
-      ctx.toggleSfx();
-      render();
-    });
+  kit.on('click', '[data-action="focus-toggle-sfx"]', () => {
+    ctx.toggleSfx();
+    render();
+  });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-focus-step]').forEach((btn) => {
-      btn.addEventListener('click', () => gotoStage(btn.dataset.focusStep as StageKey));
-    });
+  kit.on('click', '[data-focus-step]', (btn) => gotoStage(btn.dataset.focusStep as StageKey));
+  kit.on('click', '[data-goto-stage]', (btn) => gotoStage(btn.dataset.gotoStage as StageKey));
 
-    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
-      btn.addEventListener('click', () => gotoStage(btn.dataset.gotoStage as StageKey));
-    });
+  kit.on('click', '[data-action="toggle-mic"]', () => {
+    void startMic();
+  });
 
-    container.querySelector('[data-action="toggle-mic"]')?.addEventListener('click', () => {
-      void startMic();
-    });
+  kit.on('click', '[data-passage]', (btn) => {
+    const next = Number(btn.dataset.passage);
+    if (next === passageIdx || kit.beat.busy) return;
+    passageIdx = next;
+    sfx.playGlideIn();
+    render();
+  });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-passage]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        passageIdx = Number(btn.dataset.passage);
-        sfx.playTap();
-        render();
-      });
-    });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-q-id]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const qId = btn.dataset.qId!;
-        const ci = Number(btn.dataset.choice);
-        const pas = data.passages[passageIdx];
-        const q = pas?.questions.find((item) => item.id === qId);
-        if (!q) return;
-        if (ci === q.correctIndex) {
-          sfx.playGoldenCrit();
-          if (!answeredQuestions.has(q.id)) {
-            answeredQuestions.add(q.id);
-            ctx.awardGems(10, 'Reading Comprehension');
-          }
-          readingTone = 'good';
-          readingFeedback = 'Spot-on reading detective work!';
-          const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
-          if (answeredQuestions.size >= totalQuestions) {
-            const alreadyDone = isStage1Done();
-            ctx.updateState((s) => ({
-              ...s,
-              dailyBoards: {
-                ...s.dailyBoards,
-                arena5: { ...s.dailyBoards.arena5, readingDone: true },
-              },
-            }));
-            if (!alreadyDone) ctx.awardBlocks(10, 'Live-Pet Reading Stage');
-            const starRes = ctx.completeArena(5);
-            if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
-          }
-        } else {
-          sfx.playRewindShield();
-          readingTone = 'warn';
-          readingFeedback = `Rewind Shield: ${q.hint}`;
+  kit.on('click', '[data-q-id]', (btn) => {
+    if (kit.beat.busy) return;
+    const qId = btn.dataset.qId!;
+    const ci = Number(btn.dataset.choice);
+    const pas = data.passages[passageIdx];
+    const q = pas?.questions.find((item) => item.id === qId);
+    if (!q || answeredQuestions.has(q.id)) return;
+    if (ci === q.correctIndex) {
+      sfx.playGoldenCrit();
+      answeredQuestions.add(q.id);
+      ctx.awardGems(10, 'Reading Comprehension');
+      readingTone = 'good';
+      readingFeedback = 'Spot-on reading detective work!';
+      solvingQuestion = q.id;
+      const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
+      kit.beat.run(BEAT_MS.advance, () => {
+        solvingQuestion = null;
+        if (answeredQuestions.size >= totalQuestions) {
+          const alreadyDone = isStage1Done();
+          ctx.updateState((s) => ({
+            ...s,
+            dailyBoards: {
+              ...s.dailyBoards,
+              arena5: { ...s.dailyBoards.arena5, readingDone: true },
+            },
+          }));
+          if (!alreadyDone) ctx.awardBlocks(10, 'Live-Pet Reading Stage');
+          const starRes = ctx.completeArena(5);
+          if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
         }
         render();
       });
-    });
-
-    container.querySelectorAll<HTMLSelectElement>('[data-op]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        const val = Number(sel.value);
-        if (sel.dataset.op === 'topic') topicIdx = val;
-        if (sel.dataset.op === 'r1') r1Idx = val;
-        if (sel.dataset.op === 'r2') r2Idx = val;
-        if (sel.dataset.op === 'conc') concIdx = val;
-        sfx.playTap();
-        render();
-      });
-    });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-nar-prompt]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        narrativePromptIdx = Number(btn.dataset.narPrompt);
-        sfx.playTap();
-        render();
-      });
-    });
-
-    container
-      .querySelector<HTMLTextAreaElement>('[data-role="narrative-text"]')
-      ?.addEventListener('input', (e) => {
-        narrativeText = (e.target as HTMLTextAreaElement).value;
-      });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-self-check]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.selfCheck!;
-        sfx.playTap();
-        if (selfChecks.has(key)) selfChecks.delete(key);
-        else selfChecks.add(key);
-        render();
-      });
-    });
-
-    container.querySelector('[data-action="save-writing"]')?.addEventListener('click', () => {
-      if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
-        sfx.playRewindShield();
-        ctx.toast('Check all 3 Self-Editor boxes and write a sentence first.', 'warn');
-        return;
-      }
-      sfx.playGoldenCrit();
-      const alreadyDone = isStage2Done();
-      if (!alreadyDone) {
-        ctx.awardGems(15, 'Opinion & Narrative Writer');
-        ctx.awardBlocks(10, 'Opinion & Narrative Studio');
-      }
-      ctx.updateState((s) => ({
-        ...s,
-        dailyBoards: {
-          ...s.dailyBoards,
-          arena5: { ...s.dailyBoards.arena5, writingDone: true },
-        },
-      }));
-      const starRes = ctx.completeArena(5);
-      if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
-      activeStage = '3';
       render();
-    });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-color]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activeColor = Number(btn.dataset.color);
-        activeStamp = null;
-        sfx.playTap();
-        render();
-      });
-    });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-stamp]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.stamp!;
-        activeStamp = activeStamp === key ? null : key;
-        sfx.playTap();
-        render();
-      });
-    });
-
-    const paintCell = (cellEl: HTMLButtonElement) => {
-      const idx = Number(cellEl.dataset.px);
-      if (Number.isNaN(idx)) return;
-      if (activeStamp) {
-        applyStampAt(idx % 16, Math.floor(idx / 16), activeStamp);
-        sfx.playSparkle();
-        activeStamp = null;
-        render();
-      } else {
-        pixels[idx] = activeColor;
-        cellEl.style.background = MOSAIC_PALETTE[activeColor] ?? '#fff';
-      }
-    };
-
-    const gridEl = container.querySelector<HTMLElement>('[data-role="mosaic-grid"]');
-    if (gridEl) {
-      gridEl.addEventListener('pointerdown', (e) => {
-        const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-px]');
-        if (!btn) return;
-        painting = true;
-        sfx.playTap();
-        paintCell(btn);
-      });
-      gridEl.addEventListener('pointermove', (e) => {
-        if (!painting || activeStamp) return;
-        const el = document.elementFromPoint(e.clientX, e.clientY);
-        const btn = el?.closest<HTMLButtonElement>('[data-px]');
-        if (btn) paintCell(btn);
-      });
+    } else {
+      sfx.playSoftBoing();
+      readingTone = 'warn';
+      readingFeedback = `Rewind Shield: ${q.hint}`;
+      kit.beat.run(BEAT_MS.slip);
+      render();
+      replayClass(btn.closest('.comp-q-card'), 'wobble');
     }
+  });
 
-    container.querySelector('[data-action="clear-mosaic"]')?.addEventListener('click', () => {
-      sfx.playTap();
-      pixels = new Array(256).fill(0);
+  kit.on('change', '[data-op]', (el) => {
+    const sel = el as unknown as HTMLSelectElement;
+    const val = Number(sel.value);
+    if (sel.dataset.op === 'topic') topicIdx = val;
+    if (sel.dataset.op === 'r1') r1Idx = val;
+    if (sel.dataset.op === 'r2') r2Idx = val;
+    if (sel.dataset.op === 'conc') concIdx = val;
+    sfx.playTap();
+    render();
+  });
+
+  kit.on('click', '[data-nar-prompt]', (btn) => {
+    narrativePromptIdx = Number(btn.dataset.narPrompt);
+    sfx.playTap();
+    render();
+  });
+
+  kit.on('input', '[data-role="narrative-text"]', (el) => {
+    narrativeText = (el as unknown as HTMLTextAreaElement).value;
+  });
+
+  kit.on('click', '[data-self-check]', (btn) => {
+    const key = btn.dataset.selfCheck!;
+    if (selfChecks.has(key)) {
+      selfChecks.delete(key);
+      sfx.playSoftUntick();
+    } else {
+      selfChecks.add(key);
+      sfx.playChampionStep(Math.min(2, selfChecks.size - 1));
+    }
+    render();
+  });
+
+  kit.on('click', '[data-action="save-writing"]', () => {
+    if (kit.beat.busy) return;
+    if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
+      sfx.playSoftBoing();
+      ctx.toast('Check all 3 Self-Editor boxes and write a sentence first.', 'warn');
+      return;
+    }
+    sfx.playGoldenCrit();
+    const alreadyDone = isStage2Done();
+    if (!alreadyDone) {
+      ctx.awardGems(15, 'Opinion & Narrative Writer');
+      ctx.awardBlocks(10, 'Opinion & Narrative Studio');
+    }
+    ctx.updateState((s) => ({
+      ...s,
+      dailyBoards: {
+        ...s.dailyBoards,
+        arena5: { ...s.dailyBoards.arena5, writingDone: true },
+      },
+    }));
+    const starRes = ctx.completeArena(5);
+    if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
+    kit.beat.run(BEAT_MS.advance, () => {
+      activeStage = '3';
+      sfx.playGlideIn();
       render();
     });
+  });
 
-    container.querySelector('[data-action="hang-art"]')?.addEventListener('click', () => {
-      const encoded = pixels.map((n) => String(Math.max(0, Math.min(7, n)))).join('');
-      sfx.playStarFanfare();
-      ctx.updateMosaic(encoded);
-      const alreadyDone = isStage3Done();
-      if (!alreadyDone) {
-        ctx.awardGems(30, 'Hung 3D Mosaic Art');
-        ctx.awardBlocks(10, '3D Voxel Mosaic Easel');
-      }
-      ctx.updateState((s) => ({
-        ...s,
-        mosaicPixels: encoded,
-        dailyBoards: {
-          ...s.dailyBoards,
-          arena5: { ...s.dailyBoards.arena5, easelDone: true },
-        },
-      }));
-      const starRes = ctx.completeArena(5);
-      if (starRes.newlyAwarded) {
-        ctx.toast('Masterpiece hung! Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
-        ctx.closeArena();
-      } else if (starRes.eligible) {
-        ctx.toast('Masterpiece hung on your 3D Island!', 'gold');
-        ctx.closeArena();
-      } else {
-        render();
-      }
-    });
+  kit.on('click', '[data-color]', (btn) => {
+    activeColor = Number(btn.dataset.color);
+    activeStamp = null;
+    sfx.playTap();
+    render();
+  });
+
+  kit.on('click', '[data-stamp]', (btn) => {
+    const key = btn.dataset.stamp!;
+    activeStamp = activeStamp === key ? null : key;
+    sfx.playTap();
+    render();
+  });
+
+  const paintCell = (cellEl: HTMLElement) => {
+    const idx = Number(cellEl.dataset.px);
+    if (Number.isNaN(idx)) return;
+    if (activeStamp) {
+      applyStampAt(idx % 16, Math.floor(idx / 16), activeStamp);
+      sfx.playSparkle();
+      activeStamp = null;
+      render();
+    } else if (pixels[idx] !== activeColor) {
+      pixels[idx] = activeColor;
+      cellEl.style.background = MOSAIC_PALETTE[activeColor] ?? '#fff';
+    }
   };
+
+  kit.on<PointerEvent>('pointerdown', '[data-role="mosaic-grid"] [data-px]', (cell) => {
+    painting = true;
+    sfx.playTap();
+    paintCell(cell);
+  });
+  kit.on<PointerEvent>('pointermove', '[data-role="mosaic-grid"]', (_grid, e) => {
+    if (!painting || activeStamp) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const cell = el?.closest<HTMLElement>('[data-px]');
+    if (cell && container.contains(cell)) paintCell(cell);
+  });
+
+  kit.on('click', '[data-action="clear-mosaic"]', () => {
+    sfx.playTap();
+    pixels = new Array(256).fill(0);
+    render();
+  });
+
+  kit.on('click', '[data-action="hang-art"]', () => {
+    const encoded = pixels.map((n) => String(Math.max(0, Math.min(7, n)))).join('');
+    sfx.playStarFanfare();
+    ctx.updateMosaic(encoded);
+    const alreadyDone = isStage3Done();
+    if (!alreadyDone) {
+      ctx.awardGems(30, 'Hung 3D Mosaic Art');
+      ctx.awardBlocks(10, '3D Voxel Mosaic Easel');
+    }
+    ctx.updateState((s) => ({
+      ...s,
+      mosaicPixels: encoded,
+      dailyBoards: {
+        ...s.dailyBoards,
+        arena5: { ...s.dailyBoards.arena5, easelDone: true },
+      },
+    }));
+    const starRes = ctx.completeArena(5);
+    if (starRes.newlyAwarded) {
+      ctx.toast('Masterpiece hung! Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
+      ctx.closeArena();
+    } else if (starRes.eligible) {
+      ctx.toast('Masterpiece hung on your 3D Island!', 'gold');
+      ctx.closeArena();
+    } else {
+      render();
+    }
+  });
 
   render();
 
@@ -727,6 +732,7 @@ export function mountArena5CozyCabin(
     destroy: () => {
       destroyed = true;
       stopMic();
+      kit.destroy();
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);
     },

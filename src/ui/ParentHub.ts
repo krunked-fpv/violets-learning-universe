@@ -18,6 +18,8 @@ export interface ParentHubCallbacks {
   cartridge?: WeeklyCartridge;
   getState: () => UniverseState;
   getResolvedTier: () => ResolvedQualityTier;
+  /** Active WebGL GPU diagnostics for the System tab (optional; row hidden when absent) */
+  getGpuInfo?: () => ParentHubGpuInfo | null;
   onToggleSignOff: (day: SignOffDay) => void;
   onChangeQualityTier: (tier: QualityTierSetting) => void;
   /** Master audio (same as the top-right Speaker icon) */
@@ -32,6 +34,28 @@ export interface ParentHubCallbacks {
   onApplyImportedState: (next: UniverseState) => void;
   onPrintMats: () => void;
   onClose: () => void;
+}
+
+/** Structural slice of the engine's GpuInfo (kept local so the sheet never imports the 3D engine). */
+export interface ParentHubGpuInfo {
+  readonly renderer: string;
+  readonly integrated: boolean;
+  readonly software: boolean;
+}
+
+/** One friendly sentence for parents — only when the GPU is integrated or a software renderer. */
+export function describeGpuTip(
+  info: ParentHubGpuInfo,
+  userAgent: string = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '',
+): string | null {
+  if (info.software) {
+    return 'Graphics acceleration looks switched off — turn on "Use graphics acceleration when available" in your browser settings, then restart the browser.';
+  }
+  if (!info.integrated) return null;
+  if (/Windows/i.test(userAgent)) {
+    return 'Running on the built-in graphics chip. For smoother 3D: Windows Settings → System → Display → Graphics → pick your browser → "High performance".';
+  }
+  return 'Running on the built-in graphics chip. If this computer has a second graphics card, set your browser to use it ("High performance") in the system graphics settings.';
 }
 
 function escapeHtml(value: string): string {
@@ -163,6 +187,23 @@ export function mountParentHub(
         `,
           )
           .join('')}
+      </div>
+    `;
+  };
+
+  const renderGpuRowHtml = (): string => {
+    let info: ParentHubGpuInfo | null = null;
+    try {
+      info = cb.getGpuInfo?.() ?? null;
+    } catch {
+      info = null;
+    }
+    if (!info) return '';
+    const tip = describeGpuTip(info);
+    return `
+      <div class="gpu-diag-row" data-role="gpu-row">
+        <p class="muted-note gpu-diag-name"><strong>Active GPU:</strong> ${escapeHtml(info.renderer)}</p>
+        ${tip ? `<p class="muted-note gpu-diag-tip" data-role="gpu-tip">${escapeHtml(tip)}</p>` : ''}
       </div>
     `;
   };
@@ -307,6 +348,7 @@ export function mountParentHub(
                   )
                   .join('')}
               </div>
+              ${renderGpuRowHtml()}
             </section>
 
             <section class="glass-subcard audio-mix-card">

@@ -3758,6 +3758,812 @@ code {
 }
 
 /* =========================================================================
+   PASS 4 — ZERO-BLINK STABLE STAGE FRAME, ZERO-SCROLL LAPTOP FIT & GUIDED ASMR FLOW
+   ========================================================================= */
+
+/* Stable, top-anchored Focus Studio frame: mounted once, never re-centres or jumps as content changes */
+.overlay-backdrop.is-focus {
+  align-items: flex-start;
+  padding: 10px 16px;
+}
+
+.overlay-backdrop.is-focus .overlay-panel {
+  margin: 0;
+  max-width: 1120px;
+}
+
+.overlay-backdrop.is-focus .focus-studio {
+  display: flex;
+  flex-direction: column;
+  min-height: min(640px, calc(100dvh - 20px));
+  padding: 14px 20px 16px;
+}
+
+.focus-studio > .studio-card {
+  flex: 1 1 auto;
+}
+
+.overlay-backdrop.is-focus .focus-bar {
+  padding-bottom: 10px;
+  margin-bottom: 12px;
+}
+
+.overlay-backdrop.is-focus .studio-card,
+.overlay-backdrop.is-focus .glass-subcard {
+  padding: 14px 18px;
+}
+
+.overlay-backdrop.is-focus .studio-head {
+  margin-bottom: 10px;
+}
+
+.overlay-backdrop.is-focus .studio-head h2 {
+  font-size: 1.2rem;
+  margin-bottom: 3px;
+}
+
+.overlay-backdrop.is-focus .studio-head p {
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+.overlay-backdrop.is-focus .feedback-banner {
+  margin: 8px 0;
+  padding: 8px 13px;
+  font-size: 0.88rem;
+  line-height: 1.38;
+}
+
+.overlay-backdrop.is-focus .progress-strip {
+  padding: 6px 12px;
+  margin-bottom: 10px;
+}
+
+.overlay-backdrop.is-focus .stage-footer {
+  margin-top: 10px;
+  padding-top: 10px;
+}
+
+.overlay-backdrop.is-focus .center-stack {
+  padding: 26px 20px;
+}
+
+/* Quest drawer: tighter vertical rhythm so all 6 quests fit a 720px laptop */
+.overlay-backdrop:not(.is-focus):not(.is-sheet) {
+  padding: 14px 16px 16px;
+}
+
+/* ---- Calm guided transitions (shared by every Arena) ---- */
+@keyframes glideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+
+.glide-in {
+  animation: glideIn 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Solved glow is a transition (never an animation) so it can't restart a card's glide-in */
+.glide-in,
+.comp-q-card,
+.shatter-workspace,
+.coin-layout {
+  transition: box-shadow 0.45s ease, border-color 0.45s ease;
+}
+
+.is-solved {
+  box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.5), 0 0 30px rgba(52, 211, 153, 0.3) !important;
+  border-radius: var(--radius-lg);
+}
+
+/* Input is locked during a transition beat — answer buttons rest instead of reacting */
+.overlay-panel[data-beat='busy'] :is(.hopper-btn, .lever-btn, .comp-choice-btn, .qwerty-key, .kp-btn,
+    .kp-submit-btn, .coin-pick-btn, .placed-coin, .hop-btn, .word-chip, .check-step-btn, .pill-btn[data-action='check-ppw']) {
+  pointer-events: none;
+  cursor: default;
+}
+
+.overlay-panel[data-beat='busy'] .hopper-btn:not(.is-chosen),
+.overlay-panel[data-beat='busy'] .is-solved ~ * .lever-btn {
+  filter: saturate(0.7) brightness(0.88);
+}
+
+/* ---- Arena 0: 2-column launchpad, spring Champion Check, explicit ignition modes ---- */
+.beacon-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.beacon-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.beacon-col > .glass-subcard + .glass-subcard {
+  margin-top: 0;
+}
+
+.arena-beacon .affirmation-quote {
+  font-size: 1.02rem;
+  margin: 4px 0 10px;
+}
+
+.arena-beacon .integrity-def {
+  margin: 2px 0 4px;
+  font-size: 0.92rem;
+}
+
+.arena-beacon .muted-note {
+  margin: 2px 0 6px;
+}
+
+.arena-beacon .spirit-days-strip {
+  gap: 6px;
+}
+
+.arena-beacon .spirit-day-chip {
+  padding: 6px 10px;
+}
+
+.arena-beacon .check-steps {
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+.check-step-btn {
+  position: relative;
+  overflow: hidden;
+  min-height: 50px;
+  transition: background 0.42s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.3s ease,
+    opacity 0.3s ease, transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.4s ease;
+}
+
+.check-step-btn.is-next {
+  border-color: rgba(216, 180, 254, 0.7);
+  animation: stepBreathe 2.4s ease-in-out infinite;
+}
+
+.check-step-btn.is-waiting {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.check-step-btn.checked {
+  transform: scale(1.01);
+}
+
+@keyframes stepBreathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(168, 85, 247, 0); }
+  50% { box-shadow: 0 0 0 3px rgba(168, 85, 247, 0.28), 0 0 22px rgba(168, 85, 247, 0.22); }
+}
+
+.step-num {
+  position: relative;
+  transition: background 0.4s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.step-num-digit,
+.step-num-check {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 0.42s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.25s ease;
+}
+
+.step-num-check {
+  transform: scale(0.2) rotate(-30deg);
+  opacity: 0;
+}
+
+.check-step-btn.checked .step-num {
+  transform: scale(1.12);
+}
+
+.check-step-btn.checked .step-num-digit {
+  transform: scale(0.3);
+  opacity: 0;
+}
+
+.check-step-btn.checked .step-num-check {
+  transform: none;
+  opacity: 1;
+}
+
+.step-text {
+  position: relative;
+  z-index: 1;
+}
+
+.step-shimmer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.28) 48%, transparent 66%);
+  transform: translateX(-120%);
+}
+
+.check-step-btn.checked .step-shimmer {
+  animation: shimmerSweep 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+}
+
+@keyframes shimmerSweep {
+  from { transform: translateX(-120%); }
+  to { transform: translateX(120%); }
+}
+
+.ignite-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ignite-mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--hit);
+  padding: 6px 12px;
+  border-radius: calc(var(--radius-md) - 4px);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.ignite-mode-btn > span {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.ignite-mode-btn strong {
+  font-size: 0.88rem;
+  color: inherit;
+}
+
+.ignite-mode-btn small {
+  font-size: 0.72rem;
+  opacity: 0.85;
+}
+
+.ignite-mode-btn.is-active {
+  background: rgba(168, 85, 247, 0.32);
+  border-color: rgba(216, 180, 254, 0.55);
+  color: #ffffff;
+}
+
+.arena-beacon .ignition-meter-wrap {
+  margin: 10px 0;
+}
+
+.arena-beacon .crystal-pad {
+  min-height: 88px;
+  padding: 12px 10px;
+}
+
+.hold-launch-btn {
+  touch-action: none;
+  user-select: none;
+  width: 100%;
+}
+
+.hold-launch-btn.holding {
+  transform: scale(0.98);
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.6), 0 0 32px rgba(236, 72, 153, 0.5);
+}
+
+.arena-beacon .mega-ignite {
+  min-height: 58px;
+}
+
+/* ---- Arena 1: guided arm-tap wave & 3-Crystal Ore Sorter forge beat ---- */
+.overlay-backdrop.is-focus .arm-tap-visualizer {
+  padding: 12px 16px;
+  margin-bottom: 10px;
+}
+
+.overlay-backdrop.is-focus .arm-dots-row {
+  margin: 10px 0;
+}
+
+.arm-dot {
+  transition: transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.34s ease, border-color 0.34s ease,
+    box-shadow 0.34s ease;
+}
+
+.arm-dot.active {
+  box-shadow: 0 0 20px rgba(236, 72, 153, 0.45);
+}
+
+.arm-dot.passed {
+  background: rgba(168, 85, 247, 0.22);
+  border-color: rgba(216, 180, 254, 0.45);
+}
+
+.overlay-backdrop.is-focus .word-chip {
+  min-height: 54px;
+  padding: 8px 8px;
+}
+
+.ore-stage-box {
+  position: relative;
+}
+
+.ore-card-slot {
+  position: relative;
+  min-height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ore-card {
+  position: relative;
+  animation: glideIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ore-card .ore-crystal-block {
+  margin-bottom: 0;
+  transition: box-shadow 0.4s ease;
+}
+
+.ore-stage-box.is-forging .ore-crystal-block {
+  animation: forgeMelt 0.8s cubic-bezier(0.55, 0, 0.45, 1) both;
+}
+
+@keyframes forgeMelt {
+  0% { transform: none; opacity: 1; box-shadow: 0 0 0 rgba(251, 191, 36, 0); }
+  30% { transform: scale(1.06); box-shadow: 0 0 34px rgba(251, 191, 36, 0.55); filter: brightness(1.25); }
+  100% { transform: translateY(26px) scale(0.72); opacity: 0; filter: blur(3px) brightness(1.4); }
+}
+
+.forge-sparkles {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.forge-sparkles i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff7d6 0%, #fbbf24 55%, transparent 70%);
+  opacity: 0;
+}
+
+.ore-stage-box.is-forging .forge-sparkles i {
+  animation: sparkleBurst 0.75s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.forge-sparkles i:nth-child(1) { --dx: -90px; --dy: -34px; animation-delay: 0.05s; }
+.forge-sparkles i:nth-child(2) { --dx: 84px; --dy: -40px; animation-delay: 0.1s; }
+.forge-sparkles i:nth-child(3) { --dx: -60px; --dy: 30px; animation-delay: 0.15s; }
+.forge-sparkles i:nth-child(4) { --dx: 70px; --dy: 26px; animation-delay: 0.08s; }
+.forge-sparkles i:nth-child(5) { --dx: -12px; --dy: -52px; animation-delay: 0.18s; }
+.forge-sparkles i:nth-child(6) { --dx: 20px; --dy: 44px; animation-delay: 0.12s; }
+
+@keyframes sparkleBurst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
+  30% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(1.1); }
+}
+
+.hopper-btn.is-chosen {
+  animation: hopperPulse 0.8s ease-out both;
+}
+
+@keyframes hopperPulse {
+  0% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 0 0 0 rgba(251, 191, 36, 0); transform: none; }
+  35% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 0 4px rgba(251, 191, 36, 0.65), 0 0 36px rgba(251, 191, 36, 0.5); transform: translateY(-3px) scale(1.03); }
+  100% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 0 0 2px rgba(251, 191, 36, 0.35); transform: none; }
+}
+
+.overlay-backdrop.is-focus .hopper-btn {
+  min-height: 76px;
+  padding: 12px 10px;
+}
+
+/* Boss Forge: compact so the touch QWERTY fits a 720px laptop */
+.overlay-backdrop.is-focus .blind-audio-box,
+.overlay-backdrop.is-focus .ore-stage-box {
+  padding: 12px 16px;
+}
+
+.blind-audio-box.is-solved .cold-type-display {
+  border-color: rgba(52, 211, 153, 0.75);
+  box-shadow: 0 0 26px rgba(52, 211, 153, 0.3);
+}
+
+.blind-audio-box.is-solved .typed-letter-tile {
+  background: linear-gradient(145deg, rgba(16, 185, 129, 0.9), rgba(52, 211, 153, 0.8));
+  transition: background 0.4s ease;
+}
+
+.forge-top-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  animation: glideIn 0.46s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.forge-top-row > .second-chance-pill {
+  grid-column: 1 / -1;
+  justify-self: center;
+  margin-bottom: 0;
+}
+
+.forge-top-row .blind-audio-controls {
+  margin-bottom: 0;
+  flex-wrap: nowrap;
+}
+
+.forge-top-row .sentence-clue {
+  margin: 0;
+  padding: 9px 14px;
+  font-size: 0.98rem;
+  text-align: left;
+}
+
+.overlay-backdrop.is-focus .cold-type-display {
+  min-height: 56px;
+  padding: 6px 14px;
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .typed-letter-tile {
+  height: 40px;
+  min-width: 36px;
+}
+
+.typed-letter-tile {
+  animation: tilePop 0.22s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes tilePop {
+  from { transform: scale(0.6) translateY(4px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+.overlay-backdrop.is-focus .touch-qwerty {
+  gap: 6px;
+  margin: 8px auto;
+}
+
+.overlay-backdrop.is-focus .qwerty-key {
+  min-height: 48px;
+}
+
+.overlay-backdrop.is-focus .blind-audio-box .row-actions {
+  margin-top: 4px;
+}
+
+/* ---- Arenas 2–5 compaction ---- */
+.overlay-backdrop.is-focus .clock-split .analog-clock-svg {
+  width: 212px;
+  height: 212px;
+}
+
+.overlay-backdrop.is-focus .clock-face-wrap {
+  gap: 6px;
+}
+
+.overlay-backdrop.is-focus .clock-side-panel .feedback-banner {
+  margin-top: 0;
+}
+
+.overlay-backdrop.is-focus .touch-keypad {
+  padding: 10px 12px;
+}
+
+.overlay-backdrop.is-focus .touch-keypad .kp-btn {
+  min-height: 48px;
+}
+
+.overlay-backdrop.is-focus .keypad-grid {
+  gap: 6px;
+}
+
+.clock-hand-g {
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.overlay-backdrop.is-focus .coin-tray-buttons {
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .coin-pick-btn {
+  padding: 6px 10px;
+  gap: 4px;
+}
+
+.overlay-backdrop.is-focus .checkout-mat {
+  padding: 10px 12px;
+}
+
+.placed-coin {
+  animation: tilePop 0.24s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+.overlay-backdrop.is-focus .fact-card-box {
+  padding: 16px 18px;
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .fact-equation {
+  font-size: 2.5rem;
+}
+
+.overlay-backdrop.is-focus .make-ten-box {
+  padding: 10px 12px;
+  margin-bottom: 6px;
+}
+
+.overlay-backdrop.is-focus .tf-grid {
+  grid-template-columns: repeat(5, 20px);
+}
+
+.overlay-backdrop.is-focus .tf-dot {
+  width: 20px;
+  height: 20px;
+}
+
+.overlay-backdrop.is-focus .expanded-equation-banner {
+  font-size: 1.6rem;
+  padding: 6px;
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .block-pair-grid {
+  margin-bottom: 8px;
+  gap: 10px;
+}
+
+.overlay-backdrop.is-focus .shatter-slot {
+  padding: 10px;
+}
+
+.overlay-backdrop.is-focus .voxel-ore-block {
+  min-height: 88px;
+}
+
+.overlay-backdrop.is-focus .ten-pillar {
+  height: 38px;
+}
+
+.overlay-backdrop.is-focus .expanded-tally-box {
+  padding: 8px 12px;
+  gap: 4px;
+}
+
+.overlay-backdrop.is-focus .ppw-gate-box {
+  padding: 10px 14px;
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .ppw-diagram {
+  margin: 6px 0;
+  gap: 6px;
+}
+
+.overlay-backdrop.is-focus .number-line-svg {
+  height: 116px;
+}
+
+.overlay-backdrop.is-focus .hop-buttons-row {
+  margin: 8px 0;
+}
+
+.overlay-backdrop.is-focus .lever-btn {
+  min-height: 78px;
+  padding: 12px 12px;
+}
+
+.overlay-backdrop.is-focus .parts-group {
+  margin-bottom: 10px;
+}
+
+.overlay-backdrop.is-focus .creature-emblem {
+  width: 60px;
+  height: 60px;
+  margin-bottom: 6px;
+}
+
+/* Arena 5: 2-column reading stage & writing studio */
+.reading-split,
+.writing-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.reading-left,
+.reading-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.reading-left > *,
+.reading-right > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.reading-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.reading-head .passage-tabs {
+  margin-bottom: 0;
+}
+
+.reading-footer {
+  flex-wrap: nowrap;
+}
+
+.reading-footer .footer-feedback {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 14px;
+}
+
+.reading-footer > .tabular-num,
+.reading-footer > .big-btn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 900px) {
+  .reading-footer {
+    flex-wrap: wrap;
+  }
+}
+
+.overlay-backdrop.is-focus .reading-pet-bar {
+  padding: 8px 12px;
+  gap: 10px;
+}
+
+.overlay-backdrop.is-focus .reading-pet-avatar {
+  width: 44px;
+  height: 44px;
+}
+
+.overlay-backdrop.is-focus .mic-meter {
+  margin: 5px 0;
+}
+
+.overlay-backdrop.is-focus .reading-pet-bar .muted-note {
+  font-size: 0.74rem;
+}
+
+.overlay-backdrop.is-focus .passage-tabs .pill-btn {
+  min-height: var(--hit);
+}
+
+.overlay-backdrop.is-focus .passage-box {
+  padding: 12px 16px;
+  font-size: 0.97rem;
+  line-height: 1.55;
+}
+
+.overlay-backdrop.is-focus .passage-box p {
+  margin: 0 0 8px;
+}
+
+.overlay-backdrop.is-focus .passage-box p:last-child {
+  margin-bottom: 0;
+}
+
+.overlay-backdrop.is-focus .comp-q-card {
+  padding: 10px 12px;
+}
+
+.overlay-backdrop.is-focus .comp-q-prompt {
+  margin-bottom: 6px;
+  font-size: 0.92rem;
+}
+
+.overlay-backdrop.is-focus .comp-choices {
+  gap: 5px;
+}
+
+.overlay-backdrop.is-focus .comp-choice-btn {
+  min-height: var(--hit);
+  padding: 6px 12px;
+  font-size: 0.9rem;
+}
+
+.comp-q-card.done .comp-choice-btn {
+  opacity: 0.72;
+}
+
+.writing-split .opinion-builder {
+  margin-bottom: 0;
+  gap: 8px;
+}
+
+.writing-split .narrative-card .row-actions .pill-btn {
+  min-height: var(--hit);
+}
+
+.overlay-backdrop.is-focus .opinion-row select {
+  min-height: var(--hit);
+  padding: 6px 10px;
+}
+
+.overlay-backdrop.is-focus .assembled-paragraph {
+  padding: 10px 12px;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.overlay-backdrop.is-focus .narrative-input {
+  font-size: 0.92rem;
+  padding: 10px;
+}
+
+.overlay-backdrop.is-focus .check-chip {
+  padding: 6px 12px;
+}
+
+.overlay-backdrop.is-focus .mosaic-grid {
+  width: min(340px, 100%);
+}
+
+@media (max-width: 900px) {
+  .beacon-layout,
+  .reading-split,
+  .writing-split {
+    grid-template-columns: 1fr;
+  }
+  .forge-top-row {
+    grid-template-columns: 1fr;
+    justify-items: center;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glide-in,
+  .ore-card,
+  .forge-top-row,
+  .typed-letter-tile,
+  .placed-coin,
+  .check-step-btn.is-next,
+  .check-step-btn.checked .step-shimmer,
+  .ore-stage-box.is-forging .ore-crystal-block,
+  .ore-stage-box.is-forging .forge-sparkles i,
+  .hopper-btn.is-chosen {
+    animation: none !important;
+  }
+  .ore-stage-box.is-forging .ore-crystal-block {
+    opacity: 0.4;
+  }
+}
+
+/* =========================================================================
    RESPONSIVE ERGONOMICS — 1440x900, 1024x600 & 600x1024 (ZERO OVERFLOW)
    ========================================================================= */
 @media (max-width: 1040px) {
@@ -4076,4 +4882,18 @@ code {
   .sign-cell {
     height: 30px;
   }
+}
+
+/* =========================================================================
+   SETTINGS -> SYSTEM: ACTIVE GPU DIAGNOSTIC ROW (gpuSmartPause)
+   ========================================================================= */
+.gpu-diag-row {
+  margin-top: 12px;
+}
+.gpu-diag-row .gpu-diag-name {
+  margin: 0 0 4px;
+}
+.gpu-diag-row .gpu-diag-tip {
+  margin: 0;
+  font-size: 0.82rem;
 }

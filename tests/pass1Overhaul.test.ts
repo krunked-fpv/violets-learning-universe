@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sfx } from '../src/audio/sfx';
 import { voiceEngine } from '../src/audio/voiceEngine';
 import { mountArena1AnvilForge } from '../src/arenas/Arena1AnvilForge';
@@ -204,7 +204,11 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     expect(ch1?.status).toBe('active');
     expect(ch1?.chapterNumber).toBe(1);
     expect(ch1?.chapterTitle).toBe('Frostcrystal Winter');
-    expect(ch1?.cartridge?.voiceManifest).toEqual([]);
+    // Pass 4: warm pre-baked voice clips (affirmation + 10 words + 10 sentences)
+    expect(ch1?.cartridge?.voiceManifest).toHaveLength(21);
+    expect(ch1?.cartridge?.voiceManifest).toEqual(
+      expect.arrayContaining(['affirmation', 'pause', 'pause-sentence', 'caught-sentence']),
+    );
 
     expect(ch2?.status).toBe('coming-soon');
     expect(ch2?.chapterTitle).toBe('Starlight Crystal Studio');
@@ -221,6 +225,7 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
   });
 
   it('Arena 1 Stage 3 accepts physical keyboard input, detects c-vs-k slips, and enforces 2-turn re-queue', () => {
+    vi.useFakeTimers();
     const requiredWords = CARTRIDGE_2026_12_14.spellingWords.map((w) => w.word);
     // Pre-complete Steps 1 & 2 so Arena 1 auto-resumes right on Step 3 (Cold Keyboard Boss Forge)
     let state: UniverseState = {
@@ -267,11 +272,13 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     expect(host.querySelector('.stage-tabs')).toBeNull();
     expect(host.textContent).toContain('Cold Keyboard Boss Forge');
 
+    // Pass 4: every solved / slipped prompt holds a calm transition beat (input locked) — let it settle
     const typeWord = (word: string) => {
       for (const ch of word) {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
       }
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      vi.advanceTimersByTime(900);
     };
 
     // Word 1: "pause" -> type cleanly via physical keyboard
@@ -299,6 +306,7 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     expect(host.textContent).toContain('Mastered: 4 / 10');
 
     mounted.destroy?.();
+    vi.useRealTimers();
   });
 
   it('TopHud renders flattened 2-capsule floating HUD + 4-action dock with zero legacy chrome or emojis', () => {

@@ -4,6 +4,7 @@ import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
 import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { MathFactCard } from '../weeks/types';
+import { BEAT_MS, createKeypadSlot, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -131,13 +132,18 @@ export function mountArena3NumberQuarry(
   container: HTMLElement,
   ctx: ArenaHostContext,
 ): MountedArena {
+  const kit = createStudio(container);
+  const keypad = createKeypadSlot<TouchKeypadController>(container);
   const data = ctx.cartridge.arena3;
   const isStage1Done = () => ctx.getState().dailyBoards.arena3.flashcardsDone;
   const isStage2Done = () => ctx.getState().dailyBoards.arena3.expandedDone;
   const isStage3Done = () => ctx.getState().dailyBoards.arena3.numberLineDone;
 
   let activeStage: StageKey = !isStage1Done() ? '1' : !isStage2Done() ? '2' : !isStage3Done() ? '3' : '1';
-  let activeKeypad: TouchKeypadController | null = null;
+  /** Turn counter for the +6 deck (each new card glides in once). */
+  let factTurn = 0;
+  /** True while a solved prompt holds its calm guided beat. */
+  let solved = false;
 
   // Step 1 state
   let factQueue: FactQueueItem[] = data.flashcards.map((c) => ({
@@ -206,11 +212,6 @@ export function mountArena3NumberQuarry(
   initExpandedProblem(0);
   initStoryProblem(0);
 
-  const cleanupKeypad = () => {
-    activeKeypad?.destroy();
-    activeKeypad = null;
-  };
-
   const renderTenPillars = (
     tensVal: number,
     onesVal: number,
@@ -270,7 +271,7 @@ export function mountArena3NumberQuarry(
         <div class="fact-layout">
           <div class="fact-main-col">
             ${item.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
-            <div class="fact-card-box ${card.tier === 'plus6' ? 'tier-plus6' : ''}">
+            <div class="fact-card-box glide-in ${card.tier === 'plus6' ? 'tier-plus6' : ''} ${solved ? 'is-solved' : ''}" data-pk="fact-${factTurn}">
               <span class="fact-tier-badge">${card.tag}</span>
               <div class="fact-equation tabular-num">${card.a} + ${card.b} = <span class="eq-q">?</span></div>
             </div>
@@ -322,11 +323,8 @@ export function mountArena3NumberQuarry(
       'final-sum': `Combine ${finalTens} + ${finalOnes} for the final sum.`,
     };
 
-    const needsKeypad =
-      expStep !== 'shatter-a' && expStep !== 'shatter-b' && expStep !== 'bundle';
-
     return `
-      <div class="studio-card">
+      <div class="studio-card glide-in" data-pk="s2-${expIdx}">
         <div class="studio-head">
           <div class="story-header-row">
             <h2>Block-Shatter Expanded Form <span class="head-count tabular-num">${expIdx + 1}/${data.expandedProblems.length}</span></h2>
@@ -337,7 +335,7 @@ export function mountArena3NumberQuarry(
 
         <div class="expanded-equation-banner tabular-num">${prob.a} + ${prob.b}</div>
 
-        <div class="shatter-workspace">
+        <div class="shatter-workspace ${solved ? 'is-solved' : ''}">
           <div class="shatter-left">
             <div class="block-pair-grid">
               <div class="shatter-slot">
@@ -404,7 +402,7 @@ export function mountArena3NumberQuarry(
             <div class="feedback-banner tone-${expTone}">${expFeedback || stepPromptMap[expStep]}</div>
           </div>
 
-          ${needsKeypad ? `<div class="shatter-keypad-col" data-mount="expanded-keypad"></div>` : ''}
+          <div class="shatter-keypad-col" data-mount="expanded-keypad"></div>
         </div>
       </div>
     `;
@@ -435,7 +433,7 @@ export function mountArena3NumberQuarry(
     const prevTenSub = nlCurrent % 10 === 0 ? 10 : nlCurrent % 10;
 
     return `
-      <div class="studio-card">
+      <div class="studio-card glide-in ${solved ? 'is-solved' : ''}" data-pk="s3-${storyIdx}">
         <div class="studio-head">
           <div class="story-header-row">
             <h2>${st.title} <span class="head-count tabular-num">${storyIdx + 1}/${data.storyProblems.length}</span></h2>
@@ -515,7 +513,6 @@ export function mountArena3NumberQuarry(
   };
 
   const render = () => {
-    cleanupKeypad();
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const s3 = isStage3Done();
@@ -525,8 +522,8 @@ export function mountArena3NumberQuarry(
       { id: '3', label: 'Open Number Line', done: s3, unlocked: s1 && s2 },
     ];
 
-    container.innerHTML = `
-      <div class="focus-studio">
+    kit.patch(`
+      <div class="focus-studio arena-quarry">
         ${renderFocusBar({
           title: 'Number-Block Quarry',
           steps,
@@ -535,389 +532,463 @@ export function mountArena3NumberQuarry(
         })}
         ${activeStage === '1' ? renderStage1() : activeStage === '2' ? renderStage2() : renderStage3()}
       </div>
-    `;
+    `);
 
     // Clear one-shot shatter pop flags after paint
     aJustShattered = false;
     bJustShattered = false;
 
-    const factMount = container.querySelector<HTMLElement>('[data-mount="fact-keypad"]');
-    if (factMount && activeStage === '1' && factQueue[0]) {
-      const item = factQueue[0];
-      activeKeypad = createTouchKeypad({
-        label: 'Type the Sum',
-        placeholder: '?',
-        maxDigits: 2,
-        submitLabel: 'Check Sum',
-        onSubmit: (val) => {
-          const entered = parseInt(val, 10);
-          if (entered === item.card.answer) {
-            factQueue.shift();
-            showMakeTenBridge = false;
+    syncKeypads();
+  };
 
-            if (item.missedThisCard) {
-              const insertIdx = Math.min(2, factQueue.length);
-              factQueue.splice(insertIdx, 0, {
-                card: item.card,
-                secondChance: true,
-                missedThisCard: false,
-              });
-              sfx.playSparkle();
-              factTone = 'good';
-              factFeedback = `Nice fix! ${item.card.a} + ${item.card.b} = ${item.card.answer}. Returns 2 cards later.`;
-            } else {
-              factMastered++;
-              factStreak++;
-              sfx.playGoldenCrit();
-              const bonus = factStreak >= 3 ? 12 : 8;
-              ctx.awardGems(bonus, `Fact ${item.card.a}+${item.card.b}`);
-              factTone = 'gold';
-              factFeedback = `Clean mastery (+${bonus} Gems)! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
-            }
+  /** Solved prompt: input locks for a calm beat, then `advance` runs and the next prompt glides in. */
+  const solveWithBeat = (advance: () => void) => {
+    solved = true;
+    kit.beat.run(BEAT_MS.advance, () => {
+      solved = false;
+      advance();
+      render();
+    });
+    render();
+  };
 
-            if (factQueue.length === 0) {
-              const alreadyDone = isStage1Done();
-              ctx.updateState((s) => ({
-                ...s,
-                dailyBoards: {
-                  ...s.dailyBoards,
-                  arena3: { ...s.dailyBoards.arena3, flashcardsDone: true },
-                },
-              }));
-              if (!alreadyDone) ctx.awardBlocks(10, '+6 Challenger Deck');
-              const starRes = ctx.completeArena(3);
-              if (starRes.newlyAwarded) {
-                ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
-              } else {
-                ctx.toast('+6 Deck mastered! Block-Shatter unlocked.', 'gold');
-              }
-            }
-            render();
+  const slipWithBeat = (selector: string) => {
+    kit.beat.run(BEAT_MS.slip);
+    keypad.current()?.setValue('');
+    render();
+    replayClass(container.querySelector(selector), 'wobble');
+  };
+
+  const submitFact = (item: FactQueueItem, val: string) => {
+    if (kit.beat.busy || factQueue[0] !== item) return;
+    const entered = parseInt(val, 10);
+    if (entered === item.card.answer) {
+      showMakeTenBridge = false;
+      if (item.missedThisCard) {
+        sfx.playSparkle();
+        factTone = 'good';
+        factFeedback = `Nice fix! ${item.card.a} + ${item.card.b} = ${item.card.answer}. Returns 2 cards later.`;
+      } else {
+        factMastered++;
+        factStreak++;
+        sfx.playGoldenCrit();
+        const bonus = factStreak >= 3 ? 12 : 8;
+        ctx.awardGems(bonus, `Fact ${item.card.a}+${item.card.b}`);
+        factTone = 'gold';
+        factFeedback = `Clean mastery (+${bonus} Gems)! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
+      }
+      solveWithBeat(() => {
+        factQueue.shift();
+        if (item.missedThisCard) {
+          const insertIdx = Math.min(2, factQueue.length);
+          factQueue.splice(insertIdx, 0, {
+            card: item.card,
+            secondChance: true,
+            missedThisCard: false,
+          });
+        }
+        factTurn++;
+        if (factQueue.length === 0) {
+          const alreadyDone = isStage1Done();
+          ctx.updateState((s) => ({
+            ...s,
+            dailyBoards: {
+              ...s.dailyBoards,
+              arena3: { ...s.dailyBoards.arena3, flashcardsDone: true },
+            },
+          }));
+          if (!alreadyDone) ctx.awardBlocks(10, '+6 Challenger Deck');
+          const starRes = ctx.completeArena(3);
+          if (starRes.newlyAwarded) {
+            ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
           } else {
-            sfx.playRewindShield();
-            item.missedThisCard = true;
-            factStreak = 0;
-            showMakeTenBridge = true;
-            factTone = 'warn';
-            const big = Math.max(item.card.a, item.card.b);
-            const small = Math.min(item.card.a, item.card.b);
-            const need = 10 - big;
-            factFeedback =
-              item.card.answer > 10 && need > 0
-                ? `Use the Make-10 Bridge: move ${need} from ${small} to fill 10, then add what is left.`
-                : `Check the Ten-Frame dots and try again.`;
-            ctx.updateState((s) =>
-              logMathFactSlip(s, `${item.card.a} + ${item.card.b}`, item.card.answer),
-            );
-            render();
+            ctx.toast('+6 Deck mastered! Block-Shatter unlocked.', 'gold');
           }
-        },
+        } else {
+          sfx.playGlideIn();
+        }
       });
-      factMount.appendChild(activeKeypad.element);
+      return;
     }
 
-    const expMount = container.querySelector<HTMLElement>('[data-mount="expanded-keypad"]');
-    if (expMount && activeStage === '2' && data.expandedProblems[expIdx]) {
+    sfx.playRewindShield();
+    item.missedThisCard = true;
+    factStreak = 0;
+    showMakeTenBridge = true;
+    factTone = 'warn';
+    const big = Math.max(item.card.a, item.card.b);
+    const small = Math.min(item.card.a, item.card.b);
+    const need = 10 - big;
+    factFeedback =
+      item.card.answer > 10 && need > 0
+        ? `Use the Make-10 Bridge: move ${need} from ${small} to fill 10, then add what is left.`
+        : `Check the Ten-Frame dots and try again.`;
+    ctx.updateState((s) => logMathFactSlip(s, `${item.card.a} + ${item.card.b}`, item.card.answer));
+    slipWithBeat('.fact-main-col');
+  };
+
+  const submitExpanded = (problemIdx: number, val: string) => {
+    const prob = data.expandedProblems[problemIdx];
+    if (!prob || kit.beat.busy || problemIdx !== expIdx) return;
+    if (expStep === 'shatter-a' || expStep === 'shatter-b' || expStep === 'bundle') {
+      sfx.playSoftBoing();
+      expTone = 'neutral';
+      expFeedback =
+        expStep === 'bundle'
+          ? 'Tap the glowing "Bundle 10 Ones -> 1 Ten" button first.'
+          : 'Tap the glowing number block to shatter it first.';
+      render();
+      return;
+    }
+    const aT = Math.floor(prob.a / 10) * 10;
+    const aO = prob.a % 10;
+    const bT = Math.floor(prob.b / 10) * 10;
+    const bO = prob.b % 10;
+    const rawTens = aT + bT;
+    const rawOnes = aO + bO;
+    const finalSum = prob.a + prob.b;
+
+    const entered = parseInt(val, 10);
+    let expected = 0;
+    if (expStep === 'split-a-tens') expected = aT;
+    else if (expStep === 'split-a-ones') expected = aO;
+    else if (expStep === 'split-b-tens') expected = bT;
+    else if (expStep === 'split-b-ones') expected = bO;
+    else if (expStep === 'sum-tens') expected = rawTens;
+    else if (expStep === 'sum-ones') expected = rawOnes;
+    else if (expStep === 'final-sum') expected = finalSum;
+
+    if (entered !== expected) {
+      sfx.playRewindShield();
+      expTone = 'warn';
+      ctx.updateState((s) => logExpandedFormSlip(s));
+      if (expStep === 'split-a-tens' || expStep === 'split-b-tens') {
+        const targetNum = expStep === 'split-a-tens' ? prob.a : prob.b;
+        expFeedback = `The tens digit in ${targetNum} stands for ${Math.floor(targetNum / 10)} tens (${Math.floor(targetNum / 10)}0).`;
+      } else {
+        expFeedback = `Rewind Shield: Count the Ten-Pillars and Ones carefully and try again.`;
+      }
+      slipWithBeat('.shatter-workspace');
+      return;
+    }
+
+    sfx.playSparkle();
+    expTone = 'good';
+    keypad.current()?.setValue('');
+    if (expStep === 'split-a-tens') {
+      expStep = 'split-a-ones';
+      expFeedback = `Yes! ${aT} tens. Now enter the ones in ${prob.a}.`;
+    } else if (expStep === 'split-a-ones') {
+      expStep = 'shatter-a';
+      expFeedback = `${prob.a} = ${aT} + ${aO}. Tap block ${prob.a} to shatter it!`;
+    } else if (expStep === 'split-b-tens') {
+      expStep = 'split-b-ones';
+      expFeedback = `Yes! ${bT} tens. Now enter the ones in ${prob.b}.`;
+    } else if (expStep === 'split-b-ones') {
+      expStep = 'shatter-b';
+      expFeedback = `${prob.b} = ${bT} + ${bO}. Tap block ${prob.b} to shatter it!`;
+    } else if (expStep === 'sum-tens') {
+      tensSumDone = true;
+      expStep = 'sum-ones';
+      expFeedback = `${aT} + ${bT} = ${rawTens}. Now add the Ones (${aO} + ${bO}).`;
+    } else if (expStep === 'sum-ones') {
+      onesSumDone = true;
+      expStep = rawOnes >= 10 ? 'bundle' : 'final-sum';
+      expFeedback =
+        rawOnes >= 10
+          ? `${aO} + ${bO} = ${rawOnes}. Tap Bundle 10 Ones -> 1 Ten!`
+          : `${aO} + ${bO} = ${rawOnes}. Now combine Tens + Ones.`;
+    } else if (expStep === 'final-sum') {
+      sfx.playGoldenCrit();
+      ctx.awardGems(20, `Expanded Form ${prob.a}+${prob.b}`);
+      expFeedback = `${prob.a} + ${prob.b} = ${finalSum}. Cleanly solved!`;
+      solveWithBeat(() => {
+        if (expIdx + 1 >= data.expandedProblems.length) {
+          expIdx++;
+          const alreadyDone = isStage2Done();
+          ctx.updateState((s) => ({
+            ...s,
+            dailyBoards: {
+              ...s.dailyBoards,
+              arena3: { ...s.dailyBoards.arena3, expandedDone: true },
+            },
+          }));
+          if (!alreadyDone) ctx.awardBlocks(10, 'Block-Shatter Expanded Form');
+          const starRes = ctx.completeArena(3);
+          if (starRes.newlyAwarded) {
+            ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
+          } else {
+            ctx.toast('Expanded Form mastered! Number Line unlocked.', 'gold');
+          }
+        } else {
+          initExpandedProblem(expIdx + 1);
+          expFeedback = `Next block ready — take your time.`;
+          expTone = 'good';
+          sfx.playGlideIn();
+        }
+      });
+      return;
+    }
+    // Micro-step inside one problem: a short calm settle (no mash-through)
+    kit.beat.run(BEAT_MS.settle, render);
+    render();
+  };
+
+  const submitNumberLine = (problemIdx: number, val: string) => {
+    const st = data.storyProblems[problemIdx];
+    if (!st || kit.beat.busy || problemIdx !== storyIdx) return;
+    const entered = parseInt(val, 10);
+    if (entered === st.targetAnswer) {
+      sfx.playGoldenCrit();
+      ctx.awardGems(22, `Number Line: ${st.title}`);
+      nlTone = 'good';
+      nlFeedback = `${st.targetAnswer} — you crossed the Snow-Bridge!`;
+      solveWithBeat(() => {
+        if (storyIdx + 1 >= data.storyProblems.length) {
+          storyIdx++;
+          const alreadyDone = isStage3Done();
+          ctx.updateState((s) => ({
+            ...s,
+            dailyBoards: {
+              ...s.dailyBoards,
+              arena3: { ...s.dailyBoards.arena3, numberLineDone: true },
+            },
+          }));
+          if (!alreadyDone) ctx.awardBlocks(10, 'Open Number Line Stories');
+          const starRes = ctx.completeArena(3);
+          if (starRes.newlyAwarded) {
+            ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
+          }
+        } else {
+          initStoryProblem(storyIdx + 1);
+          sfx.playGlideIn();
+        }
+      });
+      return;
+    }
+    sfx.playRewindShield();
+    nlTone = 'warn';
+    nlFeedback = `Rewind Shield: ${st.hint}`;
+    slipWithBeat('.nl-workspace');
+  };
+
+  const syncKeypads = () => {
+    if (activeStage === '1' && factQueue[0]) {
+      const item = factQueue[0];
+      keypad.sync('[data-mount="fact-keypad"]', `fact-${factTurn}`, () =>
+        createTouchKeypad({
+          label: 'Type the Sum',
+          placeholder: '?',
+          maxDigits: 2,
+          submitLabel: 'Check Sum',
+          onSubmit: (val) => submitFact(item, val),
+        }),
+      );
+      return;
+    }
+
+    if (activeStage === '2' && data.expandedProblems[expIdx]) {
       const prob = data.expandedProblems[expIdx];
       const aT = Math.floor(prob.a / 10) * 10;
       const aO = prob.a % 10;
       const bT = Math.floor(prob.b / 10) * 10;
       const bO = prob.b % 10;
-      const rawTens = aT + bT;
-      const rawOnes = aO + bO;
-      const finalSum = prob.a + prob.b;
-
-      const labelMap: Partial<Record<ExpandedSubStep, string>> = {
+      const labelMap: Record<ExpandedSubStep, string> = {
         'split-a-tens': `Tens in ${prob.a}`,
         'split-a-ones': `Ones in ${prob.a}`,
+        'shatter-a': `Tap block ${prob.a} first`,
         'split-b-tens': `Tens in ${prob.b}`,
         'split-b-ones': `Ones in ${prob.b}`,
+        'shatter-b': `Tap block ${prob.b} first`,
         'sum-tens': `${aT} + ${bT} = ?`,
         'sum-ones': `${aO} + ${bO} = ?`,
+        bundle: 'Bundle 10 Ones first',
         'final-sum': `${prob.a} + ${prob.b} = ?`,
       };
-
-      activeKeypad = createTouchKeypad({
-        label: labelMap[expStep] ?? 'Enter Number',
-        placeholder: '?',
-        maxDigits: 3,
-        submitLabel: 'Check',
-        onSubmit: (val) => {
-          const entered = parseInt(val, 10);
-          let expected = 0;
-          if (expStep === 'split-a-tens') expected = aT;
-          else if (expStep === 'split-a-ones') expected = aO;
-          else if (expStep === 'split-b-tens') expected = bT;
-          else if (expStep === 'split-b-ones') expected = bO;
-          else if (expStep === 'sum-tens') expected = rawTens;
-          else if (expStep === 'sum-ones') expected = rawOnes;
-          else if (expStep === 'final-sum') expected = finalSum;
-
-          if (entered === expected) {
-            sfx.playSparkle();
-            expTone = 'good';
-            if (expStep === 'split-a-tens') {
-              expStep = 'split-a-ones';
-              expFeedback = `Yes! ${aT} tens. Now enter the ones in ${prob.a}.`;
-            } else if (expStep === 'split-a-ones') {
-              expStep = 'shatter-a';
-              expFeedback = `${prob.a} = ${aT} + ${aO}. Tap block ${prob.a} to shatter it!`;
-            } else if (expStep === 'split-b-tens') {
-              expStep = 'split-b-ones';
-              expFeedback = `Yes! ${bT} tens. Now enter the ones in ${prob.b}.`;
-            } else if (expStep === 'split-b-ones') {
-              expStep = 'shatter-b';
-              expFeedback = `${prob.b} = ${bT} + ${bO}. Tap block ${prob.b} to shatter it!`;
-            } else if (expStep === 'sum-tens') {
-              tensSumDone = true;
-              expStep = 'sum-ones';
-              expFeedback = `${aT} + ${bT} = ${rawTens}. Now add the Ones (${aO} + ${bO}).`;
-            } else if (expStep === 'sum-ones') {
-              onesSumDone = true;
-              expStep = rawOnes >= 10 ? 'bundle' : 'final-sum';
-              expFeedback =
-                rawOnes >= 10
-                  ? `${aO} + ${bO} = ${rawOnes}. Tap Bundle 10 Ones -> 1 Ten!`
-                  : `${aO} + ${bO} = ${rawOnes}. Now combine Tens + Ones.`;
-            } else if (expStep === 'final-sum') {
-              sfx.playGoldenCrit();
-              ctx.awardGems(20, `Expanded Form ${prob.a}+${prob.b}`);
-              if (expIdx + 1 >= data.expandedProblems.length) {
-                expIdx++;
-                const alreadyDone = isStage2Done();
-                ctx.updateState((s) => ({
-                  ...s,
-                  dailyBoards: {
-                    ...s.dailyBoards,
-                    arena3: { ...s.dailyBoards.arena3, expandedDone: true },
-                  },
-                }));
-                if (!alreadyDone) ctx.awardBlocks(10, 'Block-Shatter Expanded Form');
-                const starRes = ctx.completeArena(3);
-                if (starRes.newlyAwarded) {
-                  ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
-                } else {
-                  ctx.toast('Expanded Form mastered! Number Line unlocked.', 'gold');
-                }
-              } else {
-                initExpandedProblem(expIdx + 1);
-                expFeedback = `Cleanly solved! Next block ready.`;
-                expTone = 'good';
-              }
-            }
-            render();
-          } else {
-            sfx.playRewindShield();
-            expTone = 'warn';
-            ctx.updateState((s) => logExpandedFormSlip(s));
-            if (expStep === 'split-a-tens' || expStep === 'split-b-tens') {
-              const targetNum = expStep === 'split-a-tens' ? prob.a : prob.b;
-              expFeedback = `The tens digit in ${targetNum} stands for ${Math.floor(targetNum / 10)} tens (${Math.floor(targetNum / 10)}0).`;
-            } else {
-              expFeedback = `Rewind Shield: Count the Ten-Pillars and Ones carefully and try again.`;
-            }
-            render();
-          }
-        },
-      });
-      expMount.appendChild(activeKeypad.element);
+      const problemIdx = expIdx;
+      const ctrl = keypad.sync('[data-mount="expanded-keypad"]', `exp-${problemIdx}`, () =>
+        createTouchKeypad({
+          label: labelMap[expStep],
+          placeholder: '?',
+          maxDigits: 3,
+          submitLabel: 'Check',
+          onSubmit: (val) => submitExpanded(problemIdx, val),
+        }),
+      );
+      ctrl?.setLabel(labelMap[expStep]);
+      return;
     }
 
-    const nlMount = container.querySelector<HTMLElement>('[data-mount="nl-keypad"]');
-    if (nlMount && activeStage === '3' && coachUnlocked && data.storyProblems[storyIdx]) {
-      const st = data.storyProblems[storyIdx];
-      activeKeypad = createTouchKeypad({
-        label: 'Final Answer',
-        placeholder: '?',
-        maxDigits: 3,
-        submitLabel: 'Submit',
-        onSubmit: (val) => {
-          const entered = parseInt(val, 10);
-          if (entered === st.targetAnswer) {
-            sfx.playGoldenCrit();
-            ctx.awardGems(22, `Number Line: ${st.title}`);
-            if (storyIdx + 1 >= data.storyProblems.length) {
-              storyIdx++;
-              const alreadyDone = isStage3Done();
-              ctx.updateState((s) => ({
-                ...s,
-                dailyBoards: {
-                  ...s.dailyBoards,
-                  arena3: { ...s.dailyBoards.arena3, numberLineDone: true },
-                },
-              }));
-              if (!alreadyDone) ctx.awardBlocks(10, 'Open Number Line Stories');
-              const starRes = ctx.completeArena(3);
-              if (starRes.newlyAwarded) {
-                ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
-              }
-            } else {
-              initStoryProblem(storyIdx + 1);
-            }
-            render();
-          } else {
-            sfx.playRewindShield();
-            nlTone = 'warn';
-            nlFeedback = `Rewind Shield: ${st.hint}`;
-            render();
-          }
-        },
-      });
-      nlMount.appendChild(activeKeypad.element);
+    if (activeStage === '3' && coachUnlocked && data.storyProblems[storyIdx]) {
+      const problemIdx = storyIdx;
+      keypad.sync('[data-mount="nl-keypad"]', `nl-${problemIdx}`, () =>
+        createTouchKeypad({
+          label: 'Final Answer',
+          placeholder: '?',
+          maxDigits: 3,
+          submitLabel: 'Submit',
+          onSubmit: (val) => submitNumberLine(problemIdx, val),
+        }),
+      );
+      return;
     }
 
-    wireEvents();
+    keypad.sync('', null, () => null as never);
   };
 
   const gotoStage = (next: StageKey) => {
     if (next === '2' && !isStage1Done()) return;
     if (next === '3' && (!isStage1Done() || !isStage2Done())) return;
+    if (next === activeStage) return;
+    kit.beat.cancel();
+    solved = false;
     activeStage = next;
     sfx.playTap();
     render();
   };
 
-  const wireEvents = () => {
-    container.querySelector('[data-action="close"]')?.addEventListener('click', () => {
-      sfx.playTap();
-      ctx.closeArena();
-    });
+  // ---- Delegated events (bound once per arena open) ----
+  kit.on('click', '[data-action="close"]', () => {
+    sfx.playTap();
+    ctx.closeArena();
+  });
 
-    container.querySelector('[data-action="focus-toggle-sfx"]')?.addEventListener('click', () => {
-      ctx.toggleSfx();
-      render();
-    });
+  kit.on('click', '[data-action="focus-toggle-sfx"]', () => {
+    ctx.toggleSfx();
+    render();
+  });
 
-    container.querySelectorAll<HTMLButtonElement>('[data-focus-step]').forEach((btn) => {
-      btn.addEventListener('click', () => gotoStage(btn.dataset.focusStep as StageKey));
-    });
+  kit.on('click', '[data-focus-step]', (btn) => gotoStage(btn.dataset.focusStep as StageKey));
+  kit.on('click', '[data-goto-stage]', (btn) => gotoStage(btn.dataset.gotoStage as StageKey));
 
-    container.querySelectorAll<HTMLButtonElement>('[data-goto-stage]').forEach((btn) => {
-      btn.addEventListener('click', () => gotoStage(btn.dataset.gotoStage as StageKey));
-    });
+  kit.on('click', '[data-action="toggle-ten-frame"]', () => {
+    showTenFrame = !showTenFrame;
+    sfx.playTap();
+    render();
+  });
 
-    container.querySelector('[data-action="toggle-ten-frame"]')?.addEventListener('click', () => {
-      showTenFrame = !showTenFrame;
-      sfx.playTap();
-      render();
-    });
+  kit.on('click', '[data-action="shatter-a"]', () => {
+    const prob = data.expandedProblems[expIdx];
+    if (!prob || expStep !== 'shatter-a' || kit.beat.busy) return;
+    sfx.playBlockShatter();
+    aShattered = true;
+    aJustShattered = true;
+    expStep = prob.guidedModel ? 'shatter-b' : 'split-b-tens';
+    expTone = 'good';
+    expFeedback = prob.guidedModel
+      ? `Shattered ${prob.a} into ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Now tap ${prob.b}!`
+      : `Shattered ${prob.a}! Now enter the Tens inside ${prob.b}.`;
+    kit.beat.run(BEAT_MS.settle, render);
+    render();
+  });
 
-    container.querySelector('[data-action="shatter-a"]')?.addEventListener('click', () => {
-      const prob = data.expandedProblems[expIdx];
-      if (!prob || expStep !== 'shatter-a') return;
-      sfx.playBlockShatter();
-      aShattered = true;
-      aJustShattered = true;
-      expStep = prob.guidedModel ? 'shatter-b' : 'split-b-tens';
-      expTone = 'good';
-      expFeedback = prob.guidedModel
-        ? `Shattered ${prob.a} into ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Now tap ${prob.b}!`
-        : `Shattered ${prob.a}! Now enter the Tens inside ${prob.b}.`;
-      render();
-    });
+  kit.on('click', '[data-action="shatter-b"]', () => {
+    const prob = data.expandedProblems[expIdx];
+    if (!prob || expStep !== 'shatter-b' || kit.beat.busy) return;
+    sfx.playBlockShatter();
+    bShattered = true;
+    bJustShattered = true;
+    expStep = 'sum-tens';
+    expTone = 'good';
+    expFeedback = `Both blocks shattered! Add the Ten-Pillars first.`;
+    kit.beat.run(BEAT_MS.settle, render);
+    render();
+  });
 
-    container.querySelector('[data-action="shatter-b"]')?.addEventListener('click', () => {
-      const prob = data.expandedProblems[expIdx];
-      if (!prob || expStep !== 'shatter-b') return;
-      sfx.playBlockShatter();
-      bShattered = true;
-      bJustShattered = true;
-      expStep = 'sum-tens';
-      expTone = 'good';
-      expFeedback = `Both blocks shattered! Add the Ten-Pillars first.`;
-      render();
-    });
+  kit.on('click', '[data-action="bundle-ten"]', () => {
+    if (expStep !== 'bundle' || kit.beat.busy) return;
+    sfx.playBundleTen();
+    bundled = true;
+    expStep = 'final-sum';
+    expTone = 'good';
+    expFeedback = `10 Ones bundled into 1 new Ten! Now type the final sum.`;
+    kit.beat.run(BEAT_MS.settle, render);
+    render();
+  });
 
-    container.querySelector('[data-action="bundle-ten"]')?.addEventListener('click', () => {
-      if (expStep !== 'bundle') return;
-      sfx.playBundleTen();
-      bundled = true;
-      expStep = 'final-sum';
-      expTone = 'good';
-      expFeedback = `10 Ones bundled into 1 new Ten! Now type the final sum.`;
-      render();
-    });
+  kit.on('change', '[data-ppw]', (el) => {
+    const sel = el as unknown as HTMLSelectElement;
+    const key = sel.dataset.ppw as 'whole' | 'p1' | 'p2';
+    ppwSelected[key] = sel.value;
+    ppwVerified = false;
+    sfx.playTap();
+    render();
+  });
 
-    container.querySelectorAll<HTMLSelectElement>('[data-ppw]').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        const key = sel.dataset.ppw as 'whole' | 'p1' | 'p2';
-        ppwSelected[key] = sel.value;
-        ppwVerified = false;
-      });
-    });
+  kit.on('click', '[data-action="check-ppw"]', () => {
+    const st = data.storyProblems[storyIdx];
+    if (!st || kit.beat.busy) return;
+    const expectedWhole = st.missingRole === 'whole' ? '?' : String(st.whole);
+    const expectedParts =
+      st.missingRole === 'whole'
+        ? [String(st.part1), String(st.part2)].sort()
+        : [String(st.part1), '?'].sort();
+    const chosenParts = [ppwSelected.p1, ppwSelected.p2].sort();
 
-    container.querySelector('[data-action="check-ppw"]')?.addEventListener('click', () => {
-      const st = data.storyProblems[storyIdx];
-      if (!st) return;
-      const expectedWhole = st.missingRole === 'whole' ? '?' : String(st.whole);
-      const expectedParts =
-        st.missingRole === 'whole'
-          ? [String(st.part1), String(st.part2)].sort()
-          : [String(st.part1), '?'].sort();
-      const chosenParts = [ppwSelected.p1, ppwSelected.p2].sort();
-
-      if (
-        ppwSelected.whole === expectedWhole &&
-        chosenParts[0] === expectedParts[0] &&
-        chosenParts[1] === expectedParts[1]
-      ) {
-        sfx.playSparkle();
-        ppwVerified = true;
-        nlTone = 'good';
-        nlFeedback = `Spot-on map! Retell your plan aloud to Coach to unlock the bridge.`;
-      } else {
-        sfx.playRewindShield();
-        ppwVerified = false;
-        nlTone = 'warn';
-        nlFeedback =
-          st.missingRole === 'whole'
-            ? `Combining two groups to find the total means WHOLE is "?".`
-            : `We already know the starting total (${st.whole}) as WHOLE, so one PART is "?".`;
-      }
-      render();
-    });
-
-    container.querySelector('[data-action="coach-unlock"]')?.addEventListener('click', () => {
-      if (!ppwVerified) return;
-      sfx.playBeaconIgnite();
-      coachUnlocked = true;
+    if (
+      ppwSelected.whole === expectedWhole &&
+      chosenParts[0] === expectedParts[0] &&
+      chosenParts[1] === expectedParts[1]
+    ) {
+      sfx.playSparkle();
+      ppwVerified = true;
       nlTone = 'good';
-      nlFeedback = `Snow-Bridge unlocked! Hop cleanly to the answer, then enter it.`;
+      nlFeedback = `Spot-on map! Retell your plan aloud to Coach to unlock the bridge.`;
       render();
-    });
-
-    container.querySelectorAll<HTMLButtonElement>('[data-hop]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const delta = Number(btn.dataset.hop);
-        if (!Number.isFinite(delta) || delta === 0) return;
-        const next = Math.max(0, Math.min(120, nlCurrent + delta));
-        if (next === nlCurrent) return;
-        sfx.playTap();
-        nlHops.push({
-          from: nlCurrent,
-          to: next,
-          label: delta > 0 ? `+${delta}` : `${delta}`,
-        });
-        nlCurrent = next;
-        render();
-      });
-    });
-
-    container.querySelector('[data-action="reset-hops"]')?.addEventListener('click', () => {
-      const st = data.storyProblems[storyIdx];
-      if (!st) return;
-      sfx.playTap();
-      nlCurrent = st.startValue;
-      nlHops = [];
+    } else {
+      sfx.playRewindShield();
+      ppwVerified = false;
+      nlTone = 'warn';
+      nlFeedback =
+        st.missingRole === 'whole'
+          ? `Combining two groups to find the total means WHOLE is "?".`
+          : `We already know the starting total (${st.whole}) as WHOLE, so one PART is "?".`;
+      kit.beat.run(BEAT_MS.slip);
       render();
+      replayClass(container.querySelector('.ppw-gate-box'), 'wobble');
+    }
+  });
+
+  kit.on('click', '[data-action="coach-unlock"]', () => {
+    if (!ppwVerified || kit.beat.busy) return;
+    sfx.playBeaconIgnite();
+    coachUnlocked = true;
+    nlTone = 'good';
+    nlFeedback = `Snow-Bridge unlocked! Hop cleanly to the answer, then enter it.`;
+    render();
+  });
+
+  kit.on('click', '[data-hop]', (btn) => {
+    if (kit.beat.busy) return;
+    const delta = Number(btn.dataset.hop);
+    if (!Number.isFinite(delta) || delta === 0) return;
+    const next = Math.max(0, Math.min(120, nlCurrent + delta));
+    if (next === nlCurrent) return;
+    sfx.playWoodTap(Math.abs(delta) >= 10 ? 2 : 0);
+    nlHops.push({
+      from: nlCurrent,
+      to: next,
+      label: delta > 0 ? `+${delta}` : `${delta}`,
     });
-  };
+    nlCurrent = next;
+    render();
+  });
+
+  kit.on('click', '[data-action="reset-hops"]', () => {
+    const st = data.storyProblems[storyIdx];
+    if (!st || kit.beat.busy) return;
+    sfx.playTap();
+    nlCurrent = st.startValue;
+    nlHops = [];
+    render();
+  });
 
   render();
 
   return {
     destroy: () => {
-      cleanupKeypad();
+      keypad.destroy();
+      kit.destroy();
     },
   };
 }

@@ -44,6 +44,10 @@ export interface VoxelEngineTelemetry {
   pointLightCount: number;
   patrolVerified: boolean;
   cutawayOpen: boolean;
+  /** True while the live render loop is paused behind a glass overlay */
+  renderPaused: boolean;
+  /** Auto-quality FPS guard step (0 = none, 1 = smooth shadows/DPR, 2 = Tablet Cozy fallback) */
+  autoSmoothStep: AutoSmoothStep;
 }
 
 export interface QaProjectedPoint {
@@ -80,6 +84,13 @@ export interface VoxelEngineQaSceneSnapshot {
   readonly emotes: { readonly hearts: number; readonly stars: number; readonly particles: number };
   readonly crownVisible: boolean;
   readonly mosaicPixels: string;
+  /** Smart render-pause state (paused behind a glass overlay; rafScheduled false once the backdrop is frozen) */
+  readonly render: {
+    readonly paused: boolean;
+    readonly rafScheduled: boolean;
+    readonly frames: number;
+    readonly autoSmoothStep: AutoSmoothStep;
+  };
   readonly camera: {
     readonly x: number;
     readonly y: number;
@@ -472,6 +483,388 @@ export function resolveQualityTier(setting: QualityTierSetting): ResolvedQuality
   return setting;
 }
 
+// ---------------------------------------------------------------------------
+// GPU diagnostics (pure helpers — no WebGL needed to test them)
+// ---------------------------------------------------------------------------
+
+export interface GpuInfo {
+  /** Clean, human-readable device name, e.g. "NVIDIA GeForce RTX 2060" */
+  readonly renderer: string;
+  /** Clean vendor name, e.g. "NVIDIA" (may be empty when the browser hides it) */
+  readonly vendor: string;
+  /** Integrated / iGPU (Intel UHD/Iris/HD, AMD "Radeon Graphics" / Vega / 780M-style APUs) */
+  readonly integrated: boolean;
+  /** CPU software rasterizer (SwiftShader, llvmpipe, Microsoft Basic Render Driver) */
+  readonly software: boolean;
+  /** Raw renderer string as reported by the browser */
+  readonly raw: string;
+}
+
+export const UNKNOWN_GPU_NAME = 'Unknown GPU';
+
+/** Minimal slice of a WebGL context needed to read the renderer strings. */
+export interface GpuStringSource {
+  getExtension(name: string): unknown;
+  getParameter(pname: number): unknown;
+}
+
+const GL_VENDOR = 0x1f00;
+const GL_RENDERER = 0x1f01;
+const UNMASKED_VENDOR_WEBGL = 0x9245;
+const UNMASKED_RENDERER_WEBGL = 0x9246;
+
+/** Fully guarded read of the WebGL renderer/vendor strings (extension may be missing or getParameter may throw). */
+export function readGpuStrings(gl: GpuStringSource | null | undefined): { renderer: string; vendor: string } {
+  let renderer = '';
+  let vendor = '';
+  if (!gl) return { renderer, vendor };
+  const asText = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+  try {
+    const ext = gl.getExtension('WEBGL_debug_renderer_info') as
+      | { UNMASKED_RENDERER_WEBGL?: number; UNMASKED_VENDOR_WEBGL?: number }
+      | null
+      | undefined;
+    if (ext) {
+      renderer = asText(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL ?? UNMASKED_RENDERER_WEBGL));
+      vendor = asText(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL ?? UNMASKED_VENDOR_WEBGL));
+    }
+  } catch {
+    // Extension blocked / deprecated — fall through to the plain RENDERER string
+  }
+  // Firefox (and privacy-hardened browsers) expose the sanitized device name on RENDERER directly
+  if (!renderer) {
+    try {
+      renderer = asText(gl.getParameter(GL_RENDERER));
+    } catch {
+      renderer = '';
+    }
+  }
+  if (!vendor) {
+    try {
+      vendor = asText(gl.getParameter(GL_VENDOR));
+    } catch {
+      vendor = '';
+    }
+  }
+  return { renderer, vendor };
+}
+
+const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|software rasterizer|software adapter|mesa offscreen/i;
+
+/** True when the renderer string is a CPU software rasterizer. */
+export function isSoftwareGpu(raw: string): boolean {
+  return SOFTWARE_GPU_RE.test(raw);
+}
+
+/**
+ * Strips ANGLE wrapper noise from a renderer string:
+ * "ANGLE (NVIDIA, NVIDIA GeForce RTX 2060 (0x00001F08) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "NVIDIA GeForce RTX 2060"
+ */
+export function cleanGpuRendererName(raw: string): string {
+  let s = (raw || '').trim();
+  if (!s) return UNKNOWN_GPU_NAME;
+  if (/swiftshader/i.test(s)) return 'SwiftShader (software renderer)';
+  if (/llvmpipe/i.test(s)) return 'llvmpipe (software renderer)';
+  if (/lavapipe/i.test(s)) return 'lavapipe (software renderer)';
+
+  const angle = /^ANGLE\s*\((.*)\)\s*$/i.exec(s);
+  if (angle) {
+    const parts = angle[1].split(/,\s+/);
+    // ANGLE (<vendor>, <device>, <backend>) — keep the device part
+    if (parts.length >= 3) s = parts.slice(1, -1).join(', ');
+    else if (parts.length === 2) s = parts[1];
+    else s = parts[0];
+  }
+
+  s = s
+    .replace(/\bANGLE Metal Renderer:\s*/i, '')
+    .replace(/\(0x[0-9a-f]+\)/gi, '')
+    .replace(/\bDirect3D\s?\d+\w*/gi, '')
+    .replace(/\bD3D\d+\w*/gi, '')
+    .replace(/\b[vp]s_\d_\d\b/gi, '')
+    .replace(/\bOpenGL(?:\s+ES)?(?:\s+\d+(?:\.\d+)*)?(?:\s+core)?\b/gi, '')
+    .replace(/\bVulkan\s+\d+(?:\.\d+)*/gi, '')
+    .replace(/\((?:R|TM)\)|®|™/gi, '')
+    .replace(/^Mesa\s+/i, '')
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/[\s,]+$/, '')
+    .trim();
+  return s || UNKNOWN_GPU_NAME;
+}
+
+/** "Google Inc. (NVIDIA)" -> "NVIDIA"; plain vendor strings pass through trimmed. */
+export function cleanGpuVendorName(rawVendor: string, rawRenderer = ''): string {
+  const v = (rawVendor || '').trim();
+  const wrapped = /\(([^()]+)\)\s*$/.exec(v);
+  if (wrapped) return wrapped[1].trim();
+  const angle = /^ANGLE\s*\(([^,]+),/i.exec(rawRenderer.trim());
+  if ((!v || /^(google inc\.?|webkit|mozilla)$/i.test(v)) && angle) return angle[1].trim();
+  return v;
+}
+
+/**
+ * Integrated-GPU heuristic. Apple M-series, mobile GPUs (Mali/Adreno/PowerVR) and every discrete
+ * NVIDIA / AMD RX / Intel Arc A-B series card count as "fine" so parents are never nagged needlessly.
+ */
+export function isIntegratedGpu(raw: string): boolean {
+  const s = (raw || '').replace(/\((?:R|TM)\)|®|™/gi, ' ').replace(/\s+/g, ' ');
+  if (!s.trim() || isSoftwareGpu(s) || /\bapple\b/i.test(s)) return false;
+  if (/\bintel\b/i.test(s)) {
+    // Discrete Intel Arc carries a model number (A380, A770, B580); Meteor Lake "Arc Graphics" is an iGPU
+    return !/\bArc\b[^,]*\b[AB]\d{3}\b/i.test(s);
+  }
+  if (/\b(amd|radeon|ati)\b/i.test(s)) {
+    if (/\bRX\b|\bPro\b|\bFirePro\b|\bInstinct\b|\bR[579]\s?\d{3}\b|\bHD\s?\d{4}\b|\bVII\b/i.test(s)) return false;
+    if (/\bRadeon\s+Graphics\b/i.test(s)) return true; // "AMD Radeon(TM) Graphics" — APU without a model number
+    if (/\bVega\s*\d{1,2}\b/i.test(s)) return true; // Vega 3/6/7/8/10/11 iGPU (discrete Vega 56/64 carry "RX")
+    if (/\bRadeon\s+\d{3}M\b/i.test(s)) return true; // Radeon 680M / 780M / 890M APUs
+    return false;
+  }
+  return false;
+}
+
+export function classifyGpu(rawRenderer: string, rawVendor = ''): GpuInfo {
+  const raw = (rawRenderer || '').trim();
+  const software = isSoftwareGpu(raw);
+  return {
+    renderer: cleanGpuRendererName(raw),
+    vendor: cleanGpuVendorName(rawVendor, raw),
+    integrated: !software && isIntegratedGpu(raw),
+    software,
+    raw,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Smart render-pause controller (owns requestAnimationFrame for the engine)
+// ---------------------------------------------------------------------------
+
+export interface FrameScheduler {
+  request(cb: (now: number) => void): number;
+  cancel(id: number): void;
+  now(): number;
+}
+
+const browserFrameScheduler: FrameScheduler = {
+  request: (cb) => requestAnimationFrame(cb),
+  cancel: (id) => cancelAnimationFrame(id),
+  now: () => performance.now(),
+};
+
+/** Longest a paused loop keeps running to let a camera glide / roof slide land before freezing the backdrop. */
+export const RENDER_PAUSE_MAX_SETTLE_MS = 2500;
+const MAX_FRAME_DT = 0.05;
+
+/**
+ * Live render loop with a "smart pause" for glass overlays.
+ *
+ * - Running: one rAF per frame, frame(dt) updates + renders.
+ * - setPaused(true): the loop keeps ticking only while `isSettling()` reports an in-flight camera glide
+ *   (bounded by `maxSettleMs`), then renders ONE final clean backdrop frame and stops scheduling rAF.
+ * - requestFrame(): while paused, renders a single fresh still frame (resize, progress/mosaic change)
+ *   — or resumes settling if a new glide began.
+ * - setPaused(false): resumes immediately; the clock is re-based so dt never jumps after a long pause.
+ */
+export class RenderLoopController {
+  private readonly frame: (dt: number, now: number) => void;
+  private readonly scheduler: FrameScheduler;
+  private readonly isSettling: () => boolean;
+  private readonly maxSettleMs: number;
+  private rafId: number | null = null;
+  private active = false;
+  private paused = false;
+  private settleDeadline = 0;
+  private lastTime = 0;
+  private generation = 0;
+  private frames = 0;
+
+  constructor(
+    frame: (dt: number, now: number) => void,
+    opts: { scheduler?: FrameScheduler; isSettling?: () => boolean; maxSettleMs?: number } = {},
+  ) {
+    this.frame = frame;
+    this.scheduler = opts.scheduler ?? browserFrameScheduler;
+    this.isSettling = opts.isSettling ?? (() => false);
+    this.maxSettleMs = opts.maxSettleMs ?? RENDER_PAUSE_MAX_SETTLE_MS;
+  }
+
+  /** (Re)starts the loop. Honours the current pause state: paused => one backdrop frame (+ settle) then stop. */
+  public start(): void {
+    this.stop();
+    this.active = true;
+    this.lastTime = this.scheduler.now();
+    this.settleDeadline = this.lastTime + this.maxSettleMs;
+    this.schedule();
+  }
+
+  /** Hard stop (tier teardown / dispose). */
+  public stop(): void {
+    if (this.rafId !== null) this.scheduler.cancel(this.rafId);
+    this.rafId = null;
+    this.active = false;
+    this.generation++;
+  }
+
+  public setPaused(paused: boolean): void {
+    if (paused) {
+      this.paused = true;
+      this.settleDeadline = this.scheduler.now() + this.maxSettleMs;
+    } else {
+      this.paused = false;
+    }
+    // Pause: draw at least one more (fresh) backdrop frame. Resume: restart the live loop immediately.
+    this.wake();
+  }
+
+  /** While paused, render one fresh still frame (no-op while the live loop is already running). */
+  public requestFrame(): void {
+    if (!this.paused) return;
+    this.settleDeadline = this.scheduler.now() + this.maxSettleMs;
+    this.wake();
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
+  /** True while a requestAnimationFrame callback is scheduled. */
+  public isScheduled(): boolean {
+    return this.rafId !== null;
+  }
+
+  public getFrameCount(): number {
+    return this.frames;
+  }
+
+  private wake(): void {
+    if (!this.active || this.rafId !== null) return;
+    // Re-base the clock so the first frame after a pause never sees a giant dt
+    this.lastTime = this.scheduler.now();
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.rafId === null) this.rafId = this.scheduler.request(this.tick);
+  }
+
+  private tick = (now: number): void => {
+    this.rafId = null;
+    if (!this.active) return;
+    const gen = this.generation;
+    const dt = Math.min(MAX_FRAME_DT, Math.max(0, (now - this.lastTime) / 1000));
+    this.lastTime = now;
+    try {
+      this.frames++;
+      this.frame(dt, now);
+    } finally {
+      // frame() may have restarted/stopped the loop (tier reboot) — that call owns scheduling now
+      if (gen === this.generation && this.active) {
+        const keepGoing =
+          !this.paused || (this.isSettling() && this.scheduler.now() < this.settleDeadline);
+        if (keepGoing) this.schedule();
+      }
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Auto-smooth FPS guard (pure; fed with frame timestamps)
+// ---------------------------------------------------------------------------
+
+export type AutoSmoothStep = 0 | 1 | 2;
+
+export const AUTO_SMOOTH_FPS_THRESHOLD = 28;
+export const AUTO_SMOOTH_SUSTAIN_MS = 3000;
+export const AUTO_SMOOTH_SHADOW_MAP = 1024;
+export const AUTO_SMOOTH_MAX_DPR = 1.25;
+
+/**
+ * Watches frame timestamps on the Hub and escalates when FPS stays below the threshold:
+ *   step 1 ("smooth"): shadow map 2048 -> 1024 + pixel ratio clamp 1.25
+ *   step 2: fall back to the Tablet Cozy tier
+ * FPS is measured over a sliding 1 s window; the window must stay below threshold for `sustainMs`
+ * continuously. Ineligible frames (paused / overlay / hidden tab) and long gaps reset the measurement,
+ * so paused time can never count as low FPS.
+ */
+export class AutoSmoothFpsGuard {
+  private readonly threshold: number;
+  private readonly sustainMs: number;
+  private readonly windowMs: number;
+  private readonly maxGapMs: number;
+  private samples: number[] = [];
+  private measureStart: number | null = null;
+  private lowSince: number | null = null;
+  private step: AutoSmoothStep = 0;
+  private lastFps = 0;
+
+  constructor(opts: { thresholdFps?: number; sustainMs?: number; windowMs?: number; maxGapMs?: number } = {}) {
+    this.threshold = opts.thresholdFps ?? AUTO_SMOOTH_FPS_THRESHOLD;
+    this.sustainMs = opts.sustainMs ?? AUTO_SMOOTH_SUSTAIN_MS;
+    this.windowMs = opts.windowMs ?? 1000;
+    this.maxGapMs = opts.maxGapMs ?? 1000;
+  }
+
+  /**
+   * Feed one frame. Returns the step that was newly triggered by this frame (1 or 2), else 0.
+   * `eligible` = Hub visible and live (not paused, no overlay, tab visible, Auto + Ultra tier).
+   */
+  public sample(now: number, eligible: boolean): AutoSmoothStep {
+    if (!eligible || this.step >= 2) {
+      this.resetMeasurement();
+      return 0;
+    }
+    const prev = this.samples.length > 0 ? this.samples[this.samples.length - 1] : null;
+    if (prev !== null && (now - prev > this.maxGapMs || now < prev)) {
+      // Long gap (tab hidden / resumed / debugger) — never counts as a slow frame
+      this.resetMeasurement();
+    }
+    if (this.measureStart === null) this.measureStart = now;
+    this.samples.push(now);
+    while (this.samples.length > 0 && now - this.samples[0] > this.windowMs) this.samples.shift();
+
+    // Need one full measurement window first (a single hitch right after resume is not evidence)
+    if (now - this.measureStart < this.windowMs || this.samples.length < 2) return 0;
+
+    const span = now - this.samples[0];
+    this.lastFps = span > 0 ? ((this.samples.length - 1) * 1000) / span : 0;
+    if (this.lastFps >= this.threshold) {
+      this.lowSince = null;
+      return 0;
+    }
+    // The low stretch began where the (already slow) measurement window began
+    if (this.lowSince === null) this.lowSince = this.samples[0];
+    if (now - this.lowSince >= this.sustainMs) {
+      this.step = (this.step + 1) as AutoSmoothStep;
+      // The next step needs its own fresh sustained window after this mitigation lands
+      this.resetMeasurement();
+      return this.step;
+    }
+    return 0;
+  }
+
+  public getStep(): AutoSmoothStep {
+    return this.step;
+  }
+
+  public getMeasuredFps(): number {
+    return this.lastFps;
+  }
+
+  /** Full reset (tier reboot / quality setting change). */
+  public reset(): void {
+    this.step = 0;
+    this.lastFps = 0;
+    this.resetMeasurement();
+  }
+
+  private resetMeasurement(): void {
+    this.samples = [];
+    this.lowSince = null;
+    this.measureStart = null;
+  }
+}
+
 export class VoxelEngine {
   private container: HTMLElement;
   private callbacks: VoxelEngineCallbacks;
@@ -543,8 +936,13 @@ export class VoxelEngine {
   private fallbackHotspots: { arenaIndex: number; x: number; y: number; r: number; label: string; icon: string; color: string }[] = [];
   private fallbackFireworks: Canvas2DFirework[] = [];
 
-  private rafId: number | null = null;
-  private lastTime = 0;
+  /** Owns requestAnimationFrame: live loop on the Hub, one clean backdrop frame behind glass overlays. */
+  private loop = new RenderLoopController((dt, now) => this.renderFrame(dt, now), {
+    isSettling: () => this.isCameraSettling(),
+  });
+  /** Auto-quality FPS guard: step 1 = smooth (1024 shadows + DPR 1.25), step 2 = Tablet Cozy fallback. */
+  private fpsGuard = new AutoSmoothFpsGuard();
+  private gpuInfo: GpuInfo | null = null;
   private elapsed = 0;
   private pointerDownPos = { x: 0, y: 0 };
   private raycaster = new THREE.Raycaster();
@@ -614,6 +1012,100 @@ export class VoxelEngine {
       pointLightCount: t?.pointLightCount ?? 0,
       patrolVerified: this.island?.patrolGraph.verified ?? false,
       cutawayOpen: this.cutawayOpen,
+      renderPaused: this.loop.isPaused(),
+      autoSmoothStep: this.fpsGuard.getStep(),
+    };
+  }
+
+  /**
+   * Smart render-pause behind glass overlays (Arena Focus Studios, Quests, Sanctuary, Chapters, Settings).
+   * Paused: the loop finishes any in-flight camera glide (e.g. focusLandmark, bounded by
+   * RENDER_PAUSE_MAX_SETTLE_MS), renders one clean backdrop frame and stops scheduling rAF.
+   * Unpaused: the live loop resumes immediately with a re-based clock (no animation jump).
+   */
+  public setOverlayPaused(paused: boolean): void {
+    // Behind frosted glass a camera glide is barely visible but costs every frame of the card's
+    // entrance animation on a laptop iGPU: land it instantly, render ONE clean frame, then freeze.
+    if (paused) this.landCameraNow();
+    // Re-pausing while already paused (overlay -> overlay hand-off) still refreshes the backdrop once
+    this.loop.setPaused(paused);
+  }
+
+  /** Lands any in-flight camera glide / wheel zoom at its destination immediately. */
+  private landCameraNow(): void {
+    if (!this.camera || !this.controls) return;
+    if (this.camLerpPos && this.camLerpTarget) {
+      this.camera.position.copy(this.camLerpPos);
+      this.controls.target.copy(this.camLerpTarget);
+      this.camLerpPos = null;
+      this.camLerpTarget = null;
+    }
+    if (this.zoomTargetGoal) {
+      this.controls.target.copy(this.zoomTargetGoal);
+      this.zoomTargetGoal = null;
+    }
+    if (this.zoomGoal !== null) {
+      const offset = this.tmpVec.copy(this.camera.position).sub(this.controls.target);
+      this.camera.position.copy(this.controls.target).addScaledVector(offset.normalize(), this.zoomGoal);
+      this.zoomGoal = null;
+    }
+    // (A roof slide keeps its short, bounded settle: the roof mesh only moves while cutawayT animates.)
+    this.controls.update();
+  }
+
+  /** Read-only: true while the engine is render-paused behind an overlay. */
+  public isRenderPaused(): boolean {
+    return this.loop.isPaused();
+  }
+
+  /** Read-only: true while a requestAnimationFrame callback is scheduled (false once the paused backdrop is frozen). */
+  public isRenderLoopScheduled(): boolean {
+    return this.loop.isScheduled();
+  }
+
+  /** Read-only GPU diagnostics (WEBGL_debug_renderer_info, fully guarded). */
+  public getGpuInfo(): GpuInfo {
+    if (!this.gpuInfo && this.renderer) {
+      this.gpuInfo = this.probeGpuInfo(this.renderer.getContext());
+    }
+    if (!this.gpuInfo) {
+      // 2D Safe tier: briefly probe a throwaway context, then release it
+      try {
+        const canvas = document.createElement('canvas');
+        const gl = (canvas.getContext('webgl2') ?? canvas.getContext('webgl')) as WebGLRenderingContext | null;
+        if (gl) {
+          this.gpuInfo = this.probeGpuInfo(gl);
+          (gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null)?.loseContext?.();
+        }
+      } catch {
+        // No WebGL at all
+      }
+    }
+    return this.gpuInfo ?? classifyGpu('', '');
+  }
+
+  private probeGpuInfo(gl: GpuStringSource | null): GpuInfo | null {
+    const { renderer, vendor } = readGpuStrings(gl);
+    return renderer ? classifyGpu(renderer, vendor) : null;
+  }
+
+  /** True while a camera glide / wheel zoom / roof slide is still landing (paused loop keeps ticking until done). */
+  private isCameraSettling(): boolean {
+    if (this.activeTier === '2d-safe') return false;
+    return (
+      this.camLerpPos !== null ||
+      this.zoomGoal !== null ||
+      this.zoomTargetGoal !== null ||
+      this.cutawayT !== (this.cutawayOpen ? 1 : 0)
+    );
+  }
+
+  private renderQaState(): VoxelEngineQaSceneSnapshot['render'] {
+    return {
+      paused: this.loop.isPaused(),
+      rafScheduled: this.loop.isScheduled(),
+      frames: this.loop.getFrameCount(),
+      autoSmoothStep: this.fpsGuard.getStep(),
     };
   }
 
@@ -643,6 +1135,7 @@ export class VoxelEngine {
         emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
         crownVisible: this.completedArenas.size >= 5,
         mosaicPixels: this.mosaicPixels,
+        render: this.renderQaState(),
         camera: emptyCam,
       };
     }
@@ -658,6 +1151,7 @@ export class VoxelEngine {
         emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
         crownVisible: false,
         mosaicPixels: this.mosaicPixels,
+        render: this.renderQaState(),
         camera: emptyCam,
       };
     }
@@ -743,6 +1237,7 @@ export class VoxelEngine {
       },
       crownVisible: this.island.crownGroup.visible,
       mosaicPixels: this.mosaicPixels,
+      render: this.renderQaState(),
       camera: {
         x: Math.round(cam.position.x * 100) / 100,
         y: Math.round(cam.position.y * 100) / 100,
@@ -756,6 +1251,8 @@ export class VoxelEngine {
 
   public setQualityTier(setting: QualityTierSetting): void {
     this.qualitySetting = setting;
+    // An explicit parent choice always starts the Auto FPS guard over from a clean slate
+    this.fpsGuard.reset();
     const target = resolveQualityTier(setting);
     if (target !== this.activeTier) {
       this.bootTier(target);
@@ -765,6 +1262,7 @@ export class VoxelEngine {
   public setSkyMode(mode: SkyMode): void {
     this.skyMode = mode;
     this.applySkyAppearance();
+    this.loop.requestFrame();
   }
 
   public syncProgress(state: {
@@ -785,6 +1283,8 @@ export class VoxelEngine {
       this.buildTerrace?.syncBlocks(this.placedBlocks);
     }
     this.applyProgressToScene();
+    // Paused behind a glass overlay: refresh the static backdrop once (lit spires, crown, pets)
+    this.loop.requestFrame();
   }
 
   public setBuildMode(active: boolean): void {
@@ -815,6 +1315,7 @@ export class VoxelEngine {
   public updateMosaic(pixels: string): void {
     this.mosaicPixels = pixels;
     this.island?.easelCanvasRef.updateFromGrid(pixels);
+    this.loop.requestFrame();
   }
 
   public focusLandmark(arenaIndex: number): void {
@@ -897,6 +1398,9 @@ export class VoxelEngine {
     this.zoomTargetGoal = null;
     this.viewIsHero = false;
     this.targetIsHero = false;
+    // Paused behind an overlay (e.g. Quests -> Arena hand-off): land instantly, render one fresh backdrop frame
+    if (this.loop.isPaused()) this.landCameraNow();
+    this.loop.requestFrame();
   }
 
   private computeHeroPose(): { pos: THREE.Vector3; target: THREE.Vector3 } | null {
@@ -913,10 +1417,8 @@ export class VoxelEngine {
   }
 
   private teardownRenderer(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.loop.stop();
+    this.gpuInfo = null;
     this.controls?.dispose();
     this.controls = null;
     this.island?.dispose();
@@ -993,7 +1495,7 @@ export class VoxelEngine {
 
     if (tier === '2d-safe') {
       this.init2DSafeCanvas();
-      this.startLoop();
+      this.loop.start();
       return;
     }
 
@@ -1005,7 +1507,7 @@ export class VoxelEngine {
       this.activeTier = '2d-safe';
       this.init2DSafeCanvas();
     }
-    this.startLoop();
+    this.loop.start();
   }
 
   /** Adds an atmosphere/FX object to the scene and counts its draw batches honestly. */
@@ -1030,7 +1532,9 @@ export class VoxelEngine {
 
     const renderer = new THREE.WebGLRenderer({
       antialias: ultra,
-      powerPreference: ultra ? 'high-performance' : 'low-power',
+      // Always ask for the discrete GPU on dual-GPU laptops (Tablet Cozy included — it is also the
+      // Auto FPS-guard fallback on desktops, where a low-power hint would pin the weaker iGPU)
+      powerPreference: 'high-performance',
       alpha: false,
     });
     const maxDpr = ultra ? 2 : 1.25;
@@ -2276,6 +2780,8 @@ export class VoxelEngine {
       this.fallbackCanvas.width = width;
       this.fallbackCanvas.height = height;
     }
+    // Resizing clears the drawing buffer — while paused behind an overlay, paint one fresh backdrop frame
+    this.loop.requestFrame();
   };
 
   // =========================================================================
@@ -2520,26 +3026,55 @@ export class VoxelEngine {
     }
   }
 
-  private startLoop(): void {
-    this.lastTime = performance.now();
-    const tick = (now: number) => {
-      if (this.disposed) return;
-      this.rafId = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, (now - this.lastTime) / 1000);
-      this.lastTime = now;
-      this.elapsed += dt;
+  /** One engine frame, driven by the RenderLoopController (live, settling, or a single paused still). */
+  private renderFrame(dt: number, now: number): void {
+    if (this.disposed) return;
+    this.elapsed += dt;
 
-      if (this.activeTier === '2d-safe') {
-        this.render2DSafe(dt);
-        return;
-      }
+    if (this.activeTier === '2d-safe') {
+      this.render2DSafe(dt);
+      return;
+    }
 
-      this.updateThreeScene(dt);
-      if (this.renderer && this.scene && this.camera) {
-        this.renderer.render(this.scene, this.camera);
+    this.updateThreeScene(dt);
+    if (this.renderer && this.scene && this.camera) {
+      this.renderer.render(this.scene, this.camera);
+    }
+    this.runAutoSmoothGuard(now);
+  }
+
+  /**
+   * Auto quality only, Ultra tier only: sustained < 28 fps on the live Hub (not paused, no overlay,
+   * tab visible) for 3 s => step 1 smooth (shadow map 1024 + DPR <= 1.25); sustained again => Tablet Cozy.
+   */
+  private runAutoSmoothGuard(now: number): void {
+    if (this.qualitySetting !== 'auto' || this.activeTier !== 'ultra-4k') return;
+    const visible = typeof document === 'undefined' || document.visibilityState !== 'hidden';
+    const step = this.fpsGuard.sample(now, visible && !this.loop.isPaused());
+    if (step === 1) {
+      this.applyAutoSmoothStep();
+    } else if (step === 2) {
+      // Same Tablet Cozy LOD the parent can pick by hand; qualitySetting stays 'auto'
+      this.bootTier('tablet-cozy');
+    }
+  }
+
+  private applyAutoSmoothStep(): void {
+    const light = this.dirLight;
+    if (light && light.castShadow && light.shadow.mapSize.x > AUTO_SMOOTH_SHADOW_MAP) {
+      light.shadow.mapSize.set(AUTO_SMOOTH_SHADOW_MAP, AUTO_SMOOTH_SHADOW_MAP);
+      // Drop the old 2048 target so three re-allocates it at the new size on the next shadow pass
+      light.shadow.map?.dispose();
+      light.shadow.map = null;
+    }
+    const renderer = this.renderer;
+    if (renderer) {
+      const capped = Math.min(window.devicePixelRatio || 1, AUTO_SMOOTH_MAX_DPR);
+      if (renderer.getPixelRatio() > capped) {
+        renderer.setPixelRatio(capped);
+        this.handleResize();
       }
-    };
-    this.rafId = requestAnimationFrame(tick);
+    }
   }
 
   private updateThreeScene(dt: number): void {

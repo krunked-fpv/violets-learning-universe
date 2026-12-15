@@ -24,11 +24,12 @@ export function renderFocusBar(opts: FocusBarOptions): string {
   const pet =
     opts.ctx.cartridge.pets.find((p) => p.id === state.activePetId) ?? opts.ctx.cartridge.pets[0];
 
-  const centerHtml =
-    opts.steps && opts.steps.length > 0
+  const stepList = opts.steps ?? [];
+  const hasSteps = stepList.length > 0;
+  const centerHtml = hasSteps
       ? `
       <div class="focus-stepper" role="group" aria-label="${opts.title} Progress">
-        ${opts.steps
+        ${stepList
           .map((step, i) => {
             const isCurrent = step.id === opts.activeStepId;
             const stateClass = isCurrent
@@ -74,7 +75,7 @@ export function renderFocusBar(opts: FocusBarOptions): string {
 
       <div class="focus-center">
         ${centerHtml}
-        <div class="focus-sub-caption">${opts.title}</div>
+        ${hasSteps ? `<div class="focus-sub-caption">${opts.title}</div>` : ''}
       </div>
 
       <div class="focus-right">

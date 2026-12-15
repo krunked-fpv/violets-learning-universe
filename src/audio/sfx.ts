@@ -485,6 +485,54 @@ class SfxEngine {
     fall.forEach((n, i) => this.bell(n, 0.7, 0.035, t + 0.35 + i * 0.11, BELL_PARTIALS, 0.5));
   }
 
+  // =========================================================================
+  // Guided ASMR flow cues (Pass 4): calm, tactile, never rushed
+  // =========================================================================
+
+  /** Warm kalimba/celesta tine for Champion Check steps: C5 -> E5 -> G5 ascending triad. */
+  public playChampionStep(stepIdx: number): void {
+    const triad = [523.25, 659.25, 783.99];
+    const f = triad[Math.max(0, Math.min(triad.length - 1, stepIdx))];
+    this.bell(f, 1.2, 0.07, 0, XYLO_PARTIALS, 0.38);
+    // Soft celesta octave shimmer a breath later
+    this.bell(f * 2, 0.7, 0.022, 0.045, BELL_PARTIALS, 0.45);
+    if (stepIdx >= triad.length - 1) {
+      // Completed triad: let the whole C major chord bloom gently
+      for (const n of triad) this.bell(n, 1.6, 0.03, 0.32, XYLO_PARTIALS, 0.5);
+    }
+  }
+
+  /** Soft felt "un-tick" when a Champion step is unchecked. */
+  public playSoftUntick(): void {
+    this.tone(392, 0.16, { type: 'triangle', peak: 0.045, endFreq: 330, attack: 0.01, lowpass: 1100, wet: 0.15 });
+  }
+
+  /** Gentle wooden tap for the Shoulder -> Elbow -> Wrist arm-tap wave (pitch rises per joint). */
+  public playWoodTap(jointIdx = 0): void {
+    const pitch = [520, 620, 740][Math.max(0, Math.min(2, jointIdx))];
+    this.tone(pitch, 0.06, { type: 'triangle', peak: 0.06, endFreq: pitch * 0.82, attack: 0.001, lowpass: 2000, wet: 0.12 });
+    this.noise(0.02, { peak: 0.03, filter: 'bandpass', freq: pitch * 3, q: 3, wet: 0.06 });
+  }
+
+  /** Crystal-forge success: glowing hopper hum + resonant chime + sparkle dust. */
+  public playCrystalForge(): void {
+    this.tone(261.63, 0.5, { type: 'triangle', peak: 0.04, attack: 0.06, lowpass: 900, wet: 0.3 });
+    this.bell(1046.5, 1.3, 0.07, 0.03, BELL_PARTIALS, 0.45);
+    this.bell(1568.0, 1.0, 0.04, 0.12, BELL_PARTIALS, 0.5);
+    this.noise(0.5, { peak: 0.018, filter: 'highpass', freq: 5200, attack: 0.08, wet: 0.5, delay: 0.05 });
+  }
+
+  /** A softer rubber boing for a wrong bin (gentler than the Rewind Shield). */
+  public playSoftBoing(): void {
+    this.tone(294, 0.38, { peak: 0.06, endFreq: 247, attack: 0.02, vibrato: { depth: 22, rate: 8 }, lowpass: 1000, wet: 0.16 });
+  }
+
+  /** Airy glide-in whisper as the next card floats into place. */
+  public playGlideIn(): void {
+    this.noise(0.32, { peak: 0.014, filter: 'bandpass', freq: 700, endFreq: 2200, q: 0.8, attack: 0.12, wet: 0.35 });
+    this.bell(1318.5, 0.45, 0.018, 0.16, XYLO_PARTIALS, 0.45);
+  }
+
   public playFireworkPop(): void {
     this.noise(0.05, { peak: 0.05, filter: 'lowpass', freq: 1400, wet: 0.2 });
     this.tone(420, 0.09, { peak: 0.07, endFreq: 960, wet: 0.2 });

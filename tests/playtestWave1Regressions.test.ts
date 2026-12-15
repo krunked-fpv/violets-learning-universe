@@ -397,11 +397,14 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
       toast: () => {},
     });
 
+    // Pass 4: each solved card holds a calm guided beat (input locked) before the next glides in
+    vi.useFakeTimers();
     const submitNumber = (digits: string) => {
       for (const ch of digits) {
         host.querySelector<HTMLButtonElement>(`[data-key="${ch}"]`)?.click();
       }
       host.querySelector<HTMLButtonElement>('[data-key="submit"]')?.click();
+      vi.advanceTimersByTime(900);
     };
 
     // Card 1 (8+2=10) -> pass, Card 2 (3+6=9) -> pass, Card 3 (7+7=14) -> deliberate miss (12) triggers Make-10 Bridge
@@ -414,6 +417,7 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
     expect(title).toContain('10 + 4 = ?');
     expect(title).not.toContain('= 14');
     mounted.destroy?.();
+    vi.useRealTimers();
 
     // 2) TopHud 5/5 Frostcrystal Crown banner displays 30+ Min Free Creative Time
     const appEl = document.createElement('div');
