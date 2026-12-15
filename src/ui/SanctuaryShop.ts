@@ -1,5 +1,5 @@
 import { sfx } from '../audio/sfx';
-import type { UniverseState } from '../state/storage';
+import { WARDROBE_LABELS, WARDROBE_ORDER, nextWardrobeUnlock, type UniverseState, type WardrobeId } from '../state/storage';
 import { CHAPTER_REGISTRY } from '../weeks/registry';
 import type { WeeklyCartridge } from '../weeks/types';
 import { icon, petPortrait, type IconName } from './icons';
@@ -24,10 +24,15 @@ export interface SanctuaryShopCallbacks {
   onUnlockDecor: (decorId: string, cost: number) => void;
   /** v2.5 Wave B: wear / take off the claimed Frostcrystal Crown (only offered once the Vault is claimed). */
   onToggleCrown?: () => void;
+  /** v3.0 Pillar 3: put on / take off a Wardrobe cosmetic won from a Sky-Crate. */
+  onToggleWardrobe?: (id: WardrobeId) => void;
   /** Which shelf tab opens first (defaults to Pets). */
   initialTab?: ShopTab;
   onClose: () => void;
 }
+
+const WARDROBE_ICON: Record<WardrobeId, IconName> = { cape: 'cape', hat: 'wizardHat', wings: 'wings' };
+const WARDROBE_TINT: Record<WardrobeId, string> = { cape: '#a78bfa', hat: '#c4b5fd', wings: '#f472b6' };
 
 const DECOR_ICON_MAP: Record<string, IconName> = {
   lanterns: 'sparkle',
@@ -144,6 +149,35 @@ export function mountSanctuaryShop(
         </div>
       `;
 
+    // v3.0 Pillar 3 Wearable Wardrobe: one compact switch tile per Sky-Crate cosmetic. Locked ones
+    // tease how to earn them; the very next prize is called out so the order is never a surprise.
+    const nextPrize = nextWardrobeUnlock(state);
+    const wardrobeTiles = WARDROBE_ORDER.map((id) => {
+      const label = WARDROBE_LABELS[id];
+      if (!state.wardrobeUnlocked.includes(id)) {
+        return `
+        <div class="shelf-tile wardrobe-tile is-locked" data-role="wardrobe-locked" data-wardrobe-tile="${id}">
+          <span class="shop-emblem" style="--emblem-color:#94a3b8;">${icon('lock', 17)}</span>
+          <span class="shelf-tile-text">
+            <strong>${label}</strong>
+            <small class="shop-sub">${id === nextPrize ? 'Next Sky-Crate prize' : 'Sky-Crate prize'}</small>
+          </span>
+        </div>`;
+      }
+      const worn = state.wardrobeEquipped.includes(id);
+      return `
+        <div class="shelf-tile wardrobe-tile ${worn ? 'is-worn' : ''}" data-wardrobe-tile="${id}">
+          <span class="shop-emblem" style="--emblem-color:${WARDROBE_TINT[id]};">${icon(WARDROBE_ICON[id], 19)}</span>
+          <span class="shelf-tile-text">
+            <strong>${label}</strong>
+            <small class="shop-sub">${worn ? 'Wearing' : 'In the wardrobe'}</small>
+          </span>
+          <button type="button" class="wardrobe-toggle" role="switch" aria-checked="${worn}" aria-label="Wear the ${label}" data-wardrobe="${id}">
+            <span class="toggle-switch ${worn ? 'is-on' : ''}" aria-hidden="true"><span class="toggle-knob"></span></span>
+          </button>
+        </div>`;
+    }).join('');
+
     const decorTiles = cb.cartridge.decor
       .map((dec) => {
         const owned = state.unlockedDecor.includes(dec.id);
@@ -182,6 +216,7 @@ export function mountSanctuaryShop(
 
     return `
       ${crownTile}
+      <div class="shelf-grid wardrobe-shelf" role="group" aria-label="Violet's wardrobe">${wardrobeTiles}</div>
       <div class="shelf-subhead">
         <span>${icon('sparkle', 14, 'icon-gold')} Island Decor</span>
         <span class="tabular-num">${state.unlockedDecor.length} / ${cb.cartridge.decor.length}</span>
@@ -309,6 +344,17 @@ export function mountSanctuaryShop(
       sfx.playSparkle();
       cb.onToggleCrown?.();
       render();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-wardrobe]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.wardrobe as WardrobeId;
+        if (!cb.getState().wardrobeUnlocked.includes(id)) return;
+        sfx.playSparkle();
+        cb.onToggleWardrobe?.(id);
+        render();
+        container.querySelector<HTMLButtonElement>(`[data-wardrobe="${id}"]`)?.focus();
+      });
     });
 
     if (focusTab) container.querySelector<HTMLButtonElement>(`[data-shop-tab="${activeTab}"]`)?.focus();

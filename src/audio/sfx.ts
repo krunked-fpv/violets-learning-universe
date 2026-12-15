@@ -490,6 +490,37 @@ class SfxEngine {
     }
   }
 
+  /**
+   * v3.0 Pillar 3 — Sky-Crate. `hit` 0 is the crate touching down on the plaza (soft thump +
+   * sparkle); 1 and 2 are the rising chime-crunch of a cracking parcel; 3 is the shatter: a
+   * splintering crunch under a bright ascending fanfare.
+   */
+  public playSkyCrate(hit: number): void {
+    if (hit <= 0) {
+      this.thock(0, 96);
+      this.noise(0.16, { peak: 0.05, filter: 'lowpass', freq: 900, endFreq: 220, wet: 0.1 });
+      [1318.5, 1760].forEach((f, i) => this.bell(f, 0.5, 0.035, 0.06 + i * 0.07));
+      return;
+    }
+    const step = Math.min(3, hit);
+    const hz = [587.33, 739.99, 880][step - 1];
+    this.thock(0, 118 + step * 22);
+    // The crunch: a short bright crackle that opens up a little more with every hit
+    this.noise(0.09 + step * 0.03, { peak: 0.07 + step * 0.012, filter: 'bandpass', freq: 2400 + step * 500, endFreq: 520, q: 0.9, wet: 0.12 });
+    this.bell(hz, 0.5, 0.062, 0.02);
+    this.bell(hz * 1.5, 0.42, 0.034, 0.07);
+    if (step === 3) {
+      this.playBlockMine();
+      this.noise(0.34, { delay: 0.03, peak: 0.06, filter: 'highpass', freq: 3200, wet: 0.2 });
+      [880, 1108.73, 1318.5, 1760, 2217.46].forEach((f, i) => this.bell(f, 0.9, 0.05, 0.08 + i * 0.062));
+    }
+  }
+
+  /** A new Wardrobe cosmetic unlocked: a warm three-note sparkle rise. */
+  public playWardrobeUnlock(): void {
+    [783.99, 1046.5, 1318.5, 1568].forEach((f, i) => this.bell(f, 1.0, 0.05, 0.34 + i * 0.09, XYLO_PARTIALS, 0.45));
+  }
+
   public playHearth(): void {
     this.noise(0.52,{ peak: 0.018, filter: 'lowpass', freq: 580, wet: 0.04 });
     for (const delay of [0,0.16,0.19]) this.noise(0.032,{

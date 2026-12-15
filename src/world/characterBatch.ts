@@ -49,9 +49,30 @@ export const VIOLET_PALETTE = {
   wingMid: 0xf472b6,
   wingTip: 0xfbcfe8,
   wingCyan: 0x9be7ff,
+  // v3.0 Pillar 3 Wearable Wardrobe (distinct hexes: nothing here collides with her base outfit)
+  capeRoyal: 0x5b2fb8,
+  capeDeep: 0x43208f,
+  capeGold: 0xffc94d,
+  capeStar: 0xffe27a,
+  hatLavender: 0xb79cff,
+  hatDeep: 0x8f6fe6,
+  hatStar: 0xfff6b0,
 } as const;
 
 const P = VIOLET_PALETTE;
+const WING_SHIMMER = new THREE.Color(0xffffff);
+
+/** v3.0 Pillar 3 — which Sky-Crate cosmetics Violet is wearing (the Crown keeps its own flag). */
+export interface WardrobeLook {
+  cape: boolean;
+  hat: boolean;
+  wings: boolean;
+}
+
+/** Wearable parts actually drawn on the last update (QA + tests). */
+export interface WardrobeShown extends WardrobeLook {
+  crown: boolean;
+}
 
 /** Chibi head: an oversized skin block the hair, face and crown hug. Spans y 12..21, z ±4.5. */
 function buildHead(cube: Cube, body: THREE.Object3D): void {
@@ -147,6 +168,41 @@ function buildCrown(cube: Cube, crown: THREE.Object3D): void {
   }
 }
 
+/**
+ * Starlight Cape: a royal-purple mantle on the shoulders and two hinged panels (so it can sway
+ * and stream), lined in deep violet, hemmed and scattered with star-gold.
+ */
+function buildCape(cube: Cube, mantle: THREE.Object3D, upper: THREE.Object3D, lower: THREE.Object3D): void {
+  cube(mantle, P.capeRoyal, 0, 12.35, -0.2, 8.2, 0.9, 6.0);
+  cube(mantle, P.capeGold, 0, 12.3, 3.0, 1.3, 1.3, 0.4); // star clasp at the collar
+  cube(mantle, P.capeStar, 0, 12.3, 3.2, 0.6, 0.6, 0.3);
+  cube(upper, P.capeRoyal, 0, -2.4, -0.2, 8.6, 5.0, 0.8);
+  cube(upper, P.capeDeep, 0, -2.4, 0.3, 8.0, 4.6, 0.4);
+  cube(upper, P.capeStar, -2.2, -1.6, -0.66, 1.0, 1.0, 0.2);
+  cube(upper, P.capeStar, 1.9, -3.2, -0.66, 0.8, 0.8, 0.2);
+  cube(lower, P.capeRoyal, 0, -2.2, -0.2, 9.6, 4.6, 0.8);
+  cube(lower, P.capeDeep, 0, -2.2, 0.3, 9.0, 4.2, 0.4);
+  cube(lower, P.capeGold, 0, -4.7, -0.2, 9.9, 0.8, 0.95); // star-gold hem
+  cube(lower, P.capeStar, 0.3, -1.6, -0.66, 1.2, 1.2, 0.2);
+  cube(lower, P.capeStar, -2.9, -3.0, -0.66, 0.7, 0.7, 0.2);
+  cube(lower, P.capeStar, 3.1, -2.6, -0.66, 0.7, 0.7, 0.2);
+}
+
+/** Star-Wizard Hat: wide brim, gold band + star buckle, a bent lavender cone and a glowing star tip. */
+function buildWizardHat(cube: Cube, hat: THREE.Object3D, star: THREE.Object3D): void {
+  cube(hat, P.hatDeep, 0, 0.35, 0, 13.4, 0.7, 12.4);
+  cube(hat, P.hatLavender, 0, 0.8, 0, 11, 0.5, 10);
+  cube(hat, P.capeGold, 0, 1.5, 0, 8.4, 1.1, 7.8);
+  cube(hat, P.capeStar, 0, 1.5, 3.95, 1.2, 1.2, 0.3);
+  cube(hat, P.hatLavender, 0.2, 3.1, 0, 7.2, 2.2, 6.8);
+  cube(hat, P.hatDeep, 0.6, 5.1, -0.1, 5.4, 2.0, 5.2);
+  cube(hat, P.hatLavender, 1.3, 6.9, -0.2, 3.8, 1.8, 3.8);
+  cube(hat, P.hatDeep, 2.3, 8.4, -0.3, 2.4, 1.5, 2.4);
+  cube(star, P.hatStar, 0, 0, 0, 1.5, 1.5, 1.0);
+  cube(star, P.hatStar, 0, 0, 0, 2.9, 0.6, 0.6);
+  cube(star, P.hatStar, 0, 0, 0, 0.6, 2.9, 0.6);
+}
+
 /** First-person chibi sleeve + hand + glowing miniature Frostcrystal Lantern (lower-left). */
 function buildFpLeftArm(cube: Cube, arm: THREE.Object3D): void {
   // Puffy pastel-pink sleeve + cuff + chibi forearm/hand reaching forward into the 88 deg FoV
@@ -224,6 +280,17 @@ export class CharacterBatch {
   private heldColor = new THREE.Color();
   private pickaxe = new THREE.Group();
   private crown = new THREE.Group();
+  // v3.0 Pillar 3 Wearable Wardrobe: cape + hat live in this same shared instanced batch (0 new batches)
+  private capeMantle = new THREE.Group();
+  private cape = new THREE.Group();
+  private capeLower = new THREE.Group();
+  private hat = new THREE.Group();
+  private hatStar = new THREE.Group();
+  private wear = new Map<THREE.Object3D, keyof WardrobeLook>();
+  private look: WardrobeLook = { cape: false, hat: false, wings: false };
+  private shown: WardrobeShown = { crown: false, cape: false, hat: false, wings: false };
+  private capeSwing = 0;
+  private wingTint = new THREE.Color();
   private hearth = new THREE.Group();
   // 1st-person viewmodel rigs (camera-space arms + world-space look-down legs)
   private fpCamRig = new THREE.Group();
@@ -270,6 +337,19 @@ export class CharacterBatch {
     }
     body.add(this.crown);
     buildCrown(cube, this.crown);
+    // Wardrobe: Starlight Cape (shoulder mantle + two swaying panels) and the tilted Star-Wizard Hat
+    body.add(this.capeMantle, this.cape, this.hat);
+    this.cape.add(this.capeLower);
+    this.cape.position.set(0, 12 * unit, -3 * unit);
+    this.capeLower.position.set(0, -4.9 * unit, 0);
+    buildCape(cube, this.capeMantle, this.cape, this.capeLower);
+    this.hat.add(this.hatStar);
+    this.hat.position.set(0, 22.3 * unit, -0.4 * unit);
+    this.hat.rotation.set(-0.1, 0, -0.2);
+    this.hatStar.position.set(3.3 * unit, 9.8 * unit, -0.3 * unit);
+    buildWizardHat(cube, this.hat, this.hatStar);
+    for (const pivot of [this.capeMantle, this.cape, this.capeLower]) this.wear.set(pivot, 'cape');
+    for (const pivot of [this.hat, this.hatStar]) this.wear.set(pivot, 'hat');
     const hand = this.limbs[1];
     hand.add(this.pickaxe);
     buildPickaxe(cube,this.pickaxe);
@@ -348,6 +428,27 @@ export class CharacterBatch {
     this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, color.setHex(b.color)));
   }
 
+  /** v3.0 Pillar 3 — put Sky-Crate cosmetics on / take them off (applied on the next update). */
+  setWardrobe(look: Partial<WardrobeLook>): void {
+    const hadWings = this.look.wings;
+    this.look = { ...this.look, ...look };
+    if (hadWings && !this.look.wings) {
+      // Hand the shimmer back: glide-only wings keep their plain sculpted colours
+      const color = new THREE.Color();
+      this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, color.setHex(b.color)));
+      if (this.wingsMesh.instanceColor) this.wingsMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  get wardrobe(): Readonly<WardrobeLook> {
+    return this.look;
+  }
+
+  /** Which wearables were really drawn on the last update. */
+  get wardrobeShown(): Readonly<WardrobeShown> {
+    return this.shown;
+  }
+
   update(
     walker: Walker,
     t: number,
@@ -401,13 +502,34 @@ export class CharacterBatch {
       this.mesh.instanceColor!.needsUpdate = this.firstPersonMesh.instanceColor!.needsUpdate = true;
       this.limbs[3].rotation.x = -0.72 - 0.58*reach;
     }
+    // Wardrobe motion: the cape trails behind a walk, billows on a jump and streams out on a glide;
+    // the wizard hat rides a little higher over the Crown and its star tip twinkles.
+    const look = this.look;
+    if (look.cape) {
+      const goal = building ? 0.1 : gliding || wingOpen > 0.3 ? 1.05 : walker.lift > 0 ? 0.78 : walker.moving ? 0.42 : 0.1;
+      this.capeSwing += (goal - this.capeSwing) * 0.2;
+      const flap = walker.moving || walker.lift > 0 ? Math.sin(t * 11) * 0.09 : Math.sin(t * 1.7) * 0.025;
+      this.cape.rotation.x = this.capeSwing + flap;
+      this.capeLower.rotation.x = this.capeSwing * 0.45 + Math.sin(t * 11 - 1.1) * (walker.moving ? 0.12 : 0.02);
+    }
+    if (look.hat) {
+      this.hat.position.y = (crowned ? 23.5 : 22.3) * unit;
+      this.hat.rotation.z = -0.2 + (walker.moving ? Math.sin(t * 11) * 0.025 : 0);
+      this.hatStar.rotation.z = t * 1.6;
+      this.hatStar.scale.setScalar(1 + 0.22 * Math.sin(t * 5.2));
+    }
+    this.shown.crown = crowned && !first;
+    this.shown.cape = look.cape && !first;
+    this.shown.hat = look.hat && !first;
     this.root.updateMatrixWorld();
     this.hearth.updateMatrixWorld();
     for (const pet of this.pets) if (pet.root.visible) pet.root.updateMatrixWorld();
     this.boxes.forEach(({pivot,local}, i) => {
       let parent = pivot;
       while (parent.parent && !(parent.parent as THREE.Scene).isScene) parent = parent.parent;
+      const worn = this.wear.get(pivot);
       if ((pivot === this.held && heldColor === undefined) || (pivot === this.pickaxe && !equipped) || !parent.visible || (parent === this.root && (first || (pivot === this.crown && !crowned))) ||
+          (worn !== undefined && !look[worn]) ||
           (parent === this.hearth && !home)) this.matrix.makeScale(0,0,0);
       else this.matrix.multiplyMatrices(pivot.matrixWorld,local);
       this.mesh.setMatrixAt(i,this.matrix);
@@ -481,19 +603,29 @@ export class CharacterBatch {
     }
 
     // --- Update translucent glowing purple-pink Crystal Wings ---
-    if (wingOpen > 0.01 && !building) {
+    // Wardrobe Crystal Wings are always worn (half-folded, shimmering) and flare wider on a glide;
+    // without the cosmetic they only unfold in mid-air, exactly as before.
+    const wornWings = look.wings;
+    const firstPersonView = first && !building;
+    if (wornWings ? !first || firstPersonView : wingOpen > 0.01 && !building) {
       this.wingsMesh.visible = true;
       this.wingsMesh.count = this.wingBoxes.length;
-      const flutter = Math.sin(t * (gliding ? 7.8 : 5.2)) * (gliding ? 0.14 : 0.06);
-      if (first) {
+      const resting = wornWings && wingOpen <= 0.42;
+      const open = wornWings ? Math.max(wingOpen, firstPersonView ? 0.3 : 0.42) : wingOpen;
+      const flare = wornWings ? 1 + 0.14 * wingOpen : 1;
+      const flutter = resting
+        ? Math.sin(t * 2.4) * 0.05
+        : Math.sin(t * (gliding ? 7.8 : 5.2)) * (gliding ? 0.14 : 0.06);
+      if (firstPersonView) {
         // 1st-person: glowing crystal wingtips framing the left/right periphery of the 88 deg FoV
         this.wingsRig.position.copy(this.fpCamRig.position);
         this.wingsRig.quaternion.copy(this.fpCamRig.quaternion);
-        this.wingL.position.set(-0.56, 0.14, -0.44);
-        this.wingR.position.set(0.56, 0.14, -0.44);
+        const tuck = resting ? 0.07 : 0;
+        this.wingL.position.set(-0.56 - tuck, 0.14 - tuck * 2, -0.44);
+        this.wingR.position.set(0.56 + tuck, 0.14 - tuck * 2, -0.44);
         this.wingL.rotation.set(0.08, -(0.45 + flutter), -0.14);
         this.wingR.rotation.set(0.08, 0.45 + flutter, 0.14);
-        const s = 0.56 * wingOpen;
+        const s = 0.56 * open * flare;
         this.wingL.scale.setScalar(s);
         this.wingR.scale.setScalar(s);
       } else {
@@ -502,22 +634,29 @@ export class CharacterBatch {
         this.wingsRig.rotation.copy(this.root.rotation);
         this.wingL.position.set(-1.3 * unit, 10.6 * unit, -2.9 * unit);
         this.wingR.position.set(1.3 * unit, 10.6 * unit, -2.9 * unit);
-        const sweep = 0.24 + (1 - wingOpen) * 0.92;
-        this.wingL.rotation.set(0.1, -(sweep + flutter), -(0.12 * wingOpen + flutter * 0.35));
-        this.wingR.rotation.set(0.1, sweep + flutter, 0.12 * wingOpen + flutter * 0.35);
-        const s = 0.32 + 0.92 * wingOpen;
+        const sweep = (0.24 + (1 - open) * 0.92) / flare;
+        this.wingL.rotation.set(0.1, -(sweep + flutter), -(0.12 * open + flutter * 0.35));
+        this.wingR.rotation.set(0.1, sweep + flutter, 0.12 * open + flutter * 0.35);
+        const s = (0.32 + 0.92 * open) * flare;
         this.wingL.scale.set(s, s, s);
         this.wingR.scale.set(s, s, s);
       }
       this.wingsRig.updateMatrixWorld(true);
-      this.wingBoxes.forEach(({ pivot, local }, i) => {
+      this.wingBoxes.forEach(({ pivot, local, color }, i) => {
         this.matrix.multiplyMatrices(pivot.matrixWorld, local);
         this.wingsMesh.setMatrixAt(i, this.matrix);
+        // A slow violet-pink shimmer runs along the worn wings
+        if (wornWings) {
+          const glint = 0.5 + 0.5 * Math.sin(t * 3 + i * 0.9);
+          this.wingsMesh.setColorAt(i, this.wingTint.setHex(color).lerp(WING_SHIMMER, 0.22 * glint));
+        }
       });
       this.wingsMesh.instanceMatrix.needsUpdate = true;
+      if (wornWings && this.wingsMesh.instanceColor) this.wingsMesh.instanceColor.needsUpdate = true;
     } else {
       this.wingsMesh.visible = false;
       this.wingsMesh.count = 0;
     }
+    this.shown.wings = this.wingsMesh.visible;
   }
 }

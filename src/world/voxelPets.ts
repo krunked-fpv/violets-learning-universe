@@ -875,6 +875,80 @@ export class PetBedVisit {
     for (const eye of pet.eyes) eye.scale.y = 0.095;
     return true;
   }
+
+  /** Something exciting happened: Pip springs out of his nap pose (the visit re-plans afterwards). */
+  wake(pet: VoxelPetInstance): void {
+    if (pet.id !== 'pip' || !this.sleeping) return;
+    pet.bodyPivot.scale.setScalar(1);
+    pet.bodyPivot.rotation.set(0,0,0);
+    pet.root.scale.setScalar(pet.baseScale);
+    this.sleeping = false;
+    this.destination = undefined;
+  }
+}
+
+/** How long one burst of Pip's Joyful Zoomies lasts (seconds). */
+export const ZOOMIES_SECONDS = 2.6;
+const ZOOMIES_RADIUS = 0.95;
+
+/**
+ * v3.0 Pillar 3 — Pip Joyful Zoomies. Petting Pip or smashing a Sky-Crate sends him tearing round
+ * in a happy little hopping circle, puffing hearts and sparkles. When the burst ends his normal
+ * follow / Pet-Bed logic simply resumes, so he settles beside Violet or curls up in his bed.
+ */
+export class PetZoomies {
+  private left = 0;
+  private center = new THREE.Vector3();
+  private angle = 0;
+  private nextPuff = 0;
+  /** Radians swept in the current / last burst (QA + tests: a real circle, not a wiggle). */
+  swept = 0;
+
+  get active(): boolean {
+    return this.left > 0;
+  }
+
+  /** Circle `around` a point (Violet, when she is close) or around Pip's own spot. */
+  start(pet: VoxelPetInstance, around?: THREE.Vector3): void {
+    if (pet.id !== 'pip') return;
+    const p = pet.root.position;
+    this.center.copy(around ?? p);
+    this.angle = around ? Math.atan2(p.x-around.x,p.z-around.z) : pet.root.rotation.y;
+    this.left = ZOOMIES_SECONDS;
+    this.nextPuff = 0;
+    this.swept = 0;
+  }
+
+  /** True while Pip is zooming: the caller skips his normal movement for that frame. */
+  step(pet: VoxelPetInstance, map: WalkMap, dt: number, time: number, puff: (at: THREE.Vector3) => void): boolean {
+    if (pet.id !== 'pip' || this.left <= 0) return false;
+    this.left = Math.max(0,this.left-dt);
+    // Spins up fast, winds down as the burst runs out
+    const ease = Math.min(1,(ZOOMIES_SECONDS-this.left)*4,this.left*3);
+    const turn = dt*7.2*(0.35+0.65*ease);
+    this.angle += turn;
+    this.swept += turn;
+    const p = pet.root.position;
+    const tx = this.center.x + Math.sin(this.angle)*ZOOMIES_RADIUS;
+    const tz = this.center.z + Math.cos(this.angle)*ZOOMIES_RADIUS;
+    const ground = map.height(tx,tz,p.y+0.7);
+    if (ground > -100) {
+      // Glide onto the orbit so the first frame never teleports, and never leave dry footing
+      const k = 1-Math.exp(-dt*12);
+      p.x += (tx-p.x)*k;
+      p.z += (tz-p.z)*k;
+      p.y += (ground-p.y)*(1-Math.exp(-16*dt));
+    }
+    pet.heading = pet.root.rotation.y = this.angle + Math.PI/2;
+    pet.root.scale.setScalar(pet.baseScale);
+    pet.bodyPivot.position.y = Math.abs(Math.sin(time*15))*0.34;
+    pet.bodyPivot.rotation.z = this.left ? Math.sin(time*15)*0.12 : 0;
+    if ((this.nextPuff -= dt) <= 0) {
+      this.nextPuff = 0.42;
+      puff(p);
+    }
+    return this.left > 0;
+  }
 }
 
 export function updateVoxelPetAnimation(

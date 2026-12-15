@@ -125,6 +125,29 @@ export class HarvestField {
     this.burst(cellCenter(block.x,block.y,block.z), [BLOCK_HEX_MAP[block.type]], true);
   }
 
+  /**
+   * v3.0 Pillar 3 — a pickaxe whack on a Sky-Crate. Swings the pickaxe and throws sparkle shards;
+   * the final hit also showers `pieces` loot voxels that magnet-fly to Violet's pack. The shower is
+   * visual only (its loot is empty): the reward was already banked when the crate broke, so the
+   * `collect` callback never double-pays.
+   */
+  whack(origin: Vector3, colors: readonly number[], pieces = 0): void {
+    this.swing = 1;
+    this.burst(origin, [...colors], pieces > 0);
+    if (!pieces) return;
+    this.ripples.push({ origin: origin.clone(), age: 0, star: true });
+    this.drops.push({
+      origin: origin.clone(),
+      age: 0,
+      loot: { blocks: [], gems: 0 },
+      pieces: Array.from({ length: pieces }, (_, i) => ({
+        position: origin.clone(),
+        color: i % 3 === 0 ? 0x4bffdd : colors[i % colors.length],
+        gem: i % 3 === 0,
+      })),
+    });
+  }
+
   private burst(origin: Vector3, colors: number[], shatter: boolean): void {
     const count = shatter ? 36 : 13;
     for (let i = 0; i < count; i++) {
@@ -183,7 +206,7 @@ export class HarvestField {
       });
       if (drop.age >= 0.94 + (drop.pieces.length-1)*0.045) {
         this.drops.splice(i,1);
-        collect(drop.loot);
+        if (drop.loot.blocks.length || drop.loot.gems) collect(drop.loot);
       }
     }
   }

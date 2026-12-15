@@ -11,6 +11,30 @@ export type ResolvedQualityTier = 'ultra-4k' | 'tablet-cozy' | '2d-safe';
 export type RenderDistanceSetting = 4 | 8 | 16;
 export const RENDER_DISTANCES = [4, 8, 16] as const;
 export type SkyMode = 'day' | 'aurora';
+/**
+ * v3.0 Pillar 3 — Ghibli Sky Mood. `auto` keeps the Day / Aurora sky toggle and lets homework
+ * progress deepen the light shafts; the other three pin one hand-graded showcase sky.
+ */
+export type SkyMood = 'auto' | 'golden' | 'twilight' | 'aurora';
+export const SKY_MOODS = ['auto', 'golden', 'twilight', 'aurora'] as const satisfies readonly SkyMood[];
+export const SKY_MOOD_LABELS: Record<SkyMood, string> = {
+  auto: 'Auto · Progress',
+  golden: 'Golden Hour',
+  twilight: 'Cozy Twilight',
+  aurora: 'Aurora',
+};
+/** v3.0 Pillar 3 — Wearable Wardrobe cosmetics won from Sky-Crates (the Crown stays a Vault reward). */
+export type WardrobeId = 'cape' | 'hat' | 'wings';
+/** Deterministic unlock order: the first smashed Sky-Crate always gives the first locked item here. */
+export const WARDROBE_ORDER = ['cape', 'hat', 'wings'] as const satisfies readonly WardrobeId[];
+export const WARDROBE_LABELS: Record<WardrobeId, string> = {
+  cape: 'Starlight Cape',
+  hat: 'Star-Wizard Hat',
+  wings: 'Crystal Wings',
+};
+/** What every smashed Sky-Crate pays on top of a wardrobe unlock. */
+export const SKY_CRATE_GEMS = 20;
+export const SKY_CRATE_BLOCKS = 12;
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
 
 export const CROWN_BLOCKS = ['rainbow_prism', 'star_bounce', 'chime_note'] as const;
@@ -149,12 +173,19 @@ export interface UniverseState {
   vaultClaimed: boolean;
   crownEquipped: boolean;
   unlockedCrownBlocks: BuildBlockType[];
+  /** Homework stations (1–5) whose Sky-Crate is waiting, unsmashed, on the plaza (permanent until smashed). */
+  skyCrates: number[];
+  /** Wardrobe cosmetics won from Sky-Crates, in the order they were unlocked (permanent). */
+  wardrobeUnlocked: WardrobeId[];
+  /** Wardrobe cosmetics Violet is wearing right now (always a subset of `wardrobeUnlocked`). */
+  wardrobeEquipped: WardrobeId[];
   /** Active Builder's Wing plan: Free Build or a Ghost Blueprint (permanent, never reset weekly). */
   buildPlan: BuildPlanId;
   /** Blueprint badges earned (each paid its one-time +15 Gem Builder Bonus). */
   blueprintsCompleted: BlueprintId[];
   signOffs: Record<SignOffDay, boolean>;
   skyMode: SkyMode;
+  skyMood: SkyMood;
   qualityTier: QualityTierSetting;
   renderDistance: RenderDistanceSetting;
   sfxMuted: boolean;
@@ -251,10 +282,14 @@ export function createDefaultState(
     vaultClaimed: false,
     crownEquipped: false,
     unlockedCrownBlocks: [],
+    skyCrates: [],
+    wardrobeUnlocked: [],
+    wardrobeEquipped: [],
     buildPlan: 'free',
     blueprintsCompleted: [],
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
     skyMode: 'aurora',
+    skyMood: 'auto',
     qualityTier: 'auto',
     renderDistance: 8,
     sfxMuted: false,
@@ -268,6 +303,79 @@ export function createDefaultState(
 export function claimVault(state: UniverseState): UniverseState {
   if (state.vaultClaimed || ![1, 2, 3, 4, 5].every(i => state.completedArenas.includes(i))) return state;
   return { ...state, vaultClaimed: true, crownEquipped: true, unlockedCrownBlocks: [...CROWN_BLOCKS] };
+}
+
+export function isWardrobeId(v: unknown): v is WardrobeId {
+  return (WARDROBE_ORDER as readonly unknown[]).includes(v);
+}
+
+export function isSkyMood(v: unknown): v is SkyMood {
+  return (SKY_MOODS as readonly unknown[]).includes(v);
+}
+
+/** The next cosmetic a Sky-Crate will unlock (fixed order), or null once the wardrobe is complete. */
+export function nextWardrobeUnlock(state: Pick<UniverseState, 'wardrobeUnlocked'>): WardrobeId | null {
+  return WARDROBE_ORDER.find(id => !state.wardrobeUnlocked.includes(id)) ?? null;
+}
+
+export interface SkyCrateSmashResult {
+  state: UniverseState;
+  smashed: boolean;
+  /** Wardrobe cosmetic this crate unlocked (auto-equipped), or null when the wardrobe was already full. */
+  unlocked: WardrobeId | null;
+  gems: number;
+  blocks: number;
+}
+
+/**
+ * Violet's pickaxe broke a waiting Sky-Crate: remove it, bank the Gems + bonus blocks and unlock
+ * (and put on) the next Wardrobe cosmetic. A crate that is not waiting changes nothing, so a
+ * replayed or forged smash can never pay twice.
+ */
+export function smashSkyCrate(state: UniverseState, arena: number): SkyCrateSmashResult {
+  if (!state.skyCrates.includes(arena)) return { state, smashed: false, unlocked: null, gems: 0, blocks: 0 };
+  const unlocked = nextWardrobeUnlock(state);
+  return {
+    state: {
+      ...state,
+      skyCrates: state.skyCrates.filter(a => a !== arena),
+      gems: state.gems + SKY_CRATE_GEMS,
+      blockInventory: state.blockInventory + SKY_CRATE_BLOCKS,
+      wardrobeUnlocked: unlocked ? [...state.wardrobeUnlocked, unlocked] : state.wardrobeUnlocked,
+      wardrobeEquipped: unlocked ? [...state.wardrobeEquipped, unlocked] : state.wardrobeEquipped,
+    },
+    smashed: true,
+    unlocked,
+    gems: SKY_CRATE_GEMS,
+    blocks: SKY_CRATE_BLOCKS,
+  };
+}
+
+/** Put an unlocked cosmetic on or take it off. Locked cosmetics cannot be worn. */
+export function toggleWardrobe(state: UniverseState, id: WardrobeId): UniverseState {
+  if (!state.wardrobeUnlocked.includes(id)) return state;
+  const wearing = state.wardrobeEquipped.includes(id);
+  return {
+    ...state,
+    wardrobeEquipped: wearing
+      ? state.wardrobeEquipped.filter(w => w !== id)
+      : WARDROBE_ORDER.filter(w => w === id || state.wardrobeEquipped.includes(w)),
+  };
+}
+
+/** The Day / Aurora base a Sky Mood runs on (Auto keeps whatever the sky toggle last chose). */
+export function skyModeForMood(mood: SkyMood, current: SkyMode): SkyMode {
+  return mood === 'auto' ? current : mood === 'golden' ? 'day' : 'aurora';
+}
+
+/** Pick a Sky Mood in Settings → System. */
+export function applySkyMood(state: UniverseState, mood: SkyMood): UniverseState {
+  return { ...state, skyMood: mood, skyMode: skyModeForMood(mood, state.skyMode) };
+}
+
+/** The HUD Day / Aurora toggle: flips the base sky and hands the mood back to Auto. */
+export function toggleSkyMode(state: UniverseState): UniverseState {
+  return { ...state, skyMode: state.skyMode === 'aurora' ? 'day' : 'aurora', skyMood: 'auto' };
 }
 
 // Inactive decks retain their own blocks. Inventory is shared and only mining refunds it.
@@ -520,7 +628,16 @@ export function sanitizeState(raw: unknown): UniverseState {
       ? r.renderDistance
       : 8;
 
-  const skyMode: SkyMode = r.skyMode === 'day' || r.skyMode === 'aurora' ? r.skyMode : 'aurora';
+  const skyMood: SkyMood = isSkyMood(r.skyMood) ? r.skyMood : 'auto';
+  // A pinned mood always runs on its own base sky, whatever a hand-edited save claims
+  const skyMode: SkyMode = skyModeForMood(skyMood, r.skyMode === 'day' || r.skyMode === 'aurora' ? r.skyMode : 'aurora');
+  const skyCrates = Array.isArray(r.skyCrates)
+    ? Array.from(new Set(r.skyCrates.filter((a): a is number => Number.isInteger(a) && a >= 1 && a <= 5))).sort((a, b) => a - b)
+    : [];
+  const wardrobeRaw = Array.isArray(r.wardrobeUnlocked) ? r.wardrobeUnlocked.filter(isWardrobeId) : [];
+  const wardrobeUnlocked = Array.from(new Set(wardrobeRaw));
+  const wardrobeEquipped = WARDROBE_ORDER.filter(id =>
+    wardrobeUnlocked.includes(id) && Array.isArray(r.wardrobeEquipped) && r.wardrobeEquipped.includes(id));
 
   const lastActiveDate =
     typeof r.lastActiveDate === 'string' && SAFE_DATE_RE.test(r.lastActiveDate)
@@ -564,12 +681,16 @@ export function sanitizeState(raw: unknown): UniverseState {
     vaultClaimed,
     crownEquipped: vaultClaimed && r.crownEquipped !== false,
     unlockedCrownBlocks: vaultClaimed ? [...CROWN_BLOCKS] : [],
+    skyCrates,
+    wardrobeUnlocked,
+    wardrobeEquipped,
     buildPlan,
     blueprintsCompleted: Array.isArray(r.blueprintsCompleted)
       ? Array.from(new Set(r.blueprintsCompleted.filter(isBlueprintId)))
       : [],
     signOffs,
     skyMode,
+    skyMood,
     qualityTier,
     renderDistance,
     sfxMuted: Boolean(r.sfxMuted),
@@ -764,6 +885,11 @@ export function tryAwardArenaStar(
       chapterTrophies,
       gems: state.gems + 35,
       blockInventory: state.blockInventory + 25,
+      // v3.0 Pillar 3: every newly earned Star drops one Sky-Crate on the plaza. It waits there,
+      // across reloads and weekly resets, until Violet smashes it with her pickaxe.
+      skyCrates: state.skyCrates.includes(arenaIndex)
+        ? state.skyCrates
+        : [...state.skyCrates, arenaIndex].sort((a, b) => a - b),
     },
     eligible: true,
     newlyAwarded: true,
