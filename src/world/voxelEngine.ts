@@ -11,7 +11,7 @@ import {
   TERRACE_CENTER,
 } from './buildTerrace';
 import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
-import { buildFrostcrystalIsland } from './frostcrystalIsland';
+import { buildFrostcrystalIsland, type FrostcrystalIslandSpec } from './frostcrystalIsland';
 import {
   createVoxelPet,
   updateVoxelPetAnimation,
@@ -32,6 +32,12 @@ export interface VoxelEngineCallbacks {
   onCabinCutaway?: (open: boolean) => void;
   /** An island toy was played (fountain, snowmen hat-tip, cocoa cart, mailbox) */
   onPlayToy?: (kind: IslandToySpec['kind'], toyId: string) => void;
+  /** A Star Shard landed and snapped a bridge span solid (drives the rising chime cue) */
+  onBridgeSpanLockIn?: (arenaIndex: number, builtCount: number) => void;
+  /** The Crown Vault lock shattered open (all five spans built) */
+  onVaultOpened?: () => void;
+  /** The Crown Vault was tapped (unlocked = joyful sparkle burst, locked = shows what is still missing) */
+  onTapVault?: (unlocked: boolean, builtCount: number) => void;
 }
 
 export interface VoxelEngineTelemetry {
@@ -82,7 +88,10 @@ export interface VoxelEngineQaSceneSnapshot {
     readonly type: string;
   })[];
   readonly emotes: { readonly hearts: number; readonly stars: number; readonly particles: number };
+  /** True once the Crown Vault is unlocked (5/5) and the Frostcrystal Crown is free */
   readonly crownVisible: boolean;
+  /** Bridge to Completion, Crown Vault, Golden Beacon and Station Pin state */
+  readonly progression: ProgressionSnapshot;
   readonly mosaicPixels: string;
   /** Smart render-pause state (paused behind a glass overlay; rafScheduled false once the backdrop is frozen) */
   readonly render: {
@@ -143,6 +152,32 @@ interface EmoteSprite {
   maxLife: number;
   phase: number;
   size: number;
+}
+
+/** One Star lock-in cinematic: Star Shard flight from a station gem into its bridge span. */
+interface StarCelebration {
+  arenaIndex: number;
+  span: number;
+  t: number;
+  landed: boolean;
+  /** This lock-in completes the bridge, so the Vault opens before the camera heads home. */
+  finale: boolean;
+  from: THREE.Vector3;
+  ctrl: THREE.Vector3;
+  to: THREE.Vector3;
+}
+
+const SHARD_LAUNCH_S = 0.4;
+const SHARD_FLIGHT_S = 0.95;
+const SPAN_SNAP_S = 0.5;
+/** Total bridge visit per Star (the 5/5 finale lingers to watch the Vault open). */
+const CELEBRATION_S = 2.2;
+const CELEBRATION_FINALE_S = 4.1;
+
+function easeOutBack(t: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
 interface SkyPalette {
@@ -318,6 +353,432 @@ export interface Rect2D {
   readonly bottom: number;
 }
 
+// ---------------------------------------------------------------------------
+// PASS 5A — progression state, floating Station Pins and their zero-overlap layout (all pure / DOM-only)
+// ---------------------------------------------------------------------------
+
+/** One bridge span per Arena Star: span `i` is earned by Arena `i + 1`. */
+export const BRIDGE_SPAN_COUNT = 5;
+
+/** The five homework stations, in Arena order (labels are exactly what the Station Pins show). */
+export const STATION_PINS = [
+  { arenaIndex: 1, name: 'Spelling', landmark: 'Crystal Anvil Forge' },
+  { arenaIndex: 2, name: 'Time & Coins', landmark: 'Frost-Clock & Market' },
+  { arenaIndex: 3, name: 'Math', landmark: 'Number-Block Quarry' },
+  { arenaIndex: 4, name: 'Insects', landmark: 'Insect Snow-Dome' },
+  { arenaIndex: 5, name: 'Read & Art', landmark: 'Cozy Cabin Studio' },
+] as const;
+
+/** `next` = the one station to do now, `waiting` = unfinished, `done` = mastered. */
+export type StationPinState = 'next' | 'waiting' | 'done';
+
+export interface ProgressionState {
+  /** spans[i] is true once Arena `i + 1` has earned its Star. */
+  readonly spans: readonly boolean[];
+  readonly builtCount: number;
+  readonly vaultUnlocked: boolean;
+  /** Station carrying the Golden Sky-Beacon (null once everything is mastered). */
+  readonly nextArenaIndex: number | null;
+  readonly stations: readonly { readonly arenaIndex: number; readonly state: StationPinState }[];
+}
+
+export function stationPinLabel(arenaIndex: number): string {
+  const pin = STATION_PINS.find((p) => p.arenaIndex === arenaIndex);
+  return pin ? `${pin.arenaIndex} · ${pin.name}` : String(arenaIndex);
+}
+
+/** Lowest-numbered Arena (1..5) that has not earned its Star yet. */
+export function firstUnfinishedArena(completedArenas: readonly number[]): number | null {
+  for (let i = 1; i <= BRIDGE_SPAN_COUNT; i++) {
+    if (!completedArenas.includes(i)) return i;
+  }
+  return null;
+}
+
+/**
+ * Pure progression model shared by the 3D island, the 2D Safe canvas and the Station Pins.
+ * `nextArenaIndex` only counts when it names an unfinished Arena 1..5 — the Golden Beacon can
+ * never sit on a mastered station.
+ */
+export function computeProgressionState(
+  completedArenas: readonly number[],
+  nextArenaIndex: number | null,
+): ProgressionState {
+  const spans = Array.from({ length: BRIDGE_SPAN_COUNT }, (_, i) => completedArenas.includes(i + 1));
+  const builtCount = spans.filter(Boolean).length;
+  const next =
+    nextArenaIndex !== null &&
+    Number.isInteger(nextArenaIndex) &&
+    nextArenaIndex >= 1 &&
+    nextArenaIndex <= BRIDGE_SPAN_COUNT &&
+    !spans[nextArenaIndex - 1]
+      ? nextArenaIndex
+      : null;
+  return {
+    spans,
+    builtCount,
+    vaultUnlocked: builtCount >= BRIDGE_SPAN_COUNT,
+    nextArenaIndex: next,
+    stations: spans.map((done, i) => ({
+      arenaIndex: i + 1,
+      state: done ? 'done' : next === i + 1 ? 'next' : 'waiting',
+    })),
+  };
+}
+
+/** Station Pins belong to the calm Hub only: never over Build Mode, Focus Arenas, Drawers or the Cabin Cutaway. */
+export function shouldShowStationPins(s: {
+  tier: ResolvedQualityTier;
+  focusMode: boolean;
+  buildMode: boolean;
+  overlayOpen: boolean;
+  cutawayOpen: boolean;
+  celebrating: boolean;
+}): boolean {
+  return s.tier !== '2d-safe' && !s.focusMode && !s.buildMode && !s.overlayOpen && !s.cutawayOpen && !s.celebrating;
+}
+
+export interface StationPinAnchor {
+  readonly arenaIndex: number;
+  /** Projected landmark anchor in viewport pixels. */
+  readonly x: number;
+  readonly y: number;
+  readonly onScreen: boolean;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface StationPinPlacement extends Rect2D {
+  readonly arenaIndex: number;
+  readonly visible: boolean;
+  readonly anchorX: number;
+  readonly anchorY: number;
+}
+
+/** A screen rect pins must keep clear of; `ignoreFor` exempts one station (its own beacon column). */
+export interface StationPinObstacle extends Rect2D {
+  readonly ignoreFor?: number;
+}
+
+/** The Top HUD's 5/5 crown banner: the only HUD chrome that reaches below the pin safe line. */
+const CROWN_BANNER_SELECTOR = '.crown-glass-pill';
+const PIN_MARGIN_X = 12;
+const PIN_BOTTOM_SAFE = 96;
+const PIN_LIFT = 10;
+const PIN_GAP = 4;
+
+/**
+ * Floats each Station Pin just above its projected landmark, clamps it inside the same safe zone as
+ * the "Peek Inside" pill (clear of the Top HUD and Bottom Dock), then relaxes every overlapping pair
+ * apart — and away from fixed obstacles such as the Peek pill — so no pin ever touches another pin.
+ * Deterministic: pins are ordered by their landmark, never by iteration luck.
+ */
+export function computeStationPinLayout(params: {
+  anchors: readonly StationPinAnchor[];
+  viewportWidth: number;
+  viewportHeight: number;
+  obstacles?: readonly StationPinObstacle[];
+}): StationPinPlacement[] {
+  const { anchors, viewportWidth: w, viewportHeight: h } = params;
+  const obstacles = params.obstacles ?? [];
+  const topSafe = w <= 1040 ? 74 : 82;
+  interface Box { a: StationPinAnchor; cx: number; cy: number }
+  const live: Box[] = [];
+  const clampBox = (b: Box): void => {
+    const hw = b.a.width / 2;
+    const hh = b.a.height / 2;
+    const minX = PIN_MARGIN_X + hw;
+    const minY = topSafe + hh;
+    b.cx = Math.max(minX, Math.min(Math.max(minX, w - PIN_MARGIN_X - hw), b.cx));
+    b.cy = Math.max(minY, Math.min(Math.max(minY, h - PIN_BOTTOM_SAFE - hh), b.cy));
+  };
+  if (w > 0 && h > 0) {
+    for (const a of anchors) {
+      if (!a.onScreen) continue;
+      const b: Box = { a, cx: a.x, cy: a.y - PIN_LIFT - a.height / 2 };
+      clampBox(b);
+      live.push(b);
+    }
+  }
+
+  for (let iter = 0; iter < 64; iter++) {
+    let moved = false;
+    for (let i = 0; i < live.length; i++) {
+      for (let j = i + 1; j < live.length; j++) {
+        const p = live[i];
+        const q = live[j];
+        const ox = (p.a.width + q.a.width) / 2 + PIN_GAP - Math.abs(p.cx - q.cx);
+        const oy = (p.a.height + q.a.height) / 2 + PIN_GAP - Math.abs(p.cy - q.cy);
+        if (ox <= 0.01 || oy <= 0.01) continue;
+        moved = true;
+        if (oy <= ox) {
+          // Pins are wide and short: stack them, keeping the landmark that is higher on screen on top
+          const pUp = p.a.y !== q.a.y ? p.a.y < q.a.y : p.a.arenaIndex < q.a.arenaIndex;
+          p.cy += (pUp ? -oy : oy) / 2;
+          q.cy += (pUp ? oy : -oy) / 2;
+        } else {
+          const pLeft = p.a.x !== q.a.x ? p.a.x < q.a.x : p.a.arenaIndex < q.a.arenaIndex;
+          p.cx += (pLeft ? -ox : ox) / 2;
+          q.cx += (pLeft ? ox : -ox) / 2;
+        }
+      }
+    }
+    for (const b of live) {
+      for (const o of obstacles) {
+        if (o.ignoreFor === b.a.arenaIndex) continue;
+        const ox = (b.a.width + (o.right - o.left)) / 2 + PIN_GAP - Math.abs(b.cx - (o.left + o.right) / 2);
+        const oy = (b.a.height + (o.bottom - o.top)) / 2 + PIN_GAP - Math.abs(b.cy - (o.top + o.bottom) / 2);
+        if (ox <= 0.01 || oy <= 0.01) continue;
+        moved = true;
+        // Shortest slide (up / down / left / right) that stays in the safe zone and lands clear of
+        // EVERY obstacle and every other pin — so a squeezed pin can never ping-pong
+        const hw = b.a.width / 2;
+        const hh = b.a.height / 2;
+        const slides: [number, number][] = [
+          [0, o.top - PIN_GAP - hh - b.cy],
+          [0, o.bottom + PIN_GAP + hh - b.cy],
+          [o.left - PIN_GAP - hw - b.cx, 0],
+          [o.right + PIN_GAP + hw - b.cx, 0],
+        ];
+        slides.sort((s1, s2) => Math.abs(s1[0]) + Math.abs(s1[1]) - (Math.abs(s2[0]) + Math.abs(s2[1])));
+        const inSafe = (cx: number, cy: number): boolean =>
+          cx - hw >= PIN_MARGIN_X - 0.01 && cx + hw <= w - PIN_MARGIN_X + 0.01 && cy - hh >= topSafe - 0.01 && cy + hh <= h - PIN_BOTTOM_SAFE + 0.01;
+        const hitsObstacle = (cx: number, cy: number): boolean =>
+          obstacles.some((q) => q.ignoreFor !== b.a.arenaIndex && cx - hw < q.right + PIN_GAP - 0.02 && cx + hw > q.left - PIN_GAP + 0.02 && cy - hh < q.bottom + PIN_GAP - 0.02 && cy + hh > q.top - PIN_GAP + 0.02);
+        const hitsPin = (cx: number, cy: number): boolean =>
+          live.some((q) => q !== b && Math.abs(cx - q.cx) < hw + q.a.width / 2 + PIN_GAP - 0.02 && Math.abs(cy - q.cy) < hh + q.a.height / 2 + PIN_GAP - 0.02);
+        const slide =
+          slides.find(([dx, dy]) => inSafe(b.cx + dx, b.cy + dy) && !hitsObstacle(b.cx + dx, b.cy + dy) && !hitsPin(b.cx + dx, b.cy + dy)) ??
+          slides.find(([dx, dy]) => inSafe(b.cx + dx, b.cy + dy) && !hitsObstacle(b.cx + dx, b.cy + dy)) ??
+          slides.find(([dx, dy]) => inSafe(b.cx + dx, b.cy + dy)) ??
+          slides[0];
+        b.cx += slide[0];
+        b.cy += slide[1];
+      }
+      clampBox(b);
+    }
+    if (!moved) break;
+  }
+
+  return anchors.map((a) => {
+    const b = live.find((l) => l.a === a);
+    if (!b) {
+      return { arenaIndex: a.arenaIndex, visible: false, left: 0, top: 0, right: 0, bottom: 0, anchorX: a.x, anchorY: a.y };
+    }
+    return {
+      arenaIndex: a.arenaIndex,
+      visible: true,
+      left: b.cx - a.width / 2,
+      top: b.cy - a.height / 2,
+      right: b.cx + a.width / 2,
+      bottom: b.cy + a.height / 2,
+      anchorX: a.x,
+      anchorY: a.y,
+    };
+  });
+}
+
+export interface StationPinSnapshot extends Rect2D {
+  readonly arenaIndex: number;
+  readonly label: string;
+  readonly state: StationPinState;
+  readonly visible: boolean;
+}
+
+export interface ProgressionSnapshot {
+  readonly spans: readonly boolean[];
+  readonly builtCount: number;
+  readonly vaultUnlocked: boolean;
+  readonly nextArenaIndex: number | null;
+  /** Arena whose landmark currently carries the Golden Sky-Beacon. */
+  readonly beaconArenaIndex: number | null;
+  readonly stations: readonly { readonly arenaIndex: number; readonly state: StationPinState }[];
+  readonly celebrating: boolean;
+  readonly pinsHidden: boolean;
+  readonly pins: readonly StationPinSnapshot[];
+}
+
+/** Visible glass pill is 34px tall inside a 48px (--hit) tap target. */
+const PIN_BODY_INSET = 7;
+
+/**
+ * The five floating Station Pins: real buttons layered over the 3D canvas, positioned every frame
+ * from projected landmark anchors. Owns only DOM — the engine feeds it anchors, states and visibility.
+ */
+export class StationPinLayer {
+  public readonly root: HTMLDivElement;
+  private readonly pins: {
+    arenaIndex: number;
+    el: HTMLButtonElement;
+    stem: HTMLSpanElement;
+    body: HTMLSpanElement;
+    state: StationPinState;
+    w: number;
+    h: number;
+    shown: boolean;
+    lastTransform: string;
+  }[] = [];
+  private placements: StationPinPlacement[] = [];
+  private hidden = false;
+
+  constructor(host: HTMLElement, onSelect: (arenaIndex: number) => void) {
+    const root = document.createElement('div');
+    root.className = 'station-pin-layer';
+    root.setAttribute('role', 'group');
+    root.setAttribute('aria-label', 'Homework stations');
+    for (const def of STATION_PINS) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'station-pin';
+      el.dataset.action = `station-pin-${def.arenaIndex}`;
+      el.dataset.station = String(def.arenaIndex);
+      el.style.display = 'none';
+      const stem = document.createElement('span');
+      stem.className = 'station-pin-stem';
+      stem.setAttribute('aria-hidden', 'true');
+      const body = document.createElement('span');
+      body.className = 'station-pin-body';
+      el.append(stem, body);
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        onSelect(def.arenaIndex);
+      });
+      root.appendChild(el);
+      this.pins.push({ arenaIndex: def.arenaIndex, el, stem, body, state: 'waiting', w: 0, h: 0, shown: false, lastTransform: '' });
+    }
+    host.appendChild(root);
+    this.root = root;
+    this.setStates(STATION_PINS.map((p) => ({ arenaIndex: p.arenaIndex, state: 'waiting' as StationPinState })));
+  }
+
+  /** Next = rose-gold pulse + "Next" chip, waiting = calm frosted pill, done = compact gold check. */
+  public setStates(stations: readonly { arenaIndex: number; state: StationPinState }[]): void {
+    for (const pin of this.pins) {
+      const state = stations.find((s) => s.arenaIndex === pin.arenaIndex)?.state ?? 'waiting';
+      const def = STATION_PINS.find((p) => p.arenaIndex === pin.arenaIndex)!;
+      pin.state = state;
+      pin.el.dataset.state = state;
+      pin.el.classList.toggle('is-next', state === 'next');
+      pin.el.classList.toggle('is-waiting', state === 'waiting');
+      pin.el.classList.toggle('is-done', state === 'done');
+      const label = stationPinLabel(pin.arenaIndex);
+      const mark =
+        state === 'done'
+          ? `<span class="station-pin-mark">${icon('check', 13)}</span>`
+          : '<span class="station-pin-mark"><span class="station-pin-dot"></span></span>';
+      pin.body.innerHTML =
+        `${mark}<span class="station-pin-label">${label.replace('&', '&amp;')}</span>` +
+        (state === 'next' ? '<span class="station-pin-next">Next</span>' : '');
+      const status = state === 'done' ? 'Star earned, play again' : state === 'next' ? 'Your next quest' : 'Not finished yet';
+      pin.el.setAttribute('aria-label', `Station ${pin.arenaIndex}, ${def.name}. ${status}. Opens ${def.landmark}.`);
+      pin.w = 0; // re-measure: the label row changed width
+      pin.h = 0;
+    }
+  }
+
+  public setHidden(hidden: boolean): void {
+    this.hidden = hidden;
+    this.root.hidden = hidden;
+    this.root.classList.toggle('is-hidden', hidden);
+  }
+
+  public isHidden(): boolean {
+    return this.hidden;
+  }
+
+  /** Forget cached sizes (fonts finished loading, viewport resized). */
+  public invalidateSizes(): void {
+    for (const pin of this.pins) {
+      pin.w = 0;
+      pin.h = 0;
+    }
+  }
+
+  /** Measured size, or a label-length estimate when the DOM cannot be measured yet. */
+  private sizeOf(pin: StationPinLayer['pins'][number]): { w: number; h: number } {
+    if (pin.w > 0 && pin.h > 0) return { w: pin.w, h: pin.h };
+    const mw = pin.shown ? pin.el.offsetWidth : 0;
+    const mh = pin.shown ? pin.el.offsetHeight : 0;
+    if (mw > 0 && mh > 0) {
+      pin.w = mw;
+      pin.h = mh;
+      return { w: mw, h: mh };
+    }
+    const label = stationPinLabel(pin.arenaIndex);
+    return { w: Math.round(50 + label.length * 7.6 + (pin.state === 'next' ? 50 : 0)), h: 48 };
+  }
+
+  /** Positions every pin from projected anchors; returns the resolved, clamped placements. */
+  public layout(
+    anchors: readonly { arenaIndex: number; x: number; y: number; onScreen: boolean }[],
+    viewportWidth: number,
+    viewportHeight: number,
+    obstacles: readonly StationPinObstacle[] = [],
+  ): StationPinPlacement[] {
+    const sized: StationPinAnchor[] = this.pins.map((pin) => {
+      const a = anchors.find((x) => x.arenaIndex === pin.arenaIndex);
+      const { w, h } = this.sizeOf(pin);
+      return { arenaIndex: pin.arenaIndex, x: a?.x ?? 0, y: a?.y ?? 0, onScreen: Boolean(a?.onScreen) && !this.hidden, width: w, height: h };
+    });
+    this.placements = computeStationPinLayout({ anchors: sized, viewportWidth, viewportHeight, obstacles });
+    for (const pin of this.pins) {
+      const pl = this.placements.find((x) => x.arenaIndex === pin.arenaIndex);
+      if (!pl || !pl.visible) {
+        if (pin.shown) {
+          pin.el.style.display = 'none';
+          pin.shown = false;
+        }
+        continue;
+      }
+      if (!pin.shown) {
+        pin.el.style.display = '';
+        pin.shown = true;
+      }
+      const transform = `translate(${pl.left.toFixed(1)}px, ${pl.top.toFixed(1)}px)`;
+      if (transform !== pin.lastTransform) {
+        pin.el.style.transform = transform;
+        pin.lastTransform = transform;
+      }
+      // Hairline stem from the pill down to its landmark, so a nudged pin still clearly belongs to it
+      const sx = Math.max(pl.left + 16, Math.min(pl.right - 16, pl.anchorX));
+      const sy = pl.bottom - PIN_BODY_INSET;
+      const dx = pl.anchorX - sx;
+      const dy = pl.anchorY - sy;
+      const len = Math.hypot(dx, dy);
+      if (dy < 5 || len < 7) {
+        pin.stem.style.opacity = '0';
+      } else {
+        pin.stem.style.opacity = '';
+        pin.stem.style.width = `${len.toFixed(1)}px`;
+        pin.stem.style.transform = `translate(${(sx - pl.left).toFixed(1)}px, ${(sy - pl.top).toFixed(1)}px) rotate(${Math.atan2(dy, dx).toFixed(4)}rad)`;
+      }
+    }
+    return this.placements;
+  }
+
+  public getSnapshot(): StationPinSnapshot[] {
+    return this.pins.map((pin) => {
+      const pl = this.placements.find((x) => x.arenaIndex === pin.arenaIndex);
+      const visible = !this.hidden && Boolean(pl?.visible);
+      const r = (n: number): number => Math.round(n * 10) / 10;
+      return {
+        arenaIndex: pin.arenaIndex,
+        label: stationPinLabel(pin.arenaIndex),
+        state: pin.state,
+        visible,
+        left: visible && pl ? r(pl.left) : 0,
+        top: visible && pl ? r(pl.top) : 0,
+        right: visible && pl ? r(pl.right) : 0,
+        bottom: visible && pl ? r(pl.bottom) : 0,
+      };
+    });
+  }
+
+  public dispose(): void {
+    this.root.remove();
+  }
+}
+
 export interface Safe2DLandmarkNode {
   readonly arenaIndex: number;
   readonly x: number;
@@ -353,7 +814,10 @@ export interface Safe2DLayout {
   readonly landmarks: readonly Safe2DLandmarkNode[];
   readonly pets: readonly Safe2DPetNode[];
   readonly crownCenterY: number;
+  /** Crown Vault badge: a sealed chest until 5/5, then the Frostcrystal Crown. */
   readonly crownRect: Rect2D;
+  /** Five Bridge-to-Completion tiles stepping up toward the Vault (index = Arena Star - 1). */
+  readonly bridgeSpans: readonly Rect2D[];
 }
 
 const SAFE_2D_LANDMARKS = [
@@ -448,6 +912,16 @@ export function compute2DSafeLayout(
     bottom: crownCenterY + 12 * safeScale,
   };
 
+  const tileW = 19 * safeScale;
+  const tileH = 10 * safeScale;
+  const tileGap = 4 * safeScale;
+  const bridgeSpans: Rect2D[] = Array.from({ length: BRIDGE_SPAN_COUNT }, (_, i) => {
+    const fromVault = BRIDGE_SPAN_COUNT - 1 - i;
+    const right = crownRect.left - tileGap - fromVault * (tileW + tileGap);
+    const midY = crownCenterY + fromVault * 2.5 * safeScale;
+    return { left: right - tileW, top: midY - tileH / 2, right, bottom: midY + tileH / 2 };
+  });
+
   return {
     cx,
     iy,
@@ -463,6 +937,7 @@ export function compute2DSafeLayout(
     pets,
     crownCenterY,
     crownRect,
+    bridgeSpans,
   };
 }
 
@@ -888,7 +1363,7 @@ export class VoxelEngine {
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
-  private island: IslandSpec | null = null;
+  private island: FrostcrystalIslandSpec | null = null;
   private buildTerrace: BuildTerrace3D | null = null;
   private pets: VoxelPetInstance[] = [];
   private petContext: PetWorldContext | null = null;
@@ -929,6 +1404,32 @@ export class VoxelEngine {
   private cutawayT = 0;
   private peekPill: HTMLButtonElement | null = null;
   private peekPillSize = { w: 136, h: 48 };
+  private peekPillRect: Rect2D | null = null;
+  /** Top HUD crown banner (shown at 5/5), measured sparingly so Station Pins never slide under it. */
+  private crownBannerRect: Rect2D | null = null;
+  private crownBannerCheckedAt = -Infinity;
+
+  // Pass 5A — Bridge to Completion, Crown Vault, dormant/awakened stations, Station Pins
+  private progression: ProgressionState = computeProgressionState([], 1);
+  private progressionBooted = false;
+  /** Displayed span scale (0 = ghost, 1 = solid; overshoots briefly while it snaps in). */
+  private spanShown: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(0);
+  /** Seconds into each span's snap-in animation (-1 = idle). */
+  private spanAnim: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(-1);
+  /** Spans earned behind an overlay stay ghosts until the Hub is live again (or their Star Shard lands). */
+  private heldSpans = new Set<number>();
+  /** Displayed frost per station (1 = dormant veil, 0 = awakened). */
+  private veilShown: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(1);
+  private beaconShown: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(0);
+  private vaultOpen = 0;
+  private vaultWasOpen = false;
+  private bridgeGlow = 0;
+  private crownSpinBoost = 0;
+  private celebration: StarCelebration | null = null;
+  private celebrationQueue: number[] = [];
+  private celebrationSkipped = false;
+  private pinLayer: StationPinLayer | null = null;
+  private fallbackSpanFlash: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(0);
 
   // 2D Safe Fallback Canvas state
   private fallbackCanvas: HTMLCanvasElement | null = null;
@@ -986,6 +1487,7 @@ export class VoxelEngine {
     this.readyCheckDone = initial.readyCheckDone;
     this.mosaicPixels = initial.mosaicPixels;
     this.placedBlocks = (initial.placedBlocks ?? []).map((b) => ({ ...b }));
+    this.progression = computeProgressionState(initial.completedArenas, firstUnfinishedArena(initial.completedArenas));
 
     this.bootTier(resolveQualityTier(this.qualitySetting));
 
@@ -1026,9 +1528,15 @@ export class VoxelEngine {
   public setOverlayPaused(paused: boolean): void {
     // Behind frosted glass a camera glide is barely visible but costs every frame of the card's
     // entrance animation on a laptop iGPU: land it instantly, render ONE clean frame, then freeze.
-    if (paused) this.landCameraNow();
+    if (paused) {
+      this.finishCelebrationsNow(true); // an overlay opening over a lock-in cinematic lands it instantly
+      this.landCameraNow();
+    }
     // Re-pausing while already paused (overlay -> overlay hand-off) still refreshes the backdrop once
     this.loop.setPaused(paused);
+    this.refreshPinVisibility();
+    // Star celebrations never play behind glass: they wait here until the Hub is live again
+    if (!paused) this.startNextCelebration();
   }
 
   /** Lands any in-flight camera glide / wheel zoom at its destination immediately. */
@@ -1133,7 +1641,8 @@ export class VoxelEngine {
         terracePadCells: [],
         terraceBlocks: [],
         emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
-        crownVisible: this.completedArenas.size >= 5,
+        crownVisible: this.progression.vaultUnlocked,
+        progression: this.getProgressionSnapshot(),
         mosaicPixels: this.mosaicPixels,
         render: this.renderQaState(),
         camera: emptyCam,
@@ -1150,6 +1659,7 @@ export class VoxelEngine {
         terraceBlocks: [],
         emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
         crownVisible: false,
+        progression: this.getProgressionSnapshot(),
         mosaicPixels: this.mosaicPixels,
         render: this.renderQaState(),
         camera: emptyCam,
@@ -1235,7 +1745,8 @@ export class VoxelEngine {
         stars: this.stars.length,
         particles: this.particles.length,
       },
-      crownVisible: this.island.crownGroup.visible,
+      crownVisible: this.vaultOpen > 0.5,
+      progression: this.getProgressionSnapshot(),
       mosaicPixels: this.mosaicPixels,
       render: this.renderQaState(),
       camera: {
@@ -1282,19 +1793,83 @@ export class VoxelEngine {
       this.placedBlocks = state.placedBlocks.map((b) => ({ ...b }));
       this.buildTerrace?.syncBlocks(this.placedBlocks);
     }
+    // The Golden Beacon defaults to the first unfinished station (syncProgression can re-aim it)
+    const keepNext = this.progression.nextArenaIndex;
+    const next = keepNext !== null && !this.completedArenas.has(keepNext) ? keepNext : firstUnfinishedArena(state.completedArenas);
+    this.progression = computeProgressionState(state.completedArenas, next);
     this.applyProgressToScene();
     // Paused behind a glass overlay: refresh the static backdrop once (lit spires, crown, pets)
     this.loop.requestFrame();
+  }
+
+  /**
+   * Clean progression sync for the whole "restore the world" loop: all 5 bridge spans (built vs ghost),
+   * the Crown Vault lock, dormant/awakened station glows, the floating Station Pins and the Golden
+   * Sky-Beacon position — mirrored on the 2D Safe canvas. `nextArenaIndex` is the station to do next
+   * (null = no beacon); it is ignored unless it names an unfinished Arena 1..5.
+   */
+  public syncProgression(completedArenas: number[], nextArenaIndex: number | null): void {
+    this.completedArenas = new Set(completedArenas);
+    this.progression = computeProgressionState(completedArenas, nextArenaIndex);
+    this.applyProgressToScene();
+    this.loop.requestFrame();
+  }
+
+  /** Read-only progression state (what the island, the Vault, the Beacon and the pins are showing). */
+  public getProgressionSnapshot(): ProgressionSnapshot {
+    const p = this.progression;
+    return {
+      spans: [...p.spans],
+      builtCount: p.builtCount,
+      vaultUnlocked: p.vaultUnlocked,
+      nextArenaIndex: p.nextArenaIndex,
+      beaconArenaIndex: p.nextArenaIndex,
+      stations: p.stations.map((st) => ({ ...st })),
+      celebrating: this.celebration !== null || this.celebrationQueue.length > 0,
+      pinsHidden: this.pinLayer ? this.pinLayer.isHidden() : true,
+      pins: this.pinLayer ? this.pinLayer.getSnapshot() : [],
+    };
+  }
+
+  /**
+   * Star lock-in cinematic (~2.2s, skippable with any pointer press on the island): the camera glides
+   * to the bridge, a luminous Star Shard arcs from the newly awakened station into its ghost span,
+   * the span snaps solid with a sparkle burst + chime cue, then the camera returns to the Hero Overlook.
+   * Calls queue up (one per newly earned Star) and never play behind a glass overlay.
+   */
+  public celebrateStarUnlock(arenaIndex: number): void {
+    if (!Number.isInteger(arenaIndex) || arenaIndex < 1 || arenaIndex > BRIDGE_SPAN_COUNT) return;
+    if (!this.progression.spans[arenaIndex - 1]) return; // nothing to celebrate: that Star is not earned
+    if (this.celebration?.arenaIndex === arenaIndex || this.celebrationQueue.includes(arenaIndex)) return;
+    this.celebrationQueue.push(arenaIndex);
+    if (this.activeTier !== '2d-safe') {
+      // Rewind this span to its ghost so the lock-in is seen landing, not already finished
+      this.heldSpans.add(arenaIndex - 1);
+      this.spanShown[arenaIndex - 1] = 0;
+      this.spanAnim[arenaIndex - 1] = -1;
+      this.veilShown[arenaIndex - 1] = 1;
+      this.writeProgressionUniforms(this.elapsed);
+    }
+    this.refreshPinVisibility();
+    if (!this.loop.isPaused()) this.startNextCelebration();
+    this.loop.requestFrame();
+  }
+
+  /** True while a Star lock-in cinematic is playing or waiting to play. */
+  public isCelebrating(): boolean {
+    return this.celebration !== null || this.celebrationQueue.length > 0;
   }
 
   public setBuildMode(active: boolean): void {
     this.buildMode = active;
     this.buildTerrace?.setBuildMode(active);
     if (active) {
+      this.finishCelebrationsNow();
       this.glideCamera(BUILD_CAMERA_POS, BUILD_CAMERA_TARGET);
     } else {
       this.resetCameraView();
     }
+    this.refreshPinVisibility();
   }
 
   public setBuildTool(tool: 'place' | 'mine'): void {
@@ -1305,7 +1880,9 @@ export class VoxelEngine {
     this.focusModeHidden = active;
     if (this.peekPill && active) {
       this.peekPill.style.display = 'none';
+      this.peekPillRect = null;
     }
+    this.refreshPinVisibility();
   }
 
   public isBuildMode(): boolean {
@@ -1345,6 +1922,7 @@ export class VoxelEngine {
       this.glideCamera(cut.cameraPos, cut.cameraTarget);
     }
     this.refreshPeekPill();
+    this.refreshPinVisibility();
   }
 
   public triggerFireworks(origin?: THREE.Vector3): void {
@@ -1463,6 +2041,14 @@ export class VoxelEngine {
     this.cutawayT = 0;
     this.peekPill = null;
     this.peekPillSize = { w: 136, h: 48 };
+    this.peekPillRect = null;
+    this.pinLayer?.dispose();
+    this.pinLayer = null;
+    this.celebration = null;
+    this.celebrationQueue = [];
+    this.celebrationSkipped = false;
+    this.heldSpans.clear();
+    this.progressionBooted = false;
     this.camLerpPos = null;
     this.camLerpTarget = null;
     this.zoomGoal = null;
@@ -1662,6 +2248,7 @@ export class VoxelEngine {
     this.buildWaterFx(scene, island, ultra);
     this.buildParticleSystems(scene, island, ultra);
     this.buildPeekPill();
+    this.buildStationPins();
 
     const hero = this.computeHeroPose();
     if (hero) {
@@ -2195,7 +2782,7 @@ export class VoxelEngine {
     this.splashRings = this.addFx(scene, rings);
   }
 
-  private buildParticleSystems(scene: THREE.Scene, island: IslandSpec, ultra: boolean): void {
+  private buildParticleSystems(scene: THREE.Scene, island: FrostcrystalIslandSpec, ultra: boolean): void {
     this.particleCapacity = ultra ? 640 : 280;
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
@@ -2299,11 +2886,11 @@ export class VoxelEngine {
           );
         },
       },
-      // Celebration sparkles around the 5/5 Frostcrystal Crown
+      // Celebration sparkles around the freed 5/5 Frostcrystal Crown
       {
         rate: 8 * k,
         acc: 0,
-        enabled: () => island.crownGroup.visible,
+        enabled: () => this.vaultOpen > 0.6,
         emit: () => {
           const a = Math.random() * Math.PI * 2;
           const c = island.crownGroup.position;
@@ -2317,6 +2904,27 @@ export class VoxelEngine {
         },
       },
     ];
+    // Awakened stations: gentle warm-gold sparkle motes drifting up through the landmark
+    island.progression.stations.forEach((st, idx) => {
+      this.emitters.push({
+        rate: 2.6 * k,
+        acc: 0,
+        enabled: () => this.veilShown[idx] < 0.35,
+        emit: () => {
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.sqrt(Math.random());
+          this.spawnParticle(
+            st.base.x + Math.cos(a) * r * st.extent.x * 0.62,
+            st.base.y + rnd(0.6, Math.min(5.5, st.extent.y * 0.55)),
+            st.base.z + Math.sin(a) * r * st.extent.z * 0.62,
+            rnd(-0.08, 0.08), rnd(0.45, 0.95), rnd(-0.08, 0.08),
+            rnd(1.7, 2.6), rnd(0.07, 0.12),
+            [0xffd45e, 0xffe9a8, 0xffb86b][Math.floor(Math.random() * 3)],
+            -0.04, 0.1, 0,
+          );
+        },
+      });
+    });
     // Luminous swirling mist where each cliff-ledge waterfall frays out and where it meets the cloud sea
     for (const wf of island.waterfalls) {
       this.emitters.push({
@@ -2415,6 +3023,452 @@ export class VoxelEngine {
     this.measurePeekPill();
   }
 
+  // =========================================================================
+  // PASS 5A — BRIDGE TO COMPLETION, CROWN VAULT, DORMANT/AWAKENED STATIONS, STATION PINS
+  // =========================================================================
+  private buildStationPins(): void {
+    this.pinLayer = new StationPinLayer(this.container, (arenaIndex) => {
+      // Exactly the same as tapping the 3D building itself
+      this.focusLandmark(arenaIndex);
+      this.callbacks.onSelectLandmark(arenaIndex);
+    });
+    this.pinLayer.setStates(this.progression.stations);
+    this.refreshPinVisibility();
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!this.disposed) this.pinLayer?.invalidateSizes();
+      });
+    }
+  }
+
+  /** Station Pins only float over the calm Hub (applied immediately, even while the render loop is paused). */
+  private refreshPinVisibility(): void {
+    if (!this.pinLayer) return;
+    const show = shouldShowStationPins({
+      tier: this.activeTier,
+      focusMode: this.focusModeHidden,
+      buildMode: this.buildMode,
+      overlayOpen: this.loop.isPaused(),
+      cutawayOpen: this.cutawayOpen,
+      celebrating: this.isCelebrating(),
+    });
+    this.pinLayer.setHidden(!show);
+  }
+
+  private updateStationPins(camera: THREE.PerspectiveCamera, island: FrostcrystalIslandSpec): void {
+    const layer = this.pinLayer;
+    if (!layer || layer.isHidden()) return;
+    const { w, h } = this.viewportSize();
+    const anchors = island.progression.stations.map((st) => {
+      const v = this.tmpVec.copy(st.gem).setY(st.gem.y + 0.9).project(camera);
+      return {
+        arenaIndex: st.arenaIndex,
+        x: (v.x * 0.5 + 0.5) * w,
+        y: (-v.y * 0.5 + 0.5) * h,
+        onScreen: v.z >= -1 && v.z <= 1 && Math.abs(v.x) < 1.04 && Math.abs(v.y) < 1.04,
+      };
+    });
+    // Pins also keep clear of the Peek pill and of the Crown Vault itself (it is the prize: never label over it)
+    const obstacles: StationPinObstacle[] = this.peekPillRect ? [this.peekPillRect] : [];
+    // The Golden Sky-Beacon rises out of the NEXT pin only: every other pin steps off its column
+    const nextIdx = this.progression.nextArenaIndex;
+    const nextStation = nextIdx === null ? undefined : island.progression.stations.find((st) => st.arenaIndex === nextIdx);
+    const nextAnchor = nextIdx === null ? undefined : anchors.find((a) => a.arenaIndex === nextIdx);
+    if (nextStation && nextAnchor?.onScreen) {
+      const tip = this.tmpVec.copy(nextStation.gem).setY(nextStation.gem.y + island.progression.beaconHeight * 0.72).project(camera);
+      const tipY = (-tip.y * 0.5 + 0.5) * h;
+      obstacles.push({ left: nextAnchor.x - 9, right: nextAnchor.x + 9, top: Math.min(tipY, nextAnchor.y), bottom: nextAnchor.y, ignoreFor: nextStation.arenaIndex });
+    }
+    const V = island.progression.vault;
+    const reach = V.domeRadius + 0.75;
+    let left = Infinity;
+    let right = -Infinity;
+    let top = Infinity;
+    let bottom = -Infinity;
+    let vaultInView = true;
+    for (const [dx, dy] of [[-reach, 0], [reach, 0], [0, V.crownOpenY - V.center.y + 1.1], [0, -3.4]] as [number, number][]) {
+      const v = this.tmpVec.set(V.center.x + dx, V.center.y + dy, V.center.z).project(camera);
+      if (v.z < -1 || v.z > 1) vaultInView = false;
+      const sx = (v.x * 0.5 + 0.5) * w;
+      const sy = (-v.y * 0.5 + 0.5) * h;
+      left = Math.min(left, sx);
+      right = Math.max(right, sx);
+      top = Math.min(top, sy);
+      bottom = Math.max(bottom, sy);
+    }
+    if (vaultInView && right > 0 && left < w && bottom > 0 && top < h) obstacles.push({ left, top, right, bottom });
+    // 5/5: the Top HUD's crown banner hangs below the pin safe line — measured twice a second, never per frame
+    if (this.progression.vaultUnlocked) {
+      if (this.elapsed - this.crownBannerCheckedAt > 0.5 || this.elapsed < this.crownBannerCheckedAt) {
+        this.crownBannerCheckedAt = this.elapsed;
+        const banner = document.querySelector<HTMLElement>(CROWN_BANNER_SELECTOR);
+        const r = banner?.getBoundingClientRect();
+        const origin = this.container.getBoundingClientRect();
+        this.crownBannerRect =
+          r && r.width > 0 && r.height > 0
+            ? { left: r.left - origin.left, top: r.top - origin.top, right: r.right - origin.left, bottom: r.bottom - origin.top }
+            : null;
+      }
+      if (this.crownBannerRect) obstacles.push(this.crownBannerRect);
+    } else {
+      this.crownBannerRect = null;
+      this.crownBannerCheckedAt = -Infinity;
+    }
+    layer.layout(anchors, w, h, obstacles);
+  }
+
+  /** Pushes the current ProgressionState into the scene: instant on boot, animated on the live Hub. */
+  private applyProgression(): void {
+    this.pinLayer?.setStates(this.progression.stations);
+    this.refreshPinVisibility();
+    if (!this.island) return;
+    const p = this.progression;
+    const boot = !this.progressionBooted;
+    this.progressionBooted = true;
+    const paused = this.loop.isPaused();
+    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
+      if (!p.spans[i]) {
+        // Not earned (or a weekly reset): straight back to a ghost span and a frosted station
+        this.spanShown[i] = 0;
+        this.spanAnim[i] = -1;
+        this.heldSpans.delete(i);
+        if (boot) this.veilShown[i] = 1;
+      } else if (boot) {
+        this.spanShown[i] = 1;
+        this.spanAnim[i] = -1;
+        this.veilShown[i] = 0;
+      } else if (this.spanShown[i] < 1 && this.spanAnim[i] < 0 && !this.heldSpans.has(i)) {
+        // Newly earned: snap in live — or wait behind the overlay so the lock-in is actually seen
+        if (paused) this.heldSpans.add(i);
+        else this.spanAnim[i] = 0;
+      }
+    }
+    if (boot) {
+      this.vaultOpen = p.vaultUnlocked ? 1 : 0;
+      this.vaultWasOpen = p.vaultUnlocked;
+      this.bridgeGlow = this.vaultOpen;
+      for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) this.beaconShown[i] = p.nextArenaIndex === i + 1 ? 1 : 0;
+    }
+    this.applyProgressionPalette();
+    this.writeProgressionUniforms(this.elapsed);
+  }
+
+  /** Day needs deeper frost tints to read against the bright sky; Aurora lets pale light glow. */
+  private applyProgressionPalette(): void {
+    const P = this.island?.progression;
+    if (!P) return;
+    const day = this.skyMode === 'day';
+    const parts = P.uniforms.parts.value;
+    const tint = (index: number, hex: number): void => {
+      const c = this.tmpColor.setHex(hex);
+      const v = parts[index];
+      v.x = c.r;
+      v.y = c.g;
+      v.z = c.b;
+    };
+    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
+      tint(P.parts.ghost[i], day ? 0x7d86f2 : 0xbcd4ff);
+      tint(P.parts.veil[i], day ? 0xa9d2ff : 0xcfe2ff);
+      tint(P.parts.halo[i], day ? 0xffb347 : 0xffc56b);
+      tint(P.parts.beacon[i], day ? 0xffa514 : 0xffd66b);
+    }
+    tint(P.parts.vaultDome, day ? 0xb9a2ff : 0xd9ccff);
+    tint(P.parts.vaultLock, 0xffcf5c);
+  }
+
+  /** Writes span scales + every FX part alpha from the eased display state. */
+  private writeProgressionUniforms(elapsed: number): void {
+    const P = this.island?.progression;
+    if (!P) return;
+    const day = this.skyMode === 'day';
+    const parts = P.uniforms.parts.value;
+    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
+      P.uniforms.spanPop.value[i] = this.spanShown[i];
+      const ghost = 1 - Math.min(1, this.spanShown[i] * 1.5);
+      parts[P.parts.ghost[i]].w = (day ? 0.92 : 0.62) * ghost * (0.86 + 0.14 * Math.sin(elapsed * 1.7 + i * 0.9));
+      // The Cabin Cutaway looks straight down through its veil: let it melt while the roof is open
+      const peek = P.stations[i].arenaIndex === 5 ? 1 - this.cutawayT : 1;
+      parts[P.parts.veil[i]].w = (day ? 0.8 : 0.4) * this.veilShown[i] * peek;
+      parts[P.parts.halo[i]].w = (day ? 0.5 : 0.42) * (1 - this.veilShown[i]) * (0.82 + 0.18 * Math.sin(elapsed * 2.1 + i));
+      parts[P.parts.beacon[i]].w = (day ? 1 : 0.82) * this.beaconShown[i] * (0.86 + 0.14 * Math.sin(elapsed * 1.6));
+    }
+    parts[P.parts.vaultDome].w = (day ? 0.72 : 0.6) * (1 - Math.min(1, this.vaultOpen * 1.6));
+    const lock = 0.97 * (1 - Math.min(1, this.vaultOpen * 2.6));
+    parts[P.parts.vaultLock].w = lock;
+    parts[P.parts.vaultKeyhole].w = lock;
+    // Daylight already lifts the crystal: a full-strength surge would bleach the rainbow to white
+    P.uniforms.bridgeGlow.value = this.bridgeGlow * (day ? 0.45 : 1);
+  }
+
+  private updateProgression(dt: number, elapsed: number): void {
+    const island = this.island;
+    if (!island) return;
+    const p = this.progression;
+    const P = island.progression;
+    const live = !this.loop.isPaused();
+    const approach = (v: number, goal: number, step: number): number =>
+      goal > v ? Math.min(goal, v + step) : Math.max(goal, v - step);
+
+    // Spans earned behind an overlay start snapping in once the Hub is live — unless a Star Shard is on its way
+    if (live && this.heldSpans.size > 0) {
+      for (const i of [...this.heldSpans]) {
+        if (this.celebration?.span === i || this.celebrationQueue.includes(i + 1)) continue;
+        this.heldSpans.delete(i);
+        if (p.spans[i]) this.spanAnim[i] = 0;
+      }
+    }
+
+    for (let i = 0; i < BRIDGE_SPAN_COUNT; i++) {
+      if (this.spanAnim[i] >= 0) {
+        this.spanAnim[i] += dt;
+        const t = Math.min(1, this.spanAnim[i] / SPAN_SNAP_S);
+        this.spanShown[i] = t >= 1 ? 1 : Math.max(0.02, easeOutBack(t));
+        if (t >= 1) this.spanAnim[i] = -1;
+      }
+      // A station wakes the moment its Star is shown: live, or as its lock-in cinematic begins
+      const awake = p.spans[i] && (!this.heldSpans.has(i) || this.celebration?.span === i);
+      const before = this.veilShown[i];
+      this.veilShown[i] = approach(before, awake ? 0 : 1, dt / 0.7);
+      if (live && awake && before >= 0.999 && this.veilShown[i] < before) this.burstStationAwake(i);
+      this.beaconShown[i] = approach(this.beaconShown[i], p.nextArenaIndex === i + 1 ? 1 : 0, dt / 0.6);
+    }
+
+    // The Vault opens only once all five spans are physically solid
+    const allSolid = p.vaultUnlocked && this.heldSpans.size === 0 && this.spanShown.every((v, i) => v >= 1 && this.spanAnim[i] < 0);
+    this.vaultOpen = approach(this.vaultOpen, allSolid ? 1 : 0, dt / (allSolid ? 1.15 : 0.4));
+    if (allSolid && !this.vaultWasOpen) {
+      this.vaultWasOpen = true;
+      if (live) this.burstVaultOpen();
+    }
+    if (!p.vaultUnlocked) this.vaultWasOpen = false;
+    this.bridgeGlow = approach(this.bridgeGlow, allSolid ? 1 : 0, dt / 0.9);
+    this.crownSpinBoost = Math.max(0, this.crownSpinBoost - dt);
+
+    // Frostcrystal Crown: sealed and small under the dome, then it rises, grows and spins free
+    const e = this.vaultOpen * this.vaultOpen * (3 - 2 * this.vaultOpen);
+    const crown = island.crownGroup;
+    crown.position.y =
+      THREE.MathUtils.lerp(P.vault.crownLockedY, P.vault.crownOpenY, e) +
+      Math.sin(elapsed * 2.2) * THREE.MathUtils.lerp(0.06, 0.3, e);
+    crown.scale.setScalar(THREE.MathUtils.lerp(P.vault.crownLockedScale, 1, e));
+    crown.rotation.y += dt * (THREE.MathUtils.lerp(0.22, 0.85, e) + this.crownSpinBoost * 7);
+
+    // Next-quest gem breathes warmly so the eye lands on it even without the beacon in frame
+    if (p.nextArenaIndex !== null) {
+      const lm = island.landmarks.find((l) => l.arenaIndex === p.nextArenaIndex);
+      if (lm) {
+        (lm.spireEmissiveMeshRef.material as THREE.MeshStandardMaterial).emissiveIntensity = 1.05 + 0.45 * Math.sin(elapsed * 2.6);
+      }
+    }
+
+    this.writeProgressionUniforms(elapsed);
+    this.updateCelebration(dt);
+  }
+
+  /** Frost veil shatters outward as a station wakes, with a puff of warm gold motes. */
+  private burstStationAwake(stationIdx: number): void {
+    const st = this.island?.progression.stations[stationIdx];
+    if (!st) return;
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const up = rnd(0.15, 0.9);
+      const frost = i % 3 !== 0;
+      this.spawnParticle(
+        st.base.x + Math.cos(a) * st.extent.x * 0.8,
+        st.base.y + up * Math.min(6, st.extent.y * 0.7),
+        st.base.z + Math.sin(a) * st.extent.z * 0.8,
+        Math.cos(a) * rnd(1.2, 3), rnd(0.6, 2.6), Math.sin(a) * rnd(1.2, 3),
+        rnd(0.8, 1.4), frost ? rnd(0.12, 0.2) : rnd(0.08, 0.13),
+        frost ? (i % 2 === 0 ? 0xe6f4ff : 0xbfe0ff) : 0xffd45e,
+        frost ? 3.5 : -0.3, 0.6, 0,
+      );
+    }
+    this.spawnEmotes(this.tmpVec.copy(st.gem), 0, 3);
+  }
+
+  /** The crystal dome and gold lock burst apart in a shower of prism shards. */
+  private burstVaultOpen(): void {
+    const P = this.island?.progression;
+    if (!P) return;
+    const c = P.vault.center;
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    const prism = [0xd9ccff, 0xffffff, 0xffd45e, 0xff9cc8, 0x9be7ff, 0xc9a6ff];
+    for (let i = 0; i < 52; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.5;
+      const speed = rnd(2.2, 5.6);
+      this.spawnParticle(
+        c.x + Math.sin(phi) * Math.cos(theta) * P.vault.domeRadius,
+        c.y + Math.cos(phi) * P.vault.domeHeight * 0.9,
+        c.z + Math.sin(phi) * Math.sin(theta) * P.vault.domeRadius,
+        Math.sin(phi) * Math.cos(theta) * speed, Math.cos(phi) * speed + 1.4, Math.sin(phi) * Math.sin(theta) * speed,
+        rnd(1.1, 1.9), rnd(0.12, 0.22), prism[i % prism.length],
+        5.5, 0.5, 0,
+      );
+    }
+    this.spawnEmotes(this.tmpVec.set(c.x, P.vault.crownOpenY, c.z), 2, 6);
+    this.callbacks.onVaultOpened?.();
+  }
+
+  /** Unlocked: a joyful sparkle fountain + crown twirl. Locked: a frosty shimmer and a look at what is missing. */
+  private tapVault(): void {
+    const P = this.island?.progression;
+    if (!P) return;
+    const c = P.vault.center;
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    const open = this.vaultOpen > 0.85;
+    if (open) {
+      const prism = [0xffd45e, 0xff9cc8, 0xffffff, 0xc9a6ff, 0x9be7ff, 0x8ff0c8];
+      for (let i = 0; i < 56; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const spd = rnd(0.6, 2.8);
+        this.spawnParticle(
+          c.x, P.vault.crownOpenY - 0.2, c.z,
+          Math.cos(a) * spd, rnd(3.4, 6.4), Math.sin(a) * spd,
+          rnd(1.1, 1.8), rnd(0.1, 0.19), prism[i % prism.length],
+          8, 0.25, 0,
+        );
+      }
+      this.spawnEmotes(this.tmpVec.set(c.x, P.vault.crownOpenY + 0.6, c.z), 3, 6);
+      this.crownSpinBoost = 1.3;
+    } else {
+      for (let i = 0; i < 16; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          c.x + Math.cos(a) * P.vault.domeRadius, c.y + rnd(0.4, 2.8), c.z + Math.sin(a) * P.vault.domeRadius,
+          Math.cos(a) * 0.5, rnd(0.2, 0.9), Math.sin(a) * 0.5,
+          rnd(0.8, 1.3), rnd(0.09, 0.15), i % 2 === 0 ? 0xe6f4ff : 0xd9ccff,
+          0.4, 0.4, 0,
+        );
+      }
+      // Show her the bridge side-on so the missing spans are unmistakable
+      const pose = this.computeBridgePose();
+      if (pose) this.glideCamera(pose.pos, pose.target);
+    }
+    this.callbacks.onTapVault?.(open, this.progression.builtCount);
+  }
+
+  /** Side-on view of the whole bridge + Vault, pulled back on narrow screens so nothing is cropped. */
+  private computeBridgePose(): { pos: THREE.Vector3; target: THREE.Vector3 } | null {
+    if (!this.island || !this.camera) return null;
+    const P = this.island.progression;
+    const target = P.cameraTarget.clone();
+    const dir = P.cameraPos.clone().sub(target);
+    const baseDist = dir.length();
+    dir.normalize();
+    const halfV = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const halfH = Math.atan(Math.tan(halfV) * this.camera.aspect);
+    const dist = Math.min(MAX_CAM_DISTANCE - 4, Math.max(baseDist, 14.5 / Math.tan(halfH)));
+    return { pos: target.clone().addScaledVector(dir, dist), target };
+  }
+
+  private startNextCelebration(): void {
+    if (this.celebration || this.celebrationQueue.length === 0 || this.loop.isPaused()) return;
+    const arenaIndex = this.celebrationQueue.shift() as number;
+    const span = arenaIndex - 1;
+    if (this.activeTier === '2d-safe' || !this.island) {
+      // 2D Safe mirror: the span tile flashes in under a firework pop
+      this.fallbackSpanFlash[span] = 1.4;
+      this.triggerFireworks();
+      this.callbacks.onBridgeSpanLockIn?.(arenaIndex, this.progression.builtCount);
+      this.startNextCelebration();
+      return;
+    }
+    const P = this.island.progression;
+    const from = P.stations[span].gem.clone();
+    const to = P.spanAnchors[span].clone();
+    const ctrl = from.clone().lerp(to, 0.5);
+    ctrl.y = Math.max(from.y, to.y) + 5 + from.distanceTo(to) * 0.16;
+    const finale = this.progression.vaultUnlocked && this.celebrationQueue.length === 0;
+    this.celebration = { arenaIndex, span, t: 0, landed: false, finale, from, ctrl, to };
+    const pose = this.computeBridgePose();
+    if (pose) this.glideCamera(pose.pos, pose.target);
+    this.refreshPinVisibility();
+  }
+
+  private updateCelebration(dt: number): void {
+    const c = this.celebration;
+    if (!c || !this.island) return;
+    const P = this.island.progression;
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    c.t += dt;
+    const u = (c.t - SHARD_LAUNCH_S) / SHARD_FLIGHT_S;
+    if (u >= 0 && !c.landed) {
+      const hue = P.spanColors[c.span];
+      if (u < 1) {
+        // Luminous Star Shard riding a high arc from the awakened station into its ghost span
+        const k0 = (1 - u) * (1 - u);
+        const k1 = 2 * (1 - u) * u;
+        const k2 = u * u;
+        const x = k0 * c.from.x + k1 * c.ctrl.x + k2 * c.to.x;
+        const y = k0 * c.from.y + k1 * c.ctrl.y + k2 * c.to.y;
+        const z = k0 * c.from.z + k1 * c.ctrl.z + k2 * c.to.z;
+        this.spawnParticle(x, y, z, 0, 0, 0, 0.2, 0.46, 0xfff6c8, 0, 0, 0);
+        this.spawnParticle(x, y, z, 0, 0, 0, 0.3, 0.3, 0xffd45e, 0, 0, 0);
+        for (let i = 0; i < 2; i++) {
+          this.spawnParticle(
+            x + rnd(-0.15, 0.15), y + rnd(-0.15, 0.15), z + rnd(-0.15, 0.15),
+            rnd(-0.5, 0.5), rnd(-0.2, 0.5), rnd(-0.5, 0.5),
+            rnd(0.5, 0.9), rnd(0.1, 0.18), i === 0 ? hue : 0xffffff,
+            1.4, 0.6, 0,
+          );
+        }
+      } else {
+        // Lock-in: the span snaps solid in a sparkle burst
+        c.landed = true;
+        this.heldSpans.delete(c.span);
+        this.spanAnim[c.span] = 0;
+        const burst = [hue, 0xffd45e, 0xffffff, 0xfff1b8];
+        for (let i = 0; i < 38; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = rnd(1.2, 4.2);
+          this.spawnParticle(
+            c.to.x + rnd(-1, 1), c.to.y, c.to.z + rnd(-0.7, 0.7),
+            Math.cos(a) * spd, rnd(1.8, 5), Math.sin(a) * spd * 0.7,
+            rnd(0.8, 1.4), rnd(0.1, 0.2), burst[i % burst.length],
+            7, 0.35, 0,
+          );
+        }
+        this.spawnEmotes(this.tmpVec.copy(c.to).setY(c.to.y + 0.4), 0, 5);
+        const shown = this.progression.spans.filter((b, i) => b && !this.heldSpans.has(i)).length;
+        this.callbacks.onBridgeSpanLockIn?.(c.arenaIndex, shown);
+      }
+    }
+    if (c.t >= (c.finale ? CELEBRATION_FINALE_S : CELEBRATION_S)) {
+      this.celebration = null;
+      if (this.celebrationQueue.length > 0) {
+        this.startNextCelebration();
+      } else {
+        this.resetCameraView();
+        this.refreshPinVisibility();
+      }
+    }
+  }
+
+  /** Lands every playing (and, unless `activeOnly`, queued) Star lock-in instantly. */
+  private finishCelebrationsNow(activeOnly = false): void {
+    const spans: number[] = [];
+    if (this.celebration) spans.push(this.celebration.span);
+    this.celebration = null;
+    if (!activeOnly) {
+      for (const a of this.celebrationQueue) spans.push(a - 1);
+      this.celebrationQueue = [];
+    }
+    if (spans.length === 0) return;
+    for (const i of spans) {
+      this.heldSpans.delete(i);
+      if (this.progression.spans[i]) {
+        this.spanShown[i] = 1;
+        this.spanAnim[i] = -1;
+        this.veilShown[i] = 0;
+      }
+    }
+    this.writeProgressionUniforms(this.elapsed);
+    this.refreshPinVisibility();
+    this.loop.requestFrame();
+  }
+
   private applySkyAppearance(): void {
     if (!this.scene) return;
     const isDay = this.skyMode === 'day';
@@ -2466,6 +3520,8 @@ export class VoxelEngine {
       (this.splashRings.material as THREE.MeshBasicMaterial).color.setHex(isDay ? 0xffffff : 0xaeb0f5);
     }
     this.refreshLightLevels(0);
+    this.applyProgressionPalette();
+    this.writeProgressionUniforms(this.elapsed);
   }
 
   /** Point lights glow softly by day and carry the scene at night (hearth/forge flicker gently). */
@@ -2488,20 +3544,30 @@ export class VoxelEngine {
   }
 
   private applyProgressToScene(): void {
-    if (!this.island) return;
-    const allFiveDone = this.completedArenas.size >= 5;
+    if (!this.island) {
+      // 2D Safe: the canvas reads the progression state directly every frame
+      this.pinLayer?.setStates(this.progression.stations);
+      return;
+    }
 
-    // Update spire beacons (starlight gold when arena star earned!)
+    // Landmark gems: starlight gold once mastered, warm rose-gold on the next quest,
+    // a sleepy pale frost on every other unfinished station (the Launchpad keeps its own colours)
     for (const lm of this.island.landmarks) {
       const mat = lm.spireEmissiveMeshRef.material as THREE.MeshStandardMaterial;
-      const done =
-        lm.arenaIndex === 0
-          ? this.readyCheckDone
-          : this.completedArenas.has(lm.arenaIndex);
+      const station = this.progression.stations.find((st) => st.arenaIndex === lm.arenaIndex);
+      const done = lm.arenaIndex === 0 ? this.readyCheckDone : station?.state === 'done';
       if (done) {
         mat.color.setHex(0xfbbf24);
         mat.emissive.setHex(0xfbbf24);
         mat.emissiveIntensity = 1.15;
+      } else if (station?.state === 'next') {
+        mat.color.setHex(0xffb48f);
+        mat.emissive.setHex(0xff9a6b);
+        mat.emissiveIntensity = 1.0;
+      } else if (station) {
+        mat.color.setHex(0xcfe4f7);
+        mat.emissive.setHex(0x9fc4e8);
+        mat.emissiveIntensity = 0.22;
       } else {
         mat.color.set(lm.color);
         mat.emissive.set(lm.color);
@@ -2511,12 +3577,15 @@ export class VoxelEngine {
 
     // Beacon beam intensity
     const beamMat = this.island.beaconBeamRef.material as THREE.MeshBasicMaterial;
-    beamMat.opacity = this.readyCheckDone ? 0.4 : 0.15;
+    // While a station carries the Golden Sky-Beacon the plaza beam steps back, so only ONE
+    // golden column asks for her attention
+    const stationBeacon = this.progression.nextArenaIndex !== null;
+    beamMat.opacity = this.readyCheckDone ? (stationBeacon ? 0.13 : 0.4) : stationBeacon ? 0.1 : 0.15;
     beamMat.color.setHex(this.readyCheckDone ? 0xfbbf24 : 0xf472b6);
     this.refreshLightLevels(this.elapsed);
 
-    // Ignite Frostcrystal Crown when 5/5 Arena Stars are earned!
-    this.island.crownGroup.visible = allFiveDone;
+    // Bridge spans, Crown Vault lock, station frost veils, Golden Beacon and Station Pins
+    this.applyProgression();
 
     // Show unlocked Sanctuary Decorations
     for (const [decorId, grp] of Object.entries(this.island.decorGroups)) {
@@ -2538,6 +3607,11 @@ export class VoxelEngine {
   private onPointerDown = (e: PointerEvent): void => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerButton = e.button;
+    // Any press on the island skips a Star lock-in cinematic (everything lands instantly)
+    if (this.isCelebrating()) {
+      this.finishCelebrationsNow();
+      this.celebrationSkipped = true;
+    }
     // User manual drag cancels any active camera auto-glide
     this.camLerpPos = null;
     this.camLerpTarget = null;
@@ -2638,9 +3712,16 @@ export class VoxelEngine {
   private onPointerUp = (e: PointerEvent): void => {
     if (!this.renderer || !this.camera || !this.island) return;
     const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+    const skippedCelebration = this.celebrationSkipped;
+    this.celebrationSkipped = false;
     if (dist > 8) {
       this.viewIsHero = false;
       return; // Dragging orbit, not tapping
+    }
+    if (skippedCelebration) {
+      // A skip-tap only skips: it heads straight home and never opens whatever was under the finger
+      if (!this.buildMode) this.resetCameraView();
+      return;
     }
 
     const rect = this.renderer.domElement.getBoundingClientRect();
@@ -2673,6 +3754,7 @@ export class VoxelEngine {
       if (!toy.decorId || this.unlockedDecor.has(toy.decorId)) targets.push(toy.hitCollider);
     }
     targets.push(island.cabinCutaway.hitCollider);
+    targets.push(island.progression.vault.hitCollider);
     for (const l of island.landmarks) targets.push(l.hitCollider, l.spireEmissiveMeshRef);
 
     const hits = this.raycaster.intersectObjects(targets, false);
@@ -2683,6 +3765,7 @@ export class VoxelEngine {
       petId?: PetId;
       toyId?: string;
       cabinRoof?: boolean;
+      crownVault?: boolean;
       arenaIndex?: number;
     };
 
@@ -2702,6 +3785,10 @@ export class VoxelEngine {
     }
     if (data.cabinRoof) {
       this.toggleCabinCutaway();
+      return;
+    }
+    if (data.crownVault) {
+      this.tapVault();
       return;
     }
     if (typeof data.arenaIndex === 'number') {
@@ -2775,6 +3862,8 @@ export class VoxelEngine {
         }
       }
       this.measurePeekPill();
+      this.pinLayer?.invalidateSizes();
+      this.crownBannerCheckedAt = -Infinity;
     }
     if (this.fallbackCanvas) {
       this.fallbackCanvas.width = width;
@@ -2927,10 +4016,30 @@ export class VoxelEngine {
         color: n.color,
       });
 
+      const isNext = n.arenaIndex !== 0 && this.progression.nextArenaIndex === n.arenaIndex;
+      const dormant = n.arenaIndex !== 0 && !done && !isNext;
+      if (isNext) {
+        // Golden Sky-Beacon + breathing rose-gold ring on the next quest
+        const beam = ctx.createLinearGradient(0, n.y - n.r - 64 * scale, 0, n.y - n.r);
+        beam.addColorStop(0, 'rgba(251, 191, 36, 0)');
+        beam.addColorStop(1, 'rgba(251, 191, 36, 0.62)');
+        ctx.fillStyle = beam;
+        ctx.fillRect(n.x - 7 * scale, n.y - n.r - 64 * scale, 14 * scale, 64 * scale);
+        ctx.strokeStyle = `rgba(255, 180, 143, ${0.55 + 0.35 * Math.sin(this.elapsed * 3)})`;
+        ctx.lineWidth = 4 * scale;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r + 5 * scale, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       ctx.fillStyle = done ? '#fbbf24' : n.color;
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
       ctx.fill();
+      if (dormant) {
+        // Dormant station: a soft icy frost veil until it is woken up
+        ctx.fillStyle = 'rgba(226, 240, 255, 0.5)';
+        ctx.fill();
+      }
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 3;
       ctx.stroke();
@@ -2992,8 +4101,52 @@ export class VoxelEngine {
       ctx.fillText(pid.slice(0, 1).toUpperCase(), pNode.x, pNode.y + 0.5);
     });
 
+    // Bridge to Completion: one tile per Arena Star, stepping up to the Crown Vault
+    const hues = ['#f472b6', '#ffb454', '#6ee7b7', '#7dd3fc', '#a855f7'];
+    layout.bridgeSpans.forEach((r, i) => {
+      const flash = this.fallbackSpanFlash[i];
+      if (flash > 0) this.fallbackSpanFlash[i] = Math.max(0, flash - dt);
+      const bw = r.right - r.left;
+      const bh = r.bottom - r.top;
+      if (this.progression.spans[i]) {
+        ctx.fillStyle = hues[i];
+        ctx.fillRect(r.left, r.top, bw, bh);
+        ctx.strokeStyle = flash > 0 ? '#ffffff' : '#fbbf24';
+        ctx.lineWidth = flash > 0 ? 3 : 2;
+        ctx.strokeRect(r.left, r.top, bw, bh);
+      } else {
+        ctx.save();
+        ctx.fillStyle = isDay ? 'rgba(99, 102, 241, 0.16)' : 'rgba(226, 240, 255, 0.14)';
+        ctx.fillRect(r.left, r.top, bw, bh);
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = isDay ? 'rgba(79, 70, 229, 0.6)' : 'rgba(226, 240, 255, 0.62)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(r.left, r.top, bw, bh);
+        ctx.restore();
+      }
+    });
+    if (!this.progression.vaultUnlocked) {
+      // Locked Crown Vault: a Mystery Chest sealed under a crystal dome
+      const v = layout.crownRect;
+      const vw = v.right - v.left;
+      const vh = v.bottom - v.top;
+      ctx.fillStyle = '#7e22ce';
+      ctx.fillRect(v.left + vw * 0.2, v.top + vh * 0.45, vw * 0.6, vh * 0.55);
+      ctx.fillStyle = '#fbbf24';
+      ctx.fillRect(v.left + vw * 0.2, v.top + vh * 0.62, vw * 0.6, vh * 0.12);
+      ctx.fillRect(v.left + vw * 0.44, v.top + vh * 0.56, vw * 0.12, vh * 0.26);
+      ctx.fillStyle = isDay ? 'rgba(129, 140, 248, 0.3)' : 'rgba(217, 204, 255, 0.26)';
+      ctx.strokeStyle = isDay ? 'rgba(79, 70, 229, 0.7)' : 'rgba(226, 240, 255, 0.75)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(layout.cx, v.bottom, vw * 0.5, vh * 0.96, 0, Math.PI, Math.PI * 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
     // Frostcrystal Crown badge at 5/5 stars
-    if (this.completedArenas.size >= 5) {
+    if (this.progression.vaultUnlocked) {
       const cyCrown = layout.crownCenterY + Math.sin(this.elapsed * 3) * 4 * scale;
       ctx.fillStyle = '#fbbf24';
       ctx.beginPath();
@@ -3135,11 +4288,8 @@ export class VoxelEngine {
     island.clockHands.minutePivot.rotation.z = -(mins / 60) * Math.PI * 2;
     island.clockHands.hourPivot.rotation.z = -(hrs / 12) * Math.PI * 2;
 
-    // Floating Frostcrystal Crown rotation & gentle float
-    if (island.crownGroup.visible) {
-      island.crownGroup.rotation.y += dt * 0.75;
-      island.crownGroup.position.y = island.fx.crownBaseY + Math.sin(elapsed * 2.2) * 0.4;
-    }
+    // Bridge spans, frost veils, Golden Beacon, Vault lock, the hovering Crown and any Star lock-in cinematic
+    this.updateProgression(dt, elapsed);
 
     // Orbital satellite islets bob on staggered sine waves
     for (const sat of island.satellites) {
@@ -3156,6 +4306,7 @@ export class VoxelEngine {
       cut.roofGroup.position.lerpVectors(cut.closedPos, cut.openPos, e);
     }
     this.updatePeekPill(camera, island);
+    this.updateStationPins(camera, island);
 
     this.updateToys(dt, island);
     this.buildTerrace?.update(dt, elapsed);
@@ -3228,13 +4379,13 @@ export class VoxelEngine {
   private updatePeekPill(camera: THREE.PerspectiveCamera, island: IslandSpec): void {
     const pill = this.peekPill;
     if (!pill || !this.renderer) return;
+    this.peekPillRect = null;
     if (this.focusModeHidden || this.buildMode) {
       if (pill.style.display !== 'none') pill.style.display = 'none';
       return;
     }
     const v = this.tmpVec.copy(island.cabinCutaway.pillAnchor).project(camera);
-    const w = this.renderer.domElement.clientWidth;
-    const h = this.renderer.domElement.clientHeight;
+    const { w, h } = this.viewportSize();
     const pre = computePeekPillPosition({
       ndcX: v.x,
       ndcY: v.y,
@@ -3263,6 +4414,16 @@ export class VoxelEngine {
       });
     }
     pill.style.transform = `translate(-50%, -100%) translate(${placement.x.toFixed(1)}px, ${placement.y.toFixed(1)}px)`;
+    this.peekPillRect = { left: placement.left, top: placement.top, right: placement.right, bottom: placement.bottom };
+  }
+
+  /** CSS-pixel size of the live canvas (falls back to the host / window before first layout). */
+  private viewportSize(): { w: number; h: number } {
+    const dom = this.renderer?.domElement;
+    return {
+      w: dom?.clientWidth || this.container.clientWidth || window.innerWidth,
+      h: dom?.clientHeight || this.container.clientHeight || window.innerHeight,
+    };
   }
 
   private updateToys(dt: number, island: IslandSpec): void {

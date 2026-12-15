@@ -27,7 +27,7 @@ import {
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
-import { VoxelEngine, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
+import { VoxelEngine, firstUnfinishedArena, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
 import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
@@ -187,6 +187,8 @@ function bootUniverse(): void {
   let buildTool: 'place' | 'mine' = 'place';
   let buildUndoStack: BuildUndoEntry[] = [];
   let pendingIslandBlocksToast = 0;
+  // Arena Stars earned since the last visit to the Hub: each one plays its bridge lock-in exactly once
+  let pendingStarCelebrations: number[] = [];
 
   const toastManager = createToastManager(toastHost);
   const toast = (message: string, tone: 'sparkle' | 'warn' | 'gold' = 'sparkle') => {
@@ -204,7 +206,8 @@ function bootUniverse(): void {
   let returnFocus: { root: HTMLElement; selector: string } | null = null;
 
   const rememberOpener = () => {
-    for (const root of [topBarEl, dockEl]) {
+    // (the canvas host carries the floating Station Pins)
+    for (const root of [topBarEl, dockEl, canvasHostEl]) {
       const selector = captureFocusSelector(root);
       if (selector) {
         returnFocus = { root, selector };
@@ -247,6 +250,8 @@ function bootUniverse(): void {
       mosaicPixels: state.mosaicPixels,
       placedBlocks: state.placedBlocks,
     });
+    // Bridge spans, Crown Vault lock, dormant/awakened stations, Station Pins + Golden Beacon
+    engine.syncProgression(state.completedArenas, firstUnfinishedArena(state.completedArenas));
     hud.render();
   };
 
@@ -266,7 +271,13 @@ function bootUniverse(): void {
       restoreFocusSelector(returnFocus.root, returnFocus.selector);
       returnFocus = null;
     }
-    if (celebrateReturn) {
+    const earnedStars = pendingStarCelebrations;
+    pendingStarCelebrations = [];
+    if (earnedStars.length > 0) {
+      // setFocusUiMode(false) above already resumed live rendering, so the lock-in animates on a live Hub:
+      // camera glides to the bridge, a Star Shard snaps each new span solid, then it returns to the hero view
+      for (const arenaIdx of earnedStars) engine.celebrateStarUnlock(arenaIdx);
+    } else if (celebrateReturn) {
       engine.resetCameraView();
       engine.triggerFireworks();
       sfx.playFireworkPop();
@@ -343,6 +354,7 @@ function bootUniverse(): void {
         }
         if (res.newlyAwarded) {
           commitState(res.state);
+          pendingStarCelebrations.push(idx);
           pendingIslandBlocksToast += 25;
           engine.triggerFireworks();
           if (res.state.completedArenas.length >= 5) {
@@ -573,6 +585,26 @@ function bootUniverse(): void {
         else if (kind === 'snowmen') sfx.playSnowmanHatTip();
         else if (kind === 'cocoa') sfx.playCocoaBubble();
         else if (kind === 'mailbox') sfx.playMailboxDing();
+      },
+      onBridgeSpanLockIn: (_arenaIdx, builtCount) => {
+        sfx.playBeaconIgnite(); // rising five-note chime as the span snaps solid
+        toast(
+          builtCount >= 5
+            ? 'Bridge complete! The Crown Vault is open!'
+            : `Bridge span locked in! ${builtCount} of 5 built.`,
+          'gold',
+        );
+      },
+      onVaultOpened: () => sfx.playSparkle(),
+      onTapVault: (unlocked, builtCount) => {
+        if (unlocked) {
+          sfx.playSparkle();
+          toast('The Frostcrystal Crown is yours!', 'gold');
+        } else {
+          sfx.playTap();
+          const left = 5 - builtCount;
+          toast(`Earn ${left} more Star${left === 1 ? '' : 's'} to finish the bridge and open the Crown Vault.`, 'sparkle');
+        }
       },
       onToggleBuildMode: () => toggleBuildMode(),
       onBuildSelectSlot: (slotIndex) => {

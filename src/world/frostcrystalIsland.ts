@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   VOXEL_UNIT,
   VoxelBuilder,
@@ -7,7 +8,9 @@ import {
   buildPropMesh,
   cellKey,
   createEaselCanvasTexture,
+  createPropMaterial,
   shadeVoxelColor,
+  voxelSharedUniforms,
   type ClockHandsSpec,
   type IslandLandmark,
   type IslandLightSpec,
@@ -2227,7 +2230,8 @@ function treeAllowed(x: number, z: number): boolean {
   if (inRect(x, z, -11.1, -5.8, -3.3, 2.1)) return false; // snowman trio glade
   if (inRect(x, z, -0.8, 4.8, -14.5, -10.6)) return false; // summit stairs
   if (inRect(x, z, 12.6, 15.9, -4.4, 0.8)) return false; // east stairs
-  if (Math.hypot(x - SUMMIT.x, z - SUMMIT.z) < 3.1) return false; // crag + crown
+  if (Math.hypot(x - SUMMIT.x, z - SUMMIT.z) < 3.1) return false; // summit crag
+  if (inRect(x, z, -12.0, -5.8, -17.2, -8.4)) return false; // Bridge to Completion landing + Hero Overlook sightline
   for (const p of PATHS) if (polyDist(x, z, p) < 1.2) return false;
   return true;
 }
@@ -2830,6 +2834,645 @@ function sculptEasel(vb: VoxelBuilder): void {
 }
 
 // ---------------------------------------------------------------------------
+// PASS 5A — 5-SPAN "BRIDGE TO COMPLETION", CROWN VAULT ISLET & STATION PROGRESSION FX
+// ---------------------------------------------------------------------------
+/**
+ * The bridge leaves the summit's upper shelf due WEST, so all five spans read side-on from the
+ * Hero Overlook, and arches over the sky gap to the Frostcrystal Crown Vault islet in the clear north-west sky.
+ * Everything is authored in grid cells; span `i` is earned by Arena Star `i + 1`.
+ */
+const CV = {
+  spanCount: 5,
+  /** East face of span 0 (cells): the lip of the summit landing at x = -9.0u. */
+  x0: -36,
+  spanLen: 13,
+  /** Centre cell row of the 9-voxel deck (z = -14.5u). */
+  zc: -58,
+  halfW: 4,
+  /** Top cell of the summit landing (top face at 10.0u). */
+  topY: 39,
+  /** Voxel steps climbed by each span: a true rainbow arch, cresting at the middle span. */
+  rise: [3, 2, 0, -2, -3],
+  isletR: 13,
+  isletDepth: 10,
+} as const;
+const CV_TOTAL_RISE = CV.rise.reduce((a: number, b: number) => a + b, 0);
+/** Ghost-outline dash pattern along a span: three dashes with two gaps (dash, gap, dash, gap, dash). */
+const cvGhostDash = (k: number): boolean => k % 5 < 3;
+/** Top cell of the Vault islet's snow cap (flush with the last bridge step). */
+const CV_VAULT_TOP = CV.topY + CV_TOTAL_RISE;
+/** Islet centre on a cell corner, directly beyond the fifth span. */
+const CV_VAULT_X = CV.x0 - CV.spanCount * CV.spanLen - CV.isletR;
+const CV_VAULT_Z = CV.zc + 0.5;
+
+/** One prism hue per span: rose -> honey -> mint -> ice -> amethyst (deck tile, pale tile). */
+const CV_SPAN_HUES: readonly [number, number][] = [
+  [PAL.rose, PAL.roseLight],
+  [0xffb454, PAL.goldPale],
+  [PAL.mint, 0xbbf7d0],
+  [PAL.iceCrystal, 0xbfeaff],
+  [PAL.crystal, PAL.crystalPale],
+];
+
+/** Top deck cell of span `i` at local column `k` (0 = east end, toward the summit). */
+function cvDeckTop(i: number, k: number): number {
+  let base = CV.topY;
+  for (let s = 0; s < i; s++) base += CV.rise[s];
+  return base + Math.round((CV.rise[i] * (k + 0.5)) / CV.spanLen);
+}
+
+/** Solid stepped crystal-and-gold arch segment (absolute cells, authored into a side builder). */
+function sculptBridgeSpan(vb: VoxelBuilder, i: number): void {
+  const [hue, pale] = CV_SPAN_HUES[i];
+  const xe = CV.x0 - i * CV.spanLen;
+  const last = CV.spanLen - 1;
+  for (let k = 0; k < CV.spanLen; k++) {
+    const gx = xe - 1 - k;
+    const top = cvDeckTop(i, k);
+    const pier = k === 0 || k === last;
+    // Stepped arch soffit: deep piers at both ends, a slim keystone run between them
+    const soffit = pier ? 3 : k === 1 || k === last - 1 ? 2 : 1;
+    for (let dz = -CV.halfW; dz <= CV.halfW; dz++) {
+      const gz = CV.zc + dz;
+      const edge = Math.abs(dz) === CV.halfW;
+      if (edge) {
+        // Prism kerb: a bold band of the span's own hue under a gold rail, so each built span
+        // reads as one rainbow colour from the Hero Overlook; tall gold finial posts on every pier
+        vb.setCell(gx, top, gz, hue, CRM);
+        vb.setCell(gx, top + 1, gz, (k & 1) === 0 ? hue : pale, CRM);
+        vb.setCell(gx, top + 2, gz, (k & 1) === 0 ? PAL.gold : PAL.goldPale, GDM);
+        if (pier) {
+          vb.fillGrid(gx, top + 3, gz, gx + 1, top + 5, gz + 1, PAL.gold, GDM);
+          vb.setCell(gx, top + 5, gz, hue, EM);
+          vb.setCell(gx, top + 6, gz, pale, EM);
+        }
+      } else if (dz === 0) {
+        vb.setCell(gx, top, gz, pale, EM); // luminous guide line down the walkway
+      } else {
+        vb.setCell(gx, top, gz, ((k + dz) & 1) === 0 ? hue : pale, CRM);
+      }
+      for (let d = 1; d <= soffit; d++) {
+        const col = d === 1 ? PAL.amethLight : d === 2 ? PAL.ameth : PAL.amethDark;
+        if (d > 1 && !edge && Math.abs(dz) < CV.halfW - 1 && !pier) continue;
+        if (edge && d === 1) vb.setCell(gx, top - d, gz, pale, CRM);
+        else vb.setCell(gx, top - d, gz, col, MI);
+      }
+    }
+  }
+}
+
+/** Static summit landing + the jewel-like Crown Vault islet, authored into the island's own voxel buckets. */
+function sculptCrownVault(ctx: SculptCtx): void {
+  const { vb, ultra } = ctx;
+
+  // --- Summit landing: a frost-stone bridgehead with an amethyst inlay and two warm lanterns ---
+  const lx0 = CV.x0;
+  const lx1 = CV.x0 + 7;
+  const lz0 = CV.zc - CV.halfW - 1;
+  const lz1 = CV.zc + CV.halfW + 2;
+  for (let gx = lx0; gx < lx1; gx++) {
+    for (let gz = lz0; gz < lz1; gz++) {
+      const ring = Math.min(gx - lx0, lx1 - 1 - gx, gz - lz0, lz1 - 1 - gz);
+      if (ring === 1) vb.setCell(gx, CV.topY, gz, ((gx + gz) & 3) === 0 ? PAL.crystalPale : PAL.crystal, CRM);
+      else vb.setCell(gx, CV.topY, gz, ring === 0 ? PAL.cobbleLight : ((gx + gz) & 1) === 0 ? PAL.creamLight : PAL.cream, MI);
+      // Masonry footing (the terrain trims away whatever is already inside the crag)
+      const drop = 2 + Math.max(0, 3 - (gx - lx0));
+      for (let d = 1; d <= drop; d++) {
+        if (gx - lx0 < d - 2) continue; // corbelled lip stepping back under the bridgehead
+        vb.setCell(gx, CV.topY - d, gz, d < 3 ? PAL.creamDark : PAL.slateDark, MS);
+      }
+    }
+  }
+  for (const gz of [lz0, lz1 - 1]) crystalLantern(vb, lx0 + 1, CV.topY + 1, gz, 3, PAL.warmGlow);
+
+  // --- Crown Vault islet: snow cap over cream -> slate -> amethyst -> indigo strata ---
+  const cx = CV_VAULT_X;
+  const cz = CV_VAULT_Z;
+  const top = CV_VAULT_TOP;
+  for (let d = 0; d < CV.isletDepth; d++) {
+    const y = top - d;
+    const f = d / CV.isletDepth;
+    const rad = CV.isletR * (1 - Math.pow(f, 1.25)) + 0.6;
+    roundDisc(vb, cx, cz, y, 0, rad + 1, (dx, dz, rr) => {
+      const gx = Math.floor(dx);
+      const gz = Math.floor(dz);
+      const wob = (hash3(gx >> 1, 977 + (y >> 1), gz >> 1) - 0.5) * (d === 0 ? 0.5 : 1.8);
+      if (rr > rad + wob) return null;
+      if (d === 0) return PAL.snow;
+      if (d === 1 && rr > rad - 1.6) return PAL.snow;
+      const h = ultra ? hash3((gx + (y & 1)) >> 1, y + 977, (gz + (y & 1)) >> 1) : 0;
+      if (f < 0.26) return tone3(PAL.cream, PAL.creamLight, PAL.creamDark, h);
+      if (f < 0.56) return tone3(PAL.slate, PAL.slateLight, PAL.slateDark, h);
+      if (f < 0.84) return tone3(PAL.ameth, PAL.amethLight, PAL.amethDark, h);
+      return tone3(PAL.indigo, PAL.indigoLight, PAL.indigoDark, h);
+    });
+  }
+  crystalCluster(ctx, Math.round(cx), top - CV.isletDepth, Math.round(cz), 1, -1, [PAL.crystal, PAL.crystalPale, PAL.rose], 977);
+
+  // Frost-stone dais ringed with a glowing amethyst inlay
+  roundDisc(vb, cx, cz, top + 1, 0, 9.4, (dx, dz, rr) => {
+    if (rr >= 8.2) return null;
+    return ((Math.floor(dx) + Math.floor(dz)) & 1) === 0 ? PAL.creamLight : PAL.cream;
+  });
+  roundDisc(vb, cx, cz, top + 1, 8.2, 9.4, (dx, dz) => (((Math.floor(dx) + Math.floor(dz)) & 3) === 0 ? PAL.crystalPale : PAL.crystal), CRM);
+
+  // Mystery Chest: amethyst body, gold bands, glowing keyhole facing the Hero Overlook
+  const bx = Math.round(cx) - 3;
+  const bz = Math.round(cz) - 2;
+  const by = top + 2;
+  vb.fillGrid(bx, by, bz, bx + 6, by + 3, bz + 4, PAL.crystalDeep, MI);
+  vb.fillGrid(bx, by + 3, bz, bx + 6, by + 4, bz + 4, PAL.roseDeep, MI);
+  for (const gx of [bx, bx + 5]) vb.fillGrid(gx, by, bz, gx + 1, by + 4, bz + 4, PAL.gold, GDM);
+  vb.fillGrid(bx, by + 2, bz, bx + 6, by + 3, bz + 4, PAL.goldWarm, GDM);
+  vb.fillGrid(bx + 2, by + 1, bz + 3, bx + 4, by + 3, bz + 4, PAL.goldPale, GDM);
+  vb.fillGrid(bx + 2, by + 1, bz + 4, bx + 4, by + 2, bz + 5, PAL.warmGlow, EM);
+
+  // Four prism pylons standing guard just outside the crystal dome
+  const pylons: [number, number, number][] = [
+    [-9, -9, PAL.rose],
+    [8, -9, PAL.iceCrystal],
+    [-9, 8, PAL.mint],
+    [8, 8, PAL.crystal],
+  ];
+  for (const [ox, oz, hue] of pylons) {
+    const px = Math.round(cx) + ox;
+    const pz = Math.round(cz) + oz;
+    vb.fillGrid(px - 1, top + 1, pz - 1, px + 2, top + 2, pz + 2, PAL.creamDark, MS);
+    vb.fillGrid(px, top + 2, pz, px + 1, top + 6, pz + 1, hue, CRM);
+    vb.setCell(px, top + 6, pz, PAL.goldPale, EM);
+  }
+}
+
+/** Golden Sky-Beacon column height (world units). */
+const BEACON_HEIGHT = 12.5;
+
+/** Number of colour/alpha slots in the progression FX mesh. */
+export const PROGRESSION_FX_PARTS = 23;
+
+export interface ProgressionStationSpec {
+  arenaIndex: number;
+  /** Ground centre of the station footprint. */
+  base: THREE.Vector3;
+  /** Hovering landmark gem: the Station Pin + Golden Sky-Beacon anchor. */
+  gem: THREE.Vector3;
+  /** Frost-veil half extents (x, height, z). */
+  extent: THREE.Vector3;
+}
+
+/**
+ * Everything the engine drives to show progress on the island. Two draw batches in total:
+ *  - `spanMesh`: the five solid crystal-and-gold spans (one merged mesh, per-span pop via `spanPop`)
+ *  - `fxMesh`:   every translucent piece (ghost spans, station frost veils + awakened halos,
+ *                Golden Sky-Beacons, Vault dome + lock), coloured per part through `parts`
+ */
+export interface ProgressionWorldSpec {
+  spanCount: number;
+  spanMesh: THREE.Mesh;
+  fxMesh: THREE.Mesh;
+  uniforms: {
+    /** Per-span scale about its own centre: 0 = unbuilt (collapsed), 1 = solid. */
+    spanPop: { value: number[] };
+    /** 0..1 gold-and-prism surge that runs end to end once all five spans are built. */
+    bridgeGlow: { value: number };
+    /** rgb + alpha for each FX part (alpha 0 collapses the part entirely). */
+    parts: { value: THREE.Vector4[] };
+  };
+  parts: {
+    veil: number[];
+    halo: number[];
+    beacon: number[];
+    ghost: number[];
+    vaultDome: number;
+    vaultLock: number;
+    vaultKeyhole: number;
+  };
+  /** Deck-top centre of each span (Star Shard target + sparkle origin). */
+  spanAnchors: THREE.Vector3[];
+  spanColors: number[];
+  stations: ProgressionStationSpec[];
+  /** Height of each Golden Sky-Beacon column above its landmark gem. */
+  beaconHeight: number;
+  landing: THREE.Vector3;
+  vault: {
+    /** Centre of the dais at snow level. */
+    center: THREE.Vector3;
+    crownLockedY: number;
+    crownOpenY: number;
+    crownLockedScale: number;
+    domeRadius: number;
+    domeHeight: number;
+    hitCollider: THREE.Object3D;
+  };
+  /** Side-on celebration view of the whole bridge + Vault (fitted to the aspect by the engine). */
+  cameraPos: THREE.Vector3;
+  cameraTarget: THREE.Vector3;
+}
+
+export interface FrostcrystalIslandSpec extends IslandSpec {
+  progression: ProgressionWorldSpec;
+}
+
+const PROGRESSION_FX_VERTEX = /* glsl */ `
+  attribute float aPart;
+  attribute vec4 aFx;
+  attribute float aAdd;
+  uniform vec4 uPart[FX_PARTS];
+  varying vec4 vPartColor;
+  varying vec4 vFx;
+  varying float vAdd;
+  varying float vShade;
+  varying vec3 vN;
+  varying vec3 vView;
+  void main() {
+    vPartColor = uPart[int(aPart + 0.5)];
+    vFx = aFx;
+    vAdd = aAdd;
+    vShade = 0.84 + 0.16 * normal.y;
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vN = normalMatrix * normal;
+    vView = -mv.xyz;
+    // Hidden parts collapse outside the clip volume: zero fill cost for unbuilt/awakened pieces
+    gl_Position = vPartColor.a <= 0.002 ? vec4(2.0, 2.0, 2.0, 1.0) : projectionMatrix * mv;
+  }
+`;
+
+const PROGRESSION_FX_FRAGMENT = /* glsl */ `
+  uniform float uTime;
+  varying vec4 vPartColor;
+  varying vec4 vFx;
+  varying float vAdd;
+  varying float vShade;
+  varying vec3 vN;
+  varying vec3 vView;
+  void main() {
+    float a = vPartColor.a * vFx.x;
+    float ndv = abs(dot(normalize(vN), normalize(vView)));
+    // aFx.w > 0: frosted rim (edges catch the light); aFx.w < 0: soft glowing core
+    if (vFx.w > 0.0) a *= mix(1.0, 0.14 + 0.86 * pow(1.0 - ndv, 1.5), vFx.w);
+    else if (vFx.w < 0.0) a *= mix(1.0, pow(ndv, 2.2), -vFx.w);
+    // aFx.z >= 0: vertical beacon fade with a slow rising shimmer
+    if (vFx.z >= 0.0) a *= pow(1.0 - vFx.z, 1.3) * (0.84 + 0.16 * sin(vFx.z * 18.0 - uTime * 2.6));
+    // aFx.y > 0: twinkling glint (ghost shimmer dots, frost facets)
+    if (vFx.y > 0.0) a *= 0.3 + 1.5 * pow(0.5 + 0.5 * sin(uTime * 2.3 + vFx.y * 6.2832), 4.0);
+    a = clamp(a, 0.0, 1.0);
+    if (a < 0.004) discard;
+    gl_FragColor = vec4(vPartColor.rgb * vShade, a);
+    #include <colorspace_fragment>
+    // Premultiplied output: aAdd blends each piece between normal glass (0) and pure light (1)
+    gl_FragColor.rgb *= gl_FragColor.a;
+    gl_FragColor.a *= 1.0 - vAdd;
+  }
+`;
+
+interface FxStyle {
+  alpha: number;
+  twinkle?: number;
+  /** World-y range mapped to 0..1 for the beacon's vertical fade. */
+  yRange?: [number, number];
+  /** > 0 frosted rim, < 0 glowing core, 0 flat. */
+  fresnel?: number;
+  /** 0 = glass, 1 = pure additive light. */
+  add?: number;
+}
+
+/** Upper half of a faceted crystal ellipsoid (flat-shaded icosphere, open underneath). */
+function crystalDomeGeometry(detail: number, rx: number, ry: number, rz: number): THREE.BufferGeometry {
+  const src = new THREE.IcosahedronGeometry(1, detail);
+  const pos = src.getAttribute('position');
+  const out: number[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    const cy = (pos.getY(i) + pos.getY(i + 1) + pos.getY(i + 2)) / 3;
+    if (cy < -0.12) continue;
+    for (let v = 0; v < 3; v++) out.push(pos.getX(i + v) * rx, Math.max(-0.12, pos.getY(i + v)) * ry, pos.getZ(i + v) * rz);
+  }
+  src.dispose();
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(out), 3));
+  geo.computeVertexNormals(); // non-indexed => one flat normal per facet
+  return geo;
+}
+
+function buildProgressionWorld(args: {
+  ultra: boolean;
+  pb: VoxelBuilder;
+  rootGroup: THREE.Group;
+  landmarks: IslandLandmark[];
+  stationVeils: { arenaIndex: number; base: [number, number, number]; extent: [number, number, number] }[];
+  disposables: { dispose: () => void }[];
+}): ProgressionWorldSpec {
+  const { ultra, pb, rootGroup, landmarks, stationVeils, disposables } = args;
+  const vaultCenter = new THREE.Vector3(CV_VAULT_X * U, (CV_VAULT_TOP + 1) * U, CV_VAULT_Z * U);
+  const bridgeEast = CV.x0 * U;
+  const bridgeLen = CV.spanCount * CV.spanLen * U;
+
+  const partColors: THREE.Vector4[] = [];
+  const addPart = (hex: number, alpha: number): number => {
+    const c = new THREE.Color(hex);
+    partColors.push(new THREE.Vector4(c.r, c.g, c.b, alpha));
+    return partColors.length - 1;
+  };
+  const fxGeos: THREE.BufferGeometry[] = [];
+  const pushFx = (geo: THREE.BufferGeometry, part: number, style: FxStyle): void => {
+    const g = geo.index ? geo.toNonIndexed() : geo;
+    if (g !== geo) geo.dispose();
+    g.deleteAttribute('uv');
+    const pos = g.getAttribute('position');
+    const n = pos.count;
+    const aPart = new Float32Array(n).fill(part);
+    const aAdd = new Float32Array(n).fill(style.add ?? 0);
+    const aFx = new Float32Array(n * 4);
+    for (let v = 0; v < n; v++) {
+      aFx[v * 4] = style.alpha;
+      aFx[v * 4 + 1] = style.twinkle ?? 0;
+      aFx[v * 4 + 2] = style.yRange ? clamp((pos.getY(v) - style.yRange[0]) / (style.yRange[1] - style.yRange[0]), 0, 1) : -1;
+      aFx[v * 4 + 3] = style.fresnel ?? 0;
+    }
+    g.setAttribute('aPart', new THREE.BufferAttribute(aPart, 1));
+    g.setAttribute('aFx', new THREE.BufferAttribute(aFx, 4));
+    g.setAttribute('aAdd', new THREE.BufferAttribute(aAdd, 1));
+    fxGeos.push(g);
+  };
+  const fxBox = (cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, part: number, style: FxStyle, rotY = 0): void => {
+    const g = new THREE.BoxGeometry(sx, sy, sz);
+    if (rotY !== 0) g.rotateY(rotY);
+    g.translate(cx, cy, cz);
+    pushFx(g, part, style);
+  };
+
+  // ----- Solid spans (one merged mesh) + their frosted ghost twins -----
+  const spanGeos: THREE.BufferGeometry[] = [];
+  const spanCenters: THREE.Vector3[] = [];
+  const spanAnchors: THREE.Vector3[] = [];
+  const ghostParts: number[] = [];
+  for (let i = 0; i < CV.spanCount; i++) {
+    sculptBridgeSpan(pb, i);
+    pb.finishDetail({ ao: ultra, cull: true });
+    const boxes = pb.computeMergedBoxes();
+    pb.reset();
+
+    const geo = buildPropGeometry(boxes);
+    const pos = geo.getAttribute('position');
+    const aSpan = new Float32Array(pos.count).fill(i);
+    const aAlong = new Float32Array(pos.count);
+    for (let v = 0; v < pos.count; v++) aAlong[v] = clamp((bridgeEast - pos.getX(v)) / bridgeLen, 0, 1);
+    geo.setAttribute('aSpan', new THREE.BufferAttribute(aSpan, 1));
+    geo.setAttribute('aAlong', new THREE.BufferAttribute(aAlong, 1));
+    spanGeos.push(geo);
+    const bb = geo.boundingBox as THREE.Box3;
+    spanCenters.push(bb.getCenter(new THREE.Vector3()));
+    const midTop = (cvDeckTop(i, CV.spanLen >> 1) + 1) * U;
+    spanAnchors.push(new THREE.Vector3((CV.x0 - (i + 0.5) * CV.spanLen) * U, midTop + 0.1, (CV.zc + 0.5) * U));
+
+    // Ghost twin: a dashed frosted outline of the missing piece — dashed kerbs down both flanks,
+    // four corner posts and a faint deck pane between them (never the full solid silhouette)
+    const ghost = addPart(0xdff1ff, 0.62);
+    ghostParts.push(ghost);
+    const xEast = CV.x0 - i * CV.spanLen;
+    for (let k = 0; k < CV.spanLen; k++) {
+      const top = cvDeckTop(i, k);
+      const cxk = (xEast - k - 0.5) * U;
+      const post = k === 0 || k === CV.spanLen - 1;
+      for (const dz of [-CV.halfW, CV.halfW]) {
+        const czk = (CV.zc + dz + 0.5) * U;
+        if (cvGhostDash(k)) fxBox(cxk, (top + 1.5) * U, czk, U, 3 * U, U, ghost, { alpha: 0.9, add: 0.12 });
+        if (post) fxBox(cxk, (top + 4.5) * U, czk, U, 3 * U, U, ghost, { alpha: 0.9, add: 0.12 });
+      }
+      fxBox(cxk, (top + 0.5) * U, (CV.zc + 0.5) * U, U, U, (2 * CV.halfW - 1) * U, ghost, { alpha: 0.2, add: 0.1 });
+    }
+    // Gentle shimmer dots drifting where the missing piece belongs
+    for (let d = 0; d < 7; d++) {
+      const fx = hash3(i * 13 + d, 5, 71);
+      const fz = hash3(i * 13 + d, 9, 71);
+      const fy = hash3(i * 13 + d, 3, 71);
+      const s = 0.13 + 0.08 * hash3(i * 13 + d, 1, 71);
+      fxBox(
+        (CV.x0 - (i + 0.08 + 0.84 * fx) * CV.spanLen) * U,
+        midTop + 0.35 + fy * 1.1,
+        (CV.zc + 0.5 + (fz - 0.5) * 8.4) * U,
+        s, s, s,
+        ghost,
+        { alpha: 1.5, twinkle: 0.07 + 0.9 * hash3(i * 13 + d, 7, 71), add: 0.85 },
+      );
+    }
+  }
+  const spanGeo = mergeGeometries(spanGeos, false) as THREE.BufferGeometry;
+  for (const g of spanGeos) g.dispose();
+  spanGeo.computeBoundingSphere();
+  const spanUniforms = {
+    spanPop: { value: new Array<number>(CV.spanCount).fill(0) },
+    spanCenter: { value: spanCenters },
+    bridgeGlow: { value: 0 },
+  };
+  const spanMat = createPropMaterial({ roughness: 0.34, metalness: 0.16 });
+  const baseCompile = spanMat.onBeforeCompile;
+  spanMat.onBeforeCompile = (shader, renderer) => {
+    baseCompile.call(spanMat, shader, renderer);
+    shader.uniforms.uSpanPop = spanUniforms.spanPop;
+    shader.uniforms.uSpanCenter = spanUniforms.spanCenter;
+    shader.uniforms.uBridgeGlow = spanUniforms.bridgeGlow;
+    shader.uniforms.uTime = voxelSharedUniforms.uTime;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute float aSpan;
+        attribute float aAlong;
+        uniform float uSpanPop[${CV.spanCount}];
+        uniform vec3 uSpanCenter[${CV.spanCount}];
+        varying float vAlong;`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        {
+          int si = int(aSpan + 0.5);
+          transformed = uSpanCenter[si] + (transformed - uSpanCenter[si]) * uSpanPop[si];
+        }
+        vAlong = aAlong;`,
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uBridgeGlow;\nuniform float uTime;\nvarying float vAlong;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        {
+          // 5/5: a gold-and-prism wave travels the walkway end to end
+          vec3 prism = 0.5 + 0.5 * cos(6.28318 * (vAlong * 1.5 - uTime * 0.24 + vec3(0.0, 0.33, 0.67)));
+          float wave = 0.55 + 0.45 * sin(vAlong * 9.0 - uTime * 2.2);
+          totalEmissiveRadiance += (prism * 0.42 + vec3(1.0, 0.74, 0.28) * 0.3) * wave * uBridgeGlow;
+        }`,
+      );
+  };
+  spanMat.customProgramCacheKey = () => 'voxel-bridge-span';
+  const spanMesh = new THREE.Mesh(spanGeo, spanMat);
+  spanMesh.name = 'completion-bridge-spans';
+  spanMesh.castShadow = false; // unbuilt spans collapse in the shader, so they must never cast a shadow
+  spanMesh.receiveShadow = true;
+  spanMesh.frustumCulled = false;
+  rootGroup.add(spanMesh);
+  disposables.push(spanGeo, spanMat);
+
+  // ----- Station frost veils, awakened halos and Golden Sky-Beacons -----
+  const stations: ProgressionStationSpec[] = [];
+  const veilParts: number[] = [];
+  const haloParts: number[] = [];
+  const beaconParts: number[] = [];
+  for (const sv of stationVeils) {
+    const lm = landmarks.find((l) => l.arenaIndex === sv.arenaIndex);
+    if (!lm) continue;
+    const base = new THREE.Vector3(sv.base[0], sv.base[1], sv.base[2]);
+    const extent = new THREE.Vector3(sv.extent[0], sv.extent[1], sv.extent[2]);
+    stations.push({ arenaIndex: sv.arenaIndex, base, gem: lm.worldPos.clone(), extent });
+
+    // Dormant: a faceted frost-crystal veil domed over the whole station
+    const veil = addPart(0xdcefff, 0.5);
+    veilParts.push(veil);
+    const dome = crystalDomeGeometry(ultra ? 2 : 1, extent.x, extent.y, extent.z);
+    dome.translate(base.x, base.y - 0.1, base.z);
+    // Sparse glinting facets: every vertex of a facet shares one twinkle phase
+    const facets = dome.getAttribute('position').count / 3;
+    const tw = new Float32Array(facets * 3);
+    for (let f = 0; f < facets; f++) {
+      const glint = hash3(sv.arenaIndex * 31 + f, 17, 5) > 0.82 ? 0.05 + 0.95 * hash3(sv.arenaIndex * 31 + f, 19, 5) : 0;
+      tw[f * 3] = tw[f * 3 + 1] = tw[f * 3 + 2] = glint;
+    }
+    pushFx(dome, veil, { alpha: 1, fresnel: 0.9 });
+    const veilFx = fxGeos[fxGeos.length - 1].getAttribute('aFx') as THREE.BufferAttribute;
+    for (let v = 0; v < veilFx.count; v++) veilFx.setY(v, tw[v]);
+
+    // Awakened: a warm golden-amber glow orb around the landmark gem
+    const halo = addPart(0xffc56b, 0);
+    haloParts.push(halo);
+    const orb = new THREE.IcosahedronGeometry(1.35, 2);
+    orb.translate(lm.worldPos.x, lm.worldPos.y, lm.worldPos.z);
+    pushFx(orb, halo, { alpha: 1, fresnel: -1, add: 1 });
+
+    // Next quest: a soft golden column of light rising from the landmark gem
+    const beacon = addPart(0xffd66b, 0);
+    beaconParts.push(beacon);
+    const h = BEACON_HEIGHT;
+    const y0 = lm.worldPos.y - 0.5;
+    const core = new THREE.CylinderGeometry(0.3, 0.56, h, 10, 1, true);
+    core.translate(lm.worldPos.x, y0 + h / 2, lm.worldPos.z);
+    pushFx(core, beacon, { alpha: 1, yRange: [y0, y0 + h], fresnel: -0.85, add: 0.5 });
+    const glow = new THREE.CylinderGeometry(0.7, 1.25, h * 0.82, 10, 1, true);
+    glow.translate(lm.worldPos.x, y0 + (h * 0.82) / 2, lm.worldPos.z);
+    pushFx(glow, beacon, { alpha: 0.55, yRange: [y0, y0 + h * 0.82], fresnel: -1, add: 0.85 });
+  }
+
+  // ----- Crown Vault: translucent crystal dome + gold lock ring & padlock -----
+  const domeRadius = 2.85;
+  const domeHeight = 4.3;
+  const vaultDome = addPart(0xd9ccff, 0.62);
+  const vDome = crystalDomeGeometry(2, domeRadius, domeHeight, domeRadius);
+  vDome.translate(vaultCenter.x, vaultCenter.y - 0.05, vaultCenter.z);
+  {
+    const facets = vDome.getAttribute('position').count / 3;
+    const tw = new Float32Array(facets * 3);
+    for (let f = 0; f < facets; f++) {
+      const glint = hash3(f, 23, 977) > 0.78 ? 0.05 + 0.95 * hash3(f, 29, 977) : 0;
+      tw[f * 3] = tw[f * 3 + 1] = tw[f * 3 + 2] = glint;
+    }
+    pushFx(vDome, vaultDome, { alpha: 1, fresnel: 0.72 });
+    const fxAttr = fxGeos[fxGeos.length - 1].getAttribute('aFx') as THREE.BufferAttribute;
+    for (let v = 0; v < fxAttr.count; v++) fxAttr.setY(v, tw[v]);
+  }
+  const vaultLock = addPart(0xffcf5c, 0.97);
+  const lockY = vaultCenter.y + 1.45;
+  const ringR = domeRadius * Math.sqrt(1 - (1.45 / domeHeight) ** 2) + 0.06;
+  const segs = 14;
+  for (let s = 0; s < segs; s++) {
+    const a = (s / segs) * Math.PI * 2;
+    fxBox(
+      vaultCenter.x + Math.cos(a) * ringR, lockY, vaultCenter.z + Math.sin(a) * ringR,
+      0.36, 0.42, (2 * Math.PI * ringR) / segs + 0.06,
+      vaultLock,
+      { alpha: 1 },
+      -a,
+    );
+  }
+  // Padlock facing the Hero Overlook (+z): body, keyhole and a chunky shackle
+  const lz = vaultCenter.z + ringR + 0.2;
+  fxBox(vaultCenter.x, lockY - 0.1, lz, 1.3, 1.24, 0.4, vaultLock, { alpha: 1 });
+  fxBox(vaultCenter.x - 0.42, lockY + 0.88, lz, 0.24, 0.8, 0.28, vaultLock, { alpha: 1 });
+  fxBox(vaultCenter.x + 0.42, lockY + 0.88, lz, 0.24, 0.8, 0.28, vaultLock, { alpha: 1 });
+  fxBox(vaultCenter.x, lockY + 1.34, lz, 1.08, 0.24, 0.28, vaultLock, { alpha: 1 });
+  const keyhole = addPart(0x4a2a12, 0.97);
+  fxBox(vaultCenter.x, lockY - 0.06, lz + 0.21, 0.32, 0.52, 0.06, keyhole, { alpha: 1 });
+
+  if (partColors.length !== PROGRESSION_FX_PARTS) {
+    throw new Error(`Progression FX expects ${PROGRESSION_FX_PARTS} parts, sculpted ${partColors.length}`);
+  }
+  const fxGeo = mergeGeometries(fxGeos, false) as THREE.BufferGeometry;
+  for (const g of fxGeos) g.dispose();
+  const fxUniforms = {
+    uPart: { value: partColors },
+    uTime: voxelSharedUniforms.uTime,
+  };
+  const fxMat = new THREE.ShaderMaterial({
+    uniforms: fxUniforms,
+    defines: { FX_PARTS: PROGRESSION_FX_PARTS },
+    vertexShader: PROGRESSION_FX_VERTEX,
+    fragmentShader: PROGRESSION_FX_FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    toneMapped: false,
+  });
+  const fxMesh = new THREE.Mesh(fxGeo, fxMat);
+  fxMesh.name = 'progression-fx';
+  fxMesh.frustumCulled = false;
+  fxMesh.renderOrder = 4;
+  rootGroup.add(fxMesh);
+  disposables.push(fxGeo, fxMat);
+
+  // Generous invisible tap target over the whole Vault
+  const hitCollider = invisibleBox(7.0, 7.4, 7.0);
+  hitCollider.position.set(vaultCenter.x, vaultCenter.y + 2.7, vaultCenter.z);
+  hitCollider.userData = { crownVault: true };
+  rootGroup.add(hitCollider);
+
+  const bridgeMid = new THREE.Vector3(bridgeEast - bridgeLen * 0.62, vaultCenter.y - 0.6, vaultCenter.z);
+  return {
+    spanCount: CV.spanCount,
+    spanMesh,
+    fxMesh,
+    uniforms: { spanPop: spanUniforms.spanPop, bridgeGlow: spanUniforms.bridgeGlow, parts: fxUniforms.uPart },
+    parts: {
+      veil: veilParts,
+      halo: haloParts,
+      beacon: beaconParts,
+      ghost: ghostParts,
+      vaultDome,
+      vaultLock,
+      vaultKeyhole: keyhole,
+    },
+    spanAnchors,
+    spanColors: CV_SPAN_HUES.map(([hue]) => hue),
+    stations,
+    beaconHeight: BEACON_HEIGHT,
+    landing: new THREE.Vector3((CV.x0 + 3.5) * U, (CV.topY + 1) * U, (CV.zc + 0.5) * U),
+    vault: {
+      center: vaultCenter,
+      crownLockedY: vaultCenter.y + 1.75,
+      crownOpenY: vaultCenter.y + 3.5,
+      crownLockedScale: 0.72,
+      domeRadius,
+      domeHeight,
+      hitCollider,
+    },
+    cameraPos: new THREE.Vector3(bridgeMid.x + 5.5, bridgeMid.y + 6.2, bridgeMid.z + 21),
+    cameraTarget: bridgeMid,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // ASSEMBLY
 // ---------------------------------------------------------------------------
 const PATROL_NODES: [number, number][] = [
@@ -2886,7 +3529,7 @@ function invisibleBox(w: number, h: number, d: number): THREE.Mesh {
 export function buildFrostcrystalIsland(
   initialMosaic = createStarterMosaic(),
   options: IslandBuildOptions = {},
-): IslandSpec {
+): FrostcrystalIslandSpec {
   const lod: IslandLod = options.lod ?? 'ultra';
   const ultra = lod === 'ultra';
   const vb = new VoxelBuilder();
@@ -2918,6 +3561,7 @@ export function buildFrostcrystalIsland(
   sculptArchBridge(ctx, T1_BRIDGE, G(T1), 2, 7);
   sculptToys(ctx);
   sculptBuildersWing(ctx);
+  sculptCrownVault(ctx);
 
   // ===== 2) Terrain shell (strata, tiers, lagoon, cascade, keel) =====
   const terrain = generateTerrain(lod, (gx, gy, gz) => vb.isOpaqueAt(gx, gy, gz));
@@ -3067,7 +3711,7 @@ export function buildFrostcrystalIsland(
   disposables.push(easelPlaneGeo, easelPlaneMat);
   rootGroup.add(easelGroup);
 
-  // ===== 9) Beacon beam + 5/5 crown =====
+  // ===== 9) Beacon beam + the Frostcrystal Crown (hovers inside the Crown Vault until 5/5) =====
   const beamGeo = new THREE.CylinderGeometry(0.22, 0.5, 13, 8, 1, true);
   const beamMat = new THREE.MeshBasicMaterial({
     color: PAL.rose,
@@ -3082,15 +3726,16 @@ export function buildFrostcrystalIsland(
   disposables.push(beamGeo, beamMat);
   rootGroup.add(beaconBeamRef);
 
-  const crownBaseY = T3 + SUMMIT_RISE + 3.9;
+  const crownVaultY = (CV_VAULT_TOP + 1) * U;
+  const crownBaseY = crownVaultY + 3.5; // unlocked hover height above the Vault dais
   const crownGroup = new THREE.Group();
   crownGroup.name = 'frostcrystal-crown';
-  crownGroup.position.set(SUMMIT.x, crownBaseY, SUMMIT.z);
+  crownGroup.position.set(CV_VAULT_X * U, crownVaultY + 1.75, CV_VAULT_Z * U);
+  crownGroup.scale.setScalar(0.72);
   crownGroup.userData.baseY = crownBaseY;
   sculptCrown(pb);
   crownGroup.add(propFrom(pb, { name: 'crown-mesh' }));
-  crownGroup.visible = false; // ignites when all 5/5 Arena Stars are earned
-  rootGroup.add(crownGroup);
+  rootGroup.add(crownGroup); // always visible: sealed under the crystal dome, it rises and spins at 5/5
 
   // ===== 10) Unlockable decor + interactive toys =====
   const decorGroups: Record<string, THREE.Group> = {};
@@ -3227,7 +3872,8 @@ export function buildFrostcrystalIsland(
   };
   const shrine = makeIslet('lantern-shrine', [-24.5, 2.5, -5.5], sculptIsletLanternShrine, 0.34, 0.62, 0);
   makeIslet('twin-spire', [27.5, 8, -15], sculptIsletTwinSpire, 0.42, 0.5, 1.7);
-  makeIslet('telescope', [-19.5, 10.5, -13.5], sculptIsletTelescope, 0.3, 0.56, 3.1);
+  // (Pass 5A: the star-gazer's islet drifted north-east so the Bridge to Completion owns the north-west sky)
+  makeIslet('telescope', [6, 12.5, -25.5], sculptIsletTelescope, 0.3, 0.56, 3.1);
   makeIslet('stepping-arch', [27.5, -1, 12.5], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
 
   // ===== 12) Purposeful point lights (9 here + the engine's beacon light = 10) =====
@@ -3432,6 +4078,22 @@ export function buildFrostcrystalIsland(
     new THREE.Vector3(3.6 + WX, WATER_T0 + 0.05, 0.1),
   ];
 
+  // ===== 16) PASS 5A — Bridge to Completion, Crown Vault lock, station frost veils & sky-beacons =====
+  const progression = buildProgressionWorld({
+    ultra,
+    pb,
+    rootGroup,
+    landmarks,
+    stationVeils: [
+      { arenaIndex: 1, base: [FORGE.x + 0.4, T1, FORGE.z + 0.2], extent: [4.7, 8.0, 4.0] },
+      { arenaIndex: 2, base: [TOWER.x + 1.6, T1, TOWER.z + 1.0], extent: [5.4, 15.8, 4.2] },
+      { arenaIndex: 3, base: [QUARRY.x, 0, QUARRY.z - 0.4], extent: [4.3, 5.0, 3.9] },
+      { arenaIndex: 4, base: [DOME.x, 0, DOME.z], extent: [3.6, 4.8, 3.6] },
+      { arenaIndex: 5, base: [cabinX, 0, cabinZ + 0.3], extent: [4.5, 7.2, 4.3] },
+    ],
+    disposables,
+  });
+
   // Honest batch count: instanced buckets + every drawable prop mesh in the island group
   let propBatches = 0;
   rootGroup.traverse((o) => {
@@ -3503,5 +4165,6 @@ export function buildFrostcrystalIsland(
     heroCameraTarget: new THREE.Vector3(1, -4, 2.5),
     closeupCameraPos,
     closeupCameraTarget,
+    progression,
   };
 }

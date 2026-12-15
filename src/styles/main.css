@@ -400,6 +400,187 @@ code {
   border-color: rgba(255, 255, 255, 0.34);
 }
 
+/* Floating 3D Station Pins (Pass 5A): compact Liquid Glass labels projected over the five homework
+   landmarks. Each pin is a full 48px tap target wrapped around a calm 34px glass pill. */
+.station-pin-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.station-pin-layer[hidden],
+.station-pin-layer.is-hidden,
+#app.focus-mode .station-pin-layer,
+#app.overlay-open .station-pin-layer {
+  display: none;
+}
+
+.station-pin {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  will-change: transform;
+}
+
+.station-pin-body {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: var(--glass-capsule-bg);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 6px 18px rgba(6, 4, 20, 0.34);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.14s var(--spring);
+}
+
+.station-pin:hover .station-pin-body {
+  background: rgba(30, 26, 58, 0.84);
+  border-color: rgba(255, 255, 255, 0.42);
+}
+
+.station-pin:active .station-pin-body {
+  transform: scale(0.96);
+}
+
+.station-pin:focus-visible {
+  outline: none;
+}
+
+.station-pin:focus-visible .station-pin-body {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.station-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+/* Unfinished station: a small hollow dot (still tappable, so never a padlock) */
+.station-pin-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(226, 224, 255, 0.78);
+}
+
+/* Hairline stem down to the landmark the pin belongs to */
+.station-pin-stem {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 2px;
+  border-radius: 1px;
+  transform-origin: 0 50%;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 0 0 1px rgba(18, 16, 36, 0.3);
+  pointer-events: none;
+}
+
+.station-pin-stem::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 0 1.5px rgba(18, 16, 36, 0.42);
+}
+
+/* Next quest: warm rose-gold ring that breathes + a crisp "Next" chip and glow dot */
+.station-pin.is-next .station-pin-body {
+  padding-right: 6px;
+  border-color: #ffb48f;
+  background: rgba(34, 22, 44, 0.84);
+  animation: station-pin-pulse 2.2s ease-in-out infinite;
+}
+
+.station-pin.is-next .station-pin-dot {
+  border-color: #fff3d6;
+  background: #ffc98a;
+  box-shadow: 0 0 8px 2px rgba(255, 190, 120, 0.9);
+}
+
+.station-pin.is-next .station-pin-stem,
+.station-pin.is-next .station-pin-stem::after {
+  background: #ffcfa8;
+}
+
+.station-pin-next {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin-left: 2px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #ffb48f, #fbbf24);
+  color: #2a1408;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+@keyframes station-pin-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 0 rgba(255, 180, 143, 0.6), 0 6px 18px rgba(6, 4, 20, 0.34);
+  }
+  55% {
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 0 0 8px rgba(255, 180, 143, 0), 0 6px 18px rgba(6, 4, 20, 0.34);
+  }
+}
+
+/* Mastered: a compact gold check pill that recedes calmly (still tappable for replay) */
+.station-pin.is-done .station-pin-body {
+  height: 28px;
+  gap: 5px;
+  padding: 0 11px 0 8px;
+  border-color: rgba(251, 191, 36, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: #fde68a;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.station-pin.is-done .station-pin-mark {
+  color: var(--gold);
+}
+
+.station-pin.is-done .station-pin-stem,
+.station-pin.is-done .station-pin-stem::after {
+  background: #fde68a;
+}
+
 /* Focus Mode cleanly hides Hub chrome */
 .focus-mode .top-hud,
 .focus-mode .floating-dock,
@@ -4736,6 +4917,7 @@ code {
     background: rgba(8, 6, 22, 0.72);
   }
   .peek-cabin-pill,
+  .station-pin-body,
   .crown-glass-pill,
   .toast-item {
     background: rgba(18, 16, 36, 0.94);
