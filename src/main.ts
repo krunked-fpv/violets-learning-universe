@@ -27,7 +27,7 @@ import {
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
-import { VoxelEngine } from './world/voxelEngine';
+import { VoxelEngine, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
 import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
@@ -64,10 +64,59 @@ export interface VioletQaSnapshot {
   readonly audioFallbackReady: boolean;
 }
 
+export interface KrunkedQaSnapshot extends VioletQaSnapshot {
+  readonly mode: 'hub' | 'build' | 'arena' | 'modal';
+  readonly screen: string;
+  readonly godMode: false;
+  readonly player: {
+    readonly x: number;
+    readonly y: number;
+    readonly hp: number;
+    readonly maxHp: number;
+    readonly aim: number;
+    readonly level: number;
+  };
+  readonly activeModal: 'quests' | 'shop' | 'chapters' | 'settings' | null;
+  readonly activePetId: string;
+  readonly completedArenas: readonly number[];
+  readonly completedChapters: readonly string[];
+  readonly chapterTrophies: readonly string[];
+  readonly streak: number;
+  readonly pointLightCount: number;
+  readonly patrolVerified: boolean;
+  readonly cutawayOpen: boolean;
+  readonly audio: {
+    readonly unlocked: boolean;
+    readonly hasContext: boolean;
+    readonly masterMuted: boolean;
+    readonly musicPref: boolean;
+    readonly sfxPref: boolean;
+    readonly ostDucked: boolean;
+    readonly ostDuckReasons: readonly string[];
+    readonly ostLevel: number;
+    readonly ostScheduling: boolean;
+  };
+  readonly coachRadar: {
+    readonly spellingSlipCount: number;
+    readonly cVsKSlipCount: number;
+    readonly mathFactSlipCount: number;
+    readonly coinOrderSlips: number;
+    readonly coinTotalSlips: number;
+    readonly clockErrorCount: number;
+    readonly expandedFormSlips: number;
+  };
+  readonly scene: VoxelEngineQaSceneSnapshot;
+  readonly objectives: readonly string[];
+  readonly interactiveButtons: readonly string[];
+}
+
 declare global {
   interface Window {
     __VIOLET_QA__?: {
       readonly getState: () => VioletQaSnapshot;
+    };
+    __KRUNKED_QA__?: {
+      readonly getState: () => KrunkedQaSnapshot;
     };
   }
 }
@@ -613,29 +662,105 @@ function bootUniverse(): void {
     },
   );
 
-  // Strictly read-only QA telemetry hook (NO mutation or cheat methods)
+  const readVioletSnapshot = (): VioletQaSnapshot => {
+    const tel = engine.getTelemetry();
+    return Object.freeze({
+      tier: tel.tier,
+      skyMode: tel.skyMode,
+      activeArena,
+      focusMode: activeArena !== null,
+      buildMode,
+      readyCheckDone: state.readyCheckDone,
+      gems: state.gems,
+      stars: state.completedArenas.length,
+      blockInventory: state.blockInventory,
+      placedBlocksCount: state.placedBlocks.length,
+      lastActiveDate: state.lastActiveDate,
+      unlockedPets: Object.freeze([...state.unlockedPets]),
+      unlockedDecor: Object.freeze([...state.unlockedDecor]),
+      instanceCount: tel.instanceCount,
+      heroCount: tel.heroCount,
+      microCount: tel.microCount,
+      batchCount: tel.batchCount,
+      audioFallbackReady: voiceEngine.isAudioFallbackReady(),
+    });
+  };
+
+  // Strictly read-only QA telemetry hooks (NO mutation or cheat methods)
   window.__VIOLET_QA__ = Object.freeze({
-    getState: (): VioletQaSnapshot => {
+    getState: readVioletSnapshot,
+  });
+
+  window.__KRUNKED_QA__ = Object.freeze({
+    getState: (): KrunkedQaSnapshot => {
+      const base = readVioletSnapshot();
       const tel = engine.getTelemetry();
+      const scene = engine.getQaSceneSnapshot();
+      const mode: KrunkedQaSnapshot['mode'] =
+        activeArena !== null ? 'arena' : activeModal !== null ? 'modal' : buildMode ? 'build' : 'hub';
+      const screen =
+        activeArena !== null
+          ? `arena-${activeArena}`
+          : activeModal !== null
+            ? activeModal
+            : buildMode
+              ? 'build'
+              : 'hub';
+      const prefs = audioCore.getPrefs();
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
+        .filter((b) => b.offsetParent !== null)
+        .slice(0, 32)
+        .map((b) => b.dataset.action || b.dataset.focusStep || b.textContent?.trim().slice(0, 24) || 'btn');
+      const remainingArenas = [1, 2, 3, 4, 5].filter((i) => !state.completedArenas.includes(i));
       return Object.freeze({
-        tier: tel.tier,
-        skyMode: tel.skyMode,
-        activeArena,
-        focusMode: activeArena !== null,
-        buildMode,
-        readyCheckDone: state.readyCheckDone,
-        gems: state.gems,
-        stars: state.completedArenas.length,
-        blockInventory: state.blockInventory,
-        placedBlocksCount: state.placedBlocks.length,
-        lastActiveDate: state.lastActiveDate,
-        unlockedPets: Object.freeze([...state.unlockedPets]),
-        unlockedDecor: Object.freeze([...state.unlockedDecor]),
-        instanceCount: tel.instanceCount,
-        heroCount: tel.heroCount,
-        microCount: tel.microCount,
-        batchCount: tel.batchCount,
-        audioFallbackReady: voiceEngine.isAudioFallbackReady(),
+        ...base,
+        mode,
+        screen,
+        godMode: false as const,
+        player: Object.freeze({
+          x: scene.camera.x,
+          y: scene.camera.z,
+          hp: 100,
+          maxHp: 100,
+          aim: 0,
+          level: state.completedArenas.length,
+        }),
+        activeModal,
+        activePetId: state.activePetId,
+        completedArenas: Object.freeze([...state.completedArenas]),
+        completedChapters: Object.freeze([...state.completedChapters]),
+        chapterTrophies: Object.freeze([...state.chapterTrophies]),
+        streak: state.streak,
+        pointLightCount: tel.pointLightCount,
+        patrolVerified: tel.patrolVerified,
+        cutawayOpen: tel.cutawayOpen,
+        audio: Object.freeze({
+          unlocked: audioCore.isUnlocked(),
+          hasContext: audioCore.hasContext(),
+          masterMuted: audioCore.isMasterMuted(),
+          musicPref: prefs.music,
+          sfxPref: prefs.sfx,
+          ostDucked: cozyOst.isDucked(),
+          ostDuckReasons: Object.freeze(cozyOst.getDuckReasons()),
+          ostLevel: audioCore.getMusicLevel(),
+          ostScheduling: cozyOst.isScheduling(),
+        }),
+        coachRadar: Object.freeze({
+          spellingSlipCount: state.coachRadar.spellingSlips.reduce((s, r) => s + r.count, 0),
+          cVsKSlipCount: state.coachRadar.spellingSlips.filter((r) => r.cVsKSlip).length,
+          mathFactSlipCount: state.coachRadar.mathFactSlips.reduce((s, r) => s + r.count, 0),
+          coinOrderSlips: state.coachRadar.coinOrderSlips,
+          coinTotalSlips: state.coachRadar.coinTotalSlips,
+          clockErrorCount: state.coachRadar.clockErrors.reduce((s, r) => s + r.count, 0),
+          expandedFormSlips: state.coachRadar.expandedFormSlips,
+        }),
+        scene,
+        objectives: Object.freeze(
+          remainingArenas.length === 0
+            ? ['Frostcrystal Crown Ignited']
+            : remainingArenas.map((i) => `Earn Arena ${i} Star`),
+        ),
+        interactiveButtons: Object.freeze(buttons),
       });
     },
   });

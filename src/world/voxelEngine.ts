@@ -8,6 +8,7 @@ import {
   BUILD_CAMERA_POS,
   BUILD_CAMERA_TARGET,
   BuildTerrace3D,
+  TERRACE_CENTER,
 } from './buildTerrace';
 import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
 import { buildFrostcrystalIsland } from './frostcrystalIsland';
@@ -43,6 +44,50 @@ export interface VoxelEngineTelemetry {
   pointLightCount: number;
   patrolVerified: boolean;
   cutawayOpen: boolean;
+}
+
+export interface QaProjectedPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly onScreen: boolean;
+}
+
+export interface VoxelEngineQaSceneSnapshot {
+  readonly landmarks: readonly (QaProjectedPoint & { readonly id: string; readonly arenaIndex: number })[];
+  readonly pets: readonly (QaProjectedPoint & {
+    readonly id: string;
+    readonly name: string;
+    readonly visible: boolean;
+    readonly chirping: boolean;
+    readonly worldX: number;
+    readonly worldY: number;
+    readonly worldZ: number;
+  })[];
+  readonly toys: readonly (QaProjectedPoint & {
+    readonly id: string;
+    readonly kind: string;
+    readonly unlocked: boolean;
+    readonly active: boolean;
+  })[];
+  readonly cabinRoof: QaProjectedPoint & { readonly cutawayOpen: boolean; readonly cutawayT: number };
+  readonly terracePadCells: readonly (QaProjectedPoint & { readonly gx: number; readonly gz: number })[];
+  readonly terraceBlocks: readonly (QaProjectedPoint & {
+    readonly gx: number;
+    readonly gy: number;
+    readonly gz: number;
+    readonly type: string;
+  })[];
+  readonly emotes: { readonly hearts: number; readonly stars: number; readonly particles: number };
+  readonly crownVisible: boolean;
+  readonly mosaicPixels: string;
+  readonly camera: {
+    readonly x: number;
+    readonly y: number;
+    readonly z: number;
+    readonly tx: number;
+    readonly ty: number;
+    readonly tz: number;
+  };
 }
 
 interface Canvas2DFirework {
@@ -359,6 +404,143 @@ export class VoxelEngine {
       pointLightCount: t?.pointLightCount ?? 0,
       patrolVerified: this.island?.patrolGraph.verified ?? false,
       cutawayOpen: this.cutawayOpen,
+    };
+  }
+
+  /** Strictly read-only viewport projections & live scene metrics for QA observation. */
+  public getQaSceneSnapshot(): VoxelEngineQaSceneSnapshot {
+    const emptyCam = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0 };
+    const offScreen: QaProjectedPoint = { x: -1, y: -1, onScreen: false };
+
+    if (this.activeTier === '2d-safe' && this.fallbackCanvas) {
+      const rect = this.fallbackCanvas.getBoundingClientRect();
+      const sx = rect.width / Math.max(1, this.fallbackCanvas.width);
+      const sy = rect.height / Math.max(1, this.fallbackCanvas.height);
+      const landmarks = this.fallbackHotspots.map((spot) => ({
+        id: `arena-${spot.arenaIndex}`,
+        arenaIndex: spot.arenaIndex,
+        x: Math.round((rect.left + spot.x * sx) * 10) / 10,
+        y: Math.round((rect.top + spot.y * sy) * 10) / 10,
+        onScreen: true,
+      }));
+      return {
+        landmarks,
+        pets: [],
+        toys: [],
+        cabinRoof: { ...offScreen, cutawayOpen: false, cutawayT: 0 },
+        terracePadCells: [],
+        terraceBlocks: [],
+        emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
+        crownVisible: this.completedArenas.size >= 5,
+        mosaicPixels: this.mosaicPixels,
+        camera: emptyCam,
+      };
+    }
+
+    if (!this.renderer || !this.camera || !this.island) {
+      return {
+        landmarks: [],
+        pets: [],
+        toys: [],
+        cabinRoof: { ...offScreen, cutawayOpen: this.cutawayOpen, cutawayT: this.cutawayT },
+        terracePadCells: [],
+        terraceBlocks: [],
+        emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
+        crownVisible: false,
+        mosaicPixels: this.mosaicPixels,
+        camera: emptyCam,
+      };
+    }
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const cam = this.camera;
+    const projectWorld = (worldPos: THREE.Vector3): QaProjectedPoint => {
+      const v = this.tmpVec.copy(worldPos).project(cam);
+      const x = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+      const y = rect.top + (-v.y * 0.5 + 0.5) * rect.height;
+      const onScreen = v.z >= -1 && v.z <= 1 && x >= rect.left + 2 && x <= rect.right - 2 && y >= rect.top + 2 && y <= rect.bottom - 2;
+      return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, onScreen };
+    };
+    const worldCenter = new THREE.Vector3();
+
+    const landmarks = this.island.landmarks.map((lm) => {
+      lm.hitCollider.updateWorldMatrix(true, false);
+      lm.hitCollider.getWorldPosition(worldCenter);
+      return { id: lm.id, arenaIndex: lm.arenaIndex, ...projectWorld(worldCenter) };
+    });
+
+    const pets = this.pets.map((p) => {
+      p.hitCollider.updateWorldMatrix(true, false);
+      p.hitCollider.getWorldPosition(worldCenter);
+      return {
+        id: p.id,
+        name: p.name,
+        visible: p.root.visible,
+        chirping: p.chirpTimer > 0,
+        worldX: Math.round(p.root.position.x * 100) / 100,
+        worldY: Math.round(p.root.position.y * 100) / 100,
+        worldZ: Math.round(p.root.position.z * 100) / 100,
+        ...projectWorld(worldCenter),
+      };
+    });
+
+    const toys = this.island.toys.map((t) => {
+      t.hitCollider.updateWorldMatrix(true, false);
+      t.hitCollider.getWorldPosition(worldCenter);
+      const unlocked = !t.decorId || this.unlockedDecor.has(t.decorId);
+      const active = (this.toyTimers.get(t.id) ?? 0) > 0;
+      return { id: t.id, kind: t.kind, unlocked, active, ...projectWorld(worldCenter) };
+    });
+
+    this.island.cabinCutaway.hitCollider.updateWorldMatrix(true, false);
+    this.island.cabinCutaway.hitCollider.getWorldPosition(worldCenter);
+    const cabinRoof = {
+      ...projectWorld(worldCenter),
+      cutawayOpen: this.cutawayOpen,
+      cutawayT: Math.round(this.cutawayT * 100) / 100,
+    };
+
+    const sampleCoords: [number, number][] = [
+      [2, 2], [4, 4], [5, 5], [6, 5], [7, 5], [5, 6], [6, 6], [7, 6], [8, 7], [9, 8],
+    ];
+    const terracePadCells = this.buildTerrace
+      ? sampleCoords.map(([gx, gz]) => {
+          this.buildTerrace!.cellToWorld(gx, 0, gz, worldCenter);
+          worldCenter.y = TERRACE_CENTER.y + 0.01;
+          return { gx, gz, ...projectWorld(worldCenter) };
+        })
+      : [];
+
+    const terraceBlocks = this.buildTerrace
+      ? this.placedBlocks.slice(0, 32).map((b) => {
+          this.buildTerrace!.cellToWorld(b.x, b.y, b.z, worldCenter);
+          return { gx: b.x, gy: b.y, gz: b.z, type: b.type, ...projectWorld(worldCenter) };
+        })
+      : [];
+
+    const tgt = this.controls?.target;
+    return {
+      landmarks,
+      pets,
+      toys,
+      cabinRoof,
+      terracePadCells,
+      terraceBlocks,
+      emotes: {
+        hearts: this.hearts.length,
+        stars: this.stars.length,
+        particles: this.particles.length,
+      },
+      crownVisible: this.island.crownGroup.visible,
+      mosaicPixels: this.mosaicPixels,
+      camera: {
+        x: Math.round(cam.position.x * 100) / 100,
+        y: Math.round(cam.position.y * 100) / 100,
+        z: Math.round(cam.position.z * 100) / 100,
+        tx: Math.round((tgt?.x ?? 0) * 100) / 100,
+        ty: Math.round((tgt?.y ?? 0) * 100) / 100,
+        tz: Math.round((tgt?.z ?? 0) * 100) / 100,
+      },
     };
   }
 
