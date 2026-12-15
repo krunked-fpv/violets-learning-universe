@@ -29,6 +29,7 @@ import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
 import { mountChaptersDrawer } from './ui/ChaptersDrawer';
 import { mountQuestDrawer } from './ui/QuestDrawer';
 import { renderPrintMats } from './ui/PrintMats';
+import { applyHubChromeState, captureFocusSelector, restoreFocusSelector } from './ui/focusChrome';
 import { mountArena0Launchpad } from './arenas/Arena0Launchpad';
 import { mountArena1AnvilForge } from './arenas/Arena1AnvilForge';
 import { mountArena2ClockMarket } from './arenas/Arena2ClockMarket';
@@ -127,8 +128,27 @@ function bootUniverse(): void {
     }, 3200);
   };
 
-  const setFocusUiMode = (inFocus: boolean) => {
-    appEl.classList.toggle('focus-mode', inFocus);
+  // Keyboard focus hand-off: remember which Hub control opened an overlay so focus returns to it
+  let returnFocus: { root: HTMLElement; selector: string } | null = null;
+
+  const rememberOpener = () => {
+    for (const root of [topBarEl, dockEl]) {
+      const selector = captureFocusSelector(root);
+      if (selector) {
+        returnFocus = { root, selector };
+        return;
+      }
+    }
+  };
+
+  const focusOverlayPanel = () => {
+    // The panel itself (never a button) takes focus, so Enter / Space can't trigger a stray action
+    overlayPanel.tabIndex = -1;
+    overlayPanel.focus({ preventScroll: true });
+  };
+
+  const setFocusUiMode = (inFocus: boolean, overlayOpen: boolean = inFocus) => {
+    applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl], { focus: inFocus, overlayOpen });
     engine.setFocusMode(inFocus);
   };
 
@@ -158,6 +178,10 @@ function bootUniverse(): void {
     overlayBackdrop.classList.remove('is-sheet', 'is-focus');
     setFocusUiMode(false);
     hud.render();
+    if (returnFocus) {
+      restoreFocusSelector(returnFocus.root, returnFocus.selector);
+      returnFocus = null;
+    }
     if (celebrateReturn) {
       engine.resetCameraView();
       engine.triggerFireworks();
@@ -186,6 +210,7 @@ function bootUniverse(): void {
   };
 
   const openArena = (arenaIndex: number) => {
+    rememberOpener();
     exitBuildModeIfActive();
     mountedArena?.destroy?.();
     mountedArena = null;
@@ -281,9 +306,11 @@ function bootUniverse(): void {
     }
 
     hud.render();
+    focusOverlayPanel();
   };
 
   const openModalShell = (kind: 'quests' | 'shop' | 'chapters' | 'settings') => {
+    rememberOpener();
     exitBuildModeIfActive();
     mountedArena?.destroy?.();
     mountedArena = null;
@@ -291,11 +318,12 @@ function bootUniverse(): void {
     mountedModalCleanup = null;
     activeArena = null;
     activeModal = kind;
-    setFocusUiMode(false);
+    setFocusUiMode(false, true);
     overlayPanel.innerHTML = '';
     overlayBackdrop.hidden = false;
     overlayBackdrop.classList.remove('is-focus');
     overlayBackdrop.classList.toggle('is-sheet', kind === 'settings');
+    focusOverlayPanel();
   };
 
   const openQuests = () => {
@@ -431,6 +459,14 @@ function bootUniverse(): void {
     if (e.target === overlayBackdrop && activeModal !== null) {
       closeOverlay(false);
     }
+  });
+
+  // Escape dismisses the calm drawers (Quests, Sanctuary, Chapters, Settings).
+  // Arena Focus Studios keep their own Escape behaviour and only close via [<- Sanctuary].
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || activeModal === null || e.defaultPrevented) return;
+    e.preventDefault();
+    closeOverlay(false);
   });
 
   // Boot adaptive 3-tier VoxelEngine with integrated 12x12x8 Build Terrace

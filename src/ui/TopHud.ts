@@ -2,6 +2,7 @@ import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import type { WeeklyCartridge } from '../weeks/types';
 import { BUILD_BLOCK_CATALOG } from '../world/buildTerrace';
+import { captureFocusSelector, restoreFocusSelector } from './focusChrome';
 import { icon } from './icons';
 
 export interface TopHudCallbacks {
@@ -64,6 +65,10 @@ export class TopHudController {
     const build = this.cb.getBuildState();
     const stars = state.completedArenas.length;
 
+    // Every render rebuilds the chrome, so carry keyboard focus across to the matching control
+    const topFocus = captureFocusSelector(this.topBarEl);
+    const dockFocus = captureFocusSelector(this.dockEl);
+
     // 1) Quiet Floating Top Glass Capsules (Top-Left + Empty Center + Top-Right)
     this.topBarEl.innerHTML = `
       <button
@@ -71,6 +76,7 @@ export class TopHudController {
         class="glass-capsule hud-brand-capsule"
         data-action="open-chapters"
         title="Open Chapters Shelf"
+        aria-label="Violet's Universe, Chapter ${cartridge.chapterNumber}: ${cartridge.chapterTitle}. Open Chapters shelf"
       >
         <span class="brand-mark">${icon('sparkle', 16)}</span>
         <span class="brand-name">Violet's Universe</span>
@@ -81,12 +87,12 @@ export class TopHudController {
       <div class="hud-center-spacer" aria-hidden="true"></div>
 
       <div class="glass-capsule hud-utility-capsule" role="toolbar" aria-label="Sanctuary Status and Controls">
-        <div class="hud-metric metric-gems" title="Permanent Voxel Gems">
-          ${icon('gem', 15, 'icon-amethyst')}
+        <div class="hud-metric metric-gems" role="img" title="Permanent Voxel Gems" aria-label="${state.gems} Gems">
+          ${icon('gem', 16, 'icon-amethyst')}
           <span class="tabular-num">${state.gems}</span>
         </div>
-        <div class="hud-metric metric-stars" title="Chapter Stars">
-          ${icon('starFilled', 15, 'icon-gold')}
+        <div class="hud-metric metric-stars" role="img" title="Chapter Stars" aria-label="${stars} of 5 Chapter Stars">
+          ${icon('starFilled', 16, 'icon-gold')}
           <span class="tabular-num">${stars}/5</span>
         </div>
         <span class="capsule-divider" aria-hidden="true"></span>
@@ -97,7 +103,7 @@ export class TopHudController {
           aria-label="${state.skyMode === 'day' ? 'Switch to Aurora Sky' : 'Switch to Snow-Day Sky'}"
           title="${state.skyMode === 'day' ? 'Day Sky (L)' : 'Aurora Sky (L)'}"
         >
-          ${icon(state.skyMode === 'day' ? 'sun' : 'moon', 17)}
+          ${icon(state.skyMode === 'day' ? 'sun' : 'moon', 20)}
         </button>
         <button
           type="button"
@@ -106,7 +112,7 @@ export class TopHudController {
           aria-label="${state.sfxMuted ? 'Unmute Sound' : 'Mute Sound'}"
           title="${state.sfxMuted ? 'Muted' : 'Sound On'}"
         >
-          ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 17)}
+          ${icon(state.sfxMuted ? 'volumeOff' : 'volume', 20)}
         </button>
         <button
           type="button"
@@ -115,7 +121,7 @@ export class TopHudController {
           aria-label="Settings and Coach Radar"
           title="Settings & Coach"
         >
-          ${icon('settings', 17)}
+          ${icon('settings', 20)}
         </button>
       </div>
     `;
@@ -146,27 +152,27 @@ export class TopHudController {
           </div>
 
           <div class="hotbar-tool-seg" role="group" aria-label="Build Tool">
-            <button type="button" class="seg-btn ${build.tool === 'place' ? 'active' : ''}" data-build-tool="place">
-              ${icon('cube', 14)}
+            <button type="button" class="seg-btn ${build.tool === 'place' ? 'active' : ''}" data-build-tool="place" aria-pressed="${build.tool === 'place'}">
+              ${icon('cube', 16)}
               <span>Place</span>
             </button>
-            <button type="button" class="seg-btn ${build.tool === 'mine' ? 'active' : ''}" data-build-tool="mine">
-              ${icon('pickaxe', 14)}
+            <button type="button" class="seg-btn ${build.tool === 'mine' ? 'active' : ''}" data-build-tool="mine" aria-pressed="${build.tool === 'mine'}">
+              ${icon('pickaxe', 16)}
               <span>Mine</span>
             </button>
           </div>
 
           <div class="hotbar-actions">
-            <button type="button" class="hotbar-util-btn" data-build-action="undo" title="Undo (Ctrl+Z)" ${build.canUndo ? '' : 'disabled'}>
-              ${icon('undo', 15)}
+            <button type="button" class="hotbar-util-btn" data-build-action="undo" title="Undo (Ctrl+Z)" aria-label="Undo last block" ${build.canUndo ? '' : 'disabled'}>
+              ${icon('undo', 17)}
               <span>Undo</span>
             </button>
-            <button type="button" class="hotbar-util-btn ${this.clearArmed ? 'armed-danger' : ''}" data-build-action="clear" title="Clear Terrace (Refunds All Blocks)" ${build.placedCount === 0 ? 'disabled' : ''}>
-              ${icon('trash', 15)}
+            <button type="button" class="hotbar-util-btn ${this.clearArmed ? 'armed-danger' : ''}" data-build-action="clear" title="Clear Terrace (Refunds All Blocks)" aria-label="${this.clearArmed ? 'Confirm: clear the terrace and refund all blocks' : 'Clear the terrace'}" ${build.placedCount === 0 ? 'disabled' : ''}>
+              ${icon('trash', 17)}
               <span>${this.clearArmed ? 'Confirm Clear?' : 'Clear'}</span>
             </button>
             <button type="button" class="hotbar-done-btn" data-build-action="done" title="Exit Build Mode (B)">
-              ${icon('check', 15)}
+              ${icon('check', 17)}
               <span>Done</span>
             </button>
           </div>
@@ -179,7 +185,9 @@ export class TopHudController {
               type="button"
               class="hotbar-slot ${build.selectedSlot === idx ? 'selected' : ''}"
               data-build-slot="${idx}"
+              role="radio"
               aria-checked="${build.selectedSlot === idx ? 'true' : 'false'}"
+              aria-label="${spec.label} block, key ${spec.key}"
               title="${spec.label} (Key ${spec.key})"
             >
               <span class="slot-key">${spec.key}</span>
@@ -194,33 +202,31 @@ export class TopHudController {
       this.clearArmed = false;
       this.dockEl.className = 'floating-dock island-dock';
       this.dockEl.setAttribute('aria-label', 'Sanctuary Dock');
-      const questLabel = !state.readyCheckDone
-        ? 'Play Quest'
-        : stars < 5
-          ? 'Play Quest'
-          : 'All Quests';
+      const questLabel = stars < 5 ? 'Play Quest' : 'All Quests';
       this.dockEl.innerHTML = `
         <button type="button" class="dock-action dock-primary" data-action="open-quests">
-          ${icon('play', 17)}
+          ${icon('play', 18)}
           <span>${questLabel}</span>
         </button>
-        <button type="button" class="dock-action" data-action="toggle-build" title="3D Build Terrace (B)">
-          ${icon('cube', 17)}
+        <button type="button" class="dock-action" data-action="toggle-build" title="3D Build Terrace (B)" aria-label="Build, ${state.blockInventory} blocks ready">
+          ${icon('cube', 18)}
           <span>Build</span>
-          <span class="dock-badge tabular-num">${state.blockInventory}</span>
+          <span class="dock-badge tabular-num" aria-hidden="true">${state.blockInventory}</span>
         </button>
         <button type="button" class="dock-action" data-action="open-shop">
-          ${icon('paw', 17)}
+          ${icon('paw', 18)}
           <span>Sanctuary</span>
         </button>
         <button type="button" class="dock-action" data-action="open-chapters">
-          ${icon('layers', 17)}
+          ${icon('layers', 18)}
           <span>Chapters</span>
         </button>
       `;
     }
 
     this.wireEvents();
+    restoreFocusSelector(this.topBarEl, topFocus);
+    restoreFocusSelector(this.dockEl, dockFocus);
   }
 
   private wireEvents(): void {

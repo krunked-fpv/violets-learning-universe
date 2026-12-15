@@ -27,7 +27,7 @@ export function renderFocusBar(opts: FocusBarOptions): string {
   const centerHtml =
     opts.steps && opts.steps.length > 0
       ? `
-      <div class="focus-stepper" role="tablist" aria-label="${opts.title} Progress">
+      <div class="focus-stepper" role="group" aria-label="${opts.title} Progress">
         ${opts.steps
           .map((step, i) => {
             const isCurrent = step.id === opts.activeStepId;
