@@ -1,0 +1,151 @@
+// @ts-expect-error @types/node is not installed; Vitest executes tests under Node
+import fs from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sfx } from '../src/audio/sfx';
+import { mountArena5CozyCabin } from '../src/arenas/Arena5CozyCabin';
+import type { ArenaHostContext } from '../src/arenas/types';
+import { createDefaultState, tryAwardArenaStar, type UniverseState } from '../src/state/storage';
+import { CARTRIDGE_2026_12_14 as CART } from '../src/weeks/2026-12-14';
+
+const REQUIRED = CART.spellingWords.map((w) => w.word);
+// Normalized: LF line endings, comments blanked out (same length) so ';' / '{' inside comments never confuse the scan
+const CSS: string = fs
+  .readFileSync('src/styles/main.css', 'utf8')
+  .replace(/\r\n/g, '\n')
+  .replace(/\/\*[\s\S]*?\*\//g, (m: string) => ' '.repeat(m.length));
+
+function harness(initial: UniverseState) {
+  let state = initial;
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const ctx: ArenaHostContext = {
+    cartridge: CART,
+    getState: () => state,
+    updateState: (updater) => {
+      state = updater(state);
+    },
+    awardGems: (amount) => {
+      state = { ...state, gems: state.gems + amount };
+    },
+    awardBlocks: (amount) => {
+      state = { ...state, blockInventory: state.blockInventory + amount };
+    },
+    toggleSfx: () => {},
+    completeArena: (idx) => {
+      const res = tryAwardArenaStar(state, idx, REQUIRED);
+      state = res.state;
+      return { eligible: res.eligible, newlyAwarded: res.newlyAwarded, missingStages: res.missingStages };
+    },
+    completeReadyCheck: () => {},
+    updateMosaic: () => {},
+    closeArena: vi.fn(),
+    openArena: () => {},
+    toast: () => {},
+  };
+  return { host, ctx, getState: () => state };
+}
+
+/** Every top-level (non-@media) declaration block whose selector list contains `selector` exactly. */
+function topLevelBlocks(selector: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  let mediaDepth = 0;
+  for (let i = 0; i < CSS.length; i++) {
+    const ch = CSS[i];
+    if (ch === '{') {
+      const head = CSS.slice(start, i).trim();
+      if (head.startsWith('@')) mediaDepth++;
+      else if (mediaDepth === 0 && depth === 0) {
+        const end = CSS.indexOf('}', i);
+        const selectors = head.split(',').map((s) => s.trim());
+        if (selectors.includes(selector)) out.push(CSS.slice(i + 1, end));
+      }
+      depth++;
+      start = i + 1;
+    } else if (ch === '}') {
+      depth--;
+      if (mediaDepth > 0 && depth < mediaDepth) mediaDepth--;
+      start = i + 1;
+    } else if (ch === ';' && depth === 0) {
+      start = i + 1;
+    }
+  }
+  return out;
+}
+
+const declares = (selector: string, prop: string, value: string) =>
+  topLevelBlocks(selector).some((b) => new RegExp(`(^|[;\\s])${prop}\\s*:\\s*${value}\\s*(;|$)`).test(b));
+
+describe('v2.5 Wave B — Arena 5 Stage 2 (Opinion & Narrative Studio) 2-column overlap fix', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sfx.setMuted(true);
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    sfx.setMuted(false);
+    document.body.innerHTML = '';
+  });
+
+  it('renders exactly two stable columns: the opinion builder (with all 4 selects) left, the narrative card right', () => {
+    const base = createDefaultState();
+    const h = harness({
+      ...base,
+      dailyBoards: { ...base.dailyBoards, arena5: { ...base.dailyBoards.arena5, readingDone: true } },
+    });
+    const mounted = mountArena5CozyCabin(h.host, h.ctx);
+    expect(h.host.textContent).toContain('Opinion & Narrative Studio');
+    const split = h.host.querySelector('.writing-split')!;
+    const cols = Array.from(split.children);
+    expect(cols).toHaveLength(2);
+    expect(cols[0].classList.contains('writing-col-opinion')).toBe(true);
+    expect(cols[1].classList.contains('writing-col-narrative')).toBe(true);
+    expect(cols.every((c) => c.classList.contains('writing-col'))).toBe(true);
+    // Every select lives inside the left column; the textarea and Self-Editor live in the right one
+    expect(cols[0].querySelectorAll('.opinion-row select')).toHaveLength(4);
+    expect(cols[1].querySelectorAll('select')).toHaveLength(0);
+    expect(cols[1].querySelector('.narrative-input')).not.toBeNull();
+    expect(cols[1].querySelectorAll('[data-self-check]')).toHaveLength(3);
+
+    // Changing a select patches in place (columns survive, zero blink)
+    const sel = cols[0].querySelector<HTMLSelectElement>('select[data-op="topic"]')!;
+    sel.selectedIndex = Math.min(1, sel.options.length - 1);
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(h.host.querySelector('.writing-col-opinion')).toBe(cols[0]);
+    expect(h.host.querySelector('.writing-col-narrative')).toBe(cols[1]);
+    mounted.destroy?.();
+  });
+
+  it('CSS contract guarantees leftCol.right <= rightCol.left: shrinkable tracks, columns and selects', () => {
+    // Outer tracks may shrink below content (no auto minimum), so the columns can never push each other
+    expect(declares('.writing-split', 'grid-template-columns', 'minmax\\(0, 1\\.12fr\\) minmax\\(0, 1fr\\)')).toBe(true);
+    // Both column items opt out of min-content sizing
+    expect(declares('.writing-split > .writing-col', 'min-width', '0')).toBe(true);
+    expect(declares('.writing-split > .writing-col', 'max-width', '100%')).toBe(true);
+    // Root cause: the opinion builder's implicit AUTO track grew to the longest <option>
+    expect(declares('.writing-split .opinion-builder', 'grid-template-columns', 'minmax\\(0, 1fr\\)')).toBe(true);
+    expect(declares('.writing-split .opinion-row', 'min-width', '0')).toBe(true);
+    expect(declares('.writing-split .opinion-row select', 'width', '100%')).toBe(true);
+    expect(declares('.writing-split .opinion-row select', 'max-width', '100%')).toBe(true);
+    expect(declares('.writing-split .opinion-row select', 'min-width', '0')).toBe(true);
+    // Long free text wraps instead of widening its column
+    expect(declares('.writing-split .narrative-input', 'max-width', '100%')).toBe(true);
+    expect(declares('.writing-split .assembled-paragraph', 'overflow-wrap', 'anywhere')).toBe(true);
+  });
+
+  it('the narrow-screen single-column query is not overridden by a later top-level rule', () => {
+    // A later, equally-specific top-level .writing-split rule would silently beat the @media 1-column rule
+    const all = topLevelBlocks('.writing-split');
+    const withColumns = all.filter((b) => /grid-template-columns/.test(b));
+    expect(withColumns).toHaveLength(1);
+    expect(CSS).toMatch(/@media \(max-width: 900px\)\s*\{[^}]*\.writing-split\s*\{\s*grid-template-columns:\s*1fr;/);
+    // And the 900px query comes AFTER the base 2-column rule
+    const baseAt = CSS.indexOf('.writing-split {\n  display: grid;');
+    const mediaAt = CSS.search(/@media \(max-width: 900px\)\s*\{[^}]*\.writing-split/);
+    expect(baseAt).toBeGreaterThan(-1);
+    expect(mediaAt).toBeGreaterThan(baseAt);
+  });
+});
