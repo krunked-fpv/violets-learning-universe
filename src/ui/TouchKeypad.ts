@@ -91,7 +91,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
   let current = '';
 
   const root = document.createElement('div');
-  root.className = 'touch-keypad';
+  root.className = allowColon ? 'touch-keypad has-colon' : 'touch-keypad';
 
   root.innerHTML = `
     ${opts.label ? `<div class="keypad-label">${opts.label}</div>` : ''}

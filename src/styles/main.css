@@ -3241,6 +3241,7 @@ code {
 .fact-equation {
   font-size: 2.8rem;
   font-weight: 800;
+  white-space: nowrap;
 }
 
 .eq-q {
@@ -3335,6 +3336,7 @@ code {
   text-align: center;
   font-size: 2rem;
   font-weight: 800;
+  white-space: nowrap;
   padding: 10px;
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -7149,5 +7151,1686 @@ mark.pip-clue-sentence {
       'gfx'
       'audio'
       'reset';
+  }
+}
+
+/* =========================================================================
+   v3.0 #17 — MOBILE PORTRAIT (<= 520px), SHORT-LANDSCAPE (max-height: 500px)
+   & AMAZON FIRE KIDS TABLET (1024x600) RESPONSIVE ARENA + HUD OVERHAUL
+   Strictly scoped under @media rules so 1280x720 & 1440x900 stay untouched.
+   ========================================================================= */
+
+/* ---- 1) Portrait Phone (390x844 / <= 520px width) ---- */
+@media (max-width: 520px) {
+  :root {
+    --hud-h: 48px;
+  }
+
+  /* Safe-area-aware 3D HUD capsules & bottom dock (zero right-edge overflow) */
+  .top-hud {
+    top: max(8px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .hud-brand-capsule {
+    width: 48px;
+    padding: 0;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .hud-brand-capsule .brand-name {
+    display: none;
+  }
+
+  .hud-utility-capsule {
+    padding: 2px 3px 2px 8px;
+    gap: 0;
+  }
+
+  .hud-metric {
+    font-size: 0.8rem;
+    padding: 2px 4px;
+    gap: 3px;
+  }
+
+  .hud-utility-capsule .capsule-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .travel-gear {
+    top: calc(var(--hud-h) + 8px);
+    left: 0;
+    padding: 2px 10px;
+    gap: 4px;
+  }
+
+  .travel-gear kbd {
+    display: none;
+  }
+
+  .floating-dock {
+    bottom: max(10px, env(safe-area-inset-bottom));
+    max-width: calc(100vw - 16px);
+  }
+
+  .island-dock {
+    width: calc(100vw - 16px);
+    padding: 5px;
+    gap: 4px;
+    border-radius: 20px;
+  }
+
+  .island-dock .dock-action {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column;
+    gap: 2px;
+    padding: 4px 2px;
+    font-size: 0.68rem;
+    line-height: 1.1;
+    border-radius: 15px;
+  }
+
+  .island-dock .dock-action.dock-primary {
+    flex: 1.12 1 0;
+    padding: 4px 4px;
+  }
+
+  .pip-bridge-nudge {
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 68px);
+    max-width: calc(100vw - 16px);
+    height: 38px;
+    padding: 0 10px 0 4px;
+    font-size: 0.74rem;
+  }
+
+  .walk-prompt {
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 70px);
+    max-width: calc(100vw - 16px);
+    min-height: 44px;
+    padding: 4px 14px;
+    font-size: 0.82rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .walk-prompt.resource-prompt {
+    top: calc(max(8px, env(safe-area-inset-top)) + var(--hud-h) + 60px);
+    bottom: auto;
+  }
+
+  .touch-walk button {
+    min-width: 56px;
+    min-height: 48px;
+  }
+
+  /* Compact portrait Build Mode Hotbar with chunky 6x2 touch slots */
+  .floating-dock.build-hotbar {
+    width: calc(100vw - 16px);
+    padding: 7px 8px;
+    gap: 6px;
+    border-radius: 18px;
+  }
+
+  .build-hotbar .hotbar-plan-row {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .build-hotbar .plan-pills {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .build-hotbar .plan-pill {
+    height: 36px;
+    padding: 0 9px;
+    font-size: 0.74rem;
+  }
+
+  .build-hotbar .plan-progress {
+    display: none;
+  }
+
+  .build-hotbar .hotbar-top-row {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .build-hotbar .hotbar-inventory {
+    min-height: 44px;
+    padding: 0 7px;
+    font-size: 0.7rem;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .build-hotbar .seg-btn {
+    min-height: 44px;
+    padding: 0 9px;
+    font-size: 0.74rem;
+    gap: 4px;
+  }
+
+  .build-hotbar .seg-btn .svg-icon {
+    display: none;
+  }
+
+  .build-hotbar .hotbar-actions {
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .build-hotbar .hotbar-util-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+  }
+
+  .build-hotbar .hotbar-done-btn {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 9px;
+    font-size: 0.74rem;
+    gap: 4px;
+  }
+
+  .build-hotbar .hotbar-slots {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .build-hotbar .locked-slot:nth-child(8),
+  .build-hotbar .locked-slot:nth-child(9),
+  .build-hotbar .locked-slot:nth-child(10) {
+    grid-area: auto;
+  }
+
+  .build-hotbar .crown-lock {
+    grid-column: 2 / 5;
+    grid-row: 2;
+    font-size: 0.62rem;
+    padding: 2px 6px;
+  }
+
+  .build-hotbar .locked-slot,
+  .build-hotbar .furniture-slot,
+  .build-hotbar .hotbar-slot {
+    min-height: 48px;
+    padding: 4px 2px;
+  }
+
+  /* Focus Studio & Modal framing (zero horizontal overflow) */
+  .overlay-backdrop,
+  .overlay-backdrop.is-focus,
+  .overlay-backdrop:not(.is-focus):not(.is-sheet),
+  .overlay-backdrop.is-sheet {
+    padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
+  }
+
+  .overlay-backdrop.is-focus .focus-studio,
+  .glass-modal {
+    padding: 10px 10px 12px;
+    border-radius: 20px;
+    min-height: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .overlay-backdrop.is-focus .studio-card,
+  .overlay-backdrop.is-focus .glass-subcard {
+    padding: 10px 10px;
+    border-radius: 16px;
+  }
+
+  /* Zero right-edge Pip clipping on Arena Focus Bar */
+  .overlay-backdrop.is-focus .focus-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 6px;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .focus-bar .focus-back-btn {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 10px 0 7px;
+    gap: 4px;
+    font-size: 0.78rem;
+    white-space: nowrap;
+  }
+
+  .focus-bar .focus-center {
+    min-width: 0;
+    gap: 2px;
+    overflow: hidden;
+  }
+
+  .focus-bar .focus-stepper {
+    max-width: 100%;
+  }
+
+  .focus-bar .focus-step-dot {
+    width: 34px;
+    height: 44px;
+  }
+
+  .focus-bar .focus-dot-core {
+    width: 24px;
+    height: 24px;
+  }
+
+  .focus-bar .focus-step-line {
+    width: 10px;
+    margin: 0 -3px;
+  }
+
+  .focus-bar .focus-sub-caption {
+    font-size: 0.68rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .focus-bar .focus-title-pill {
+    font-size: 0.82rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+
+  .focus-bar .focus-right {
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .focus-bar .focus-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .focus-bar .focus-pet-badge {
+    min-height: 44px;
+    height: 44px;
+    padding: 0 8px;
+    gap: 0;
+    justify-content: center;
+  }
+
+  .focus-bar .focus-pet-dot {
+    display: none;
+  }
+
+  .focus-bar .focus-pet-badge .pet-portrait {
+    margin-left: 0;
+  }
+
+  /* Compact stage headers & single-line non-wrapping equations */
+  .overlay-backdrop.is-focus .studio-head {
+    margin-bottom: 6px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head h2 {
+    font-size: 1.02rem;
+    margin-bottom: 2px;
+    line-height: 1.2;
+  }
+
+  .overlay-backdrop.is-focus .studio-head p {
+    font-size: 0.78rem;
+    line-height: 1.3;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .studio-head p {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .workstation-grid,
+  .overlay-backdrop.is-focus .clock-split,
+  .overlay-backdrop.is-focus .coin-layout,
+  .overlay-backdrop.is-focus .shatter-workspace,
+  .overlay-backdrop.is-focus .nl-workspace {
+    gap: 8px;
+  }
+
+  .overlay-backdrop.is-focus .fact-main-col {
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-card-box {
+    flex: 0 0 auto;
+    min-height: 76px;
+    padding: 10px 12px;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-equation {
+    font-size: clamp(1.75rem, 8.6vw, 2.5rem);
+    white-space: nowrap;
+    line-height: 1.08;
+  }
+
+  .overlay-backdrop.is-focus .expanded-equation-banner {
+    font-size: clamp(1.28rem, 6vw, 1.55rem);
+    white-space: nowrap;
+    padding: 5px 8px;
+    margin-bottom: 6px;
+  }
+
+  .overlay-backdrop.is-focus .block-pair-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .overlay-backdrop.is-focus .shatter-slot {
+    padding: 6px;
+  }
+
+  .overlay-backdrop.is-focus .voxel-ore-block {
+    min-height: 70px;
+    padding: 4px;
+  }
+
+  .overlay-backdrop.is-focus .ore-num {
+    font-size: 1.65rem;
+  }
+
+  .overlay-backdrop.is-focus .voxel-ore-block small {
+    font-size: 0.7rem;
+  }
+
+  /* Compact Crystal Progress + Ask Pip strip + One-Screen Touch Keypad */
+  .overlay-backdrop.is-focus .crystal-track {
+    padding: 6px 9px 7px;
+    gap: 5px;
+    border-radius: 14px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-head {
+    gap: 4px 8px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-head .card-tag {
+    font-size: 0.66rem;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-count,
+  .overlay-backdrop.is-focus .streak-flame {
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .streak-flame {
+    padding: 2px 7px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-tool-btn {
+    min-height: 44px;
+    padding: 0 10px;
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .crystal-pips {
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-pip {
+    height: 10px;
+  }
+
+  .overlay-backdrop.is-focus .feedback-banner.pip-strip {
+    margin: 0;
+    padding: 4px 4px 4px 10px;
+    font-size: 0.78rem;
+    line-height: 1.3;
+    gap: 6px;
+    min-height: 38px;
+  }
+
+  .overlay-backdrop.is-focus .ask-pip-pill {
+    height: 30px;
+    padding: 0 8px 0 3px;
+    font-size: 0.74rem;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .ask-pip-label {
+    min-width: 0;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad {
+    max-width: 100%;
+    padding: 8px 10px;
+    border-radius: 16px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-label {
+    font-size: 0.72rem;
+    margin-bottom: 4px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-display-row {
+    margin-bottom: 5px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-display {
+    min-height: 40px;
+    font-size: 1.35rem;
+  }
+
+  .overlay-backdrop.is-focus .keypad-feedback {
+    min-height: 0;
+    margin-bottom: 4px;
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .keypad-feedback:empty {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .keypad-grid {
+    gap: 5px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-submit-row {
+    gap: 6px;
+    margin-top: 6px;
+  }
+
+  /* Arena 2 Clock & Coins + Arena 1 Boss Forge QWERTY on portrait phone */
+  .overlay-backdrop.is-focus .deck-track {
+    margin-bottom: 6px;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .clock-split .analog-clock-svg {
+    width: 158px;
+    height: 158px;
+  }
+
+  .overlay-backdrop.is-focus .clock-side-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .coin-pick-btn {
+    min-width: 0;
+    flex: 1 1 70px;
+    padding: 6px 4px;
+    font-size: 0.78rem;
+  }
+
+  .overlay-backdrop.is-focus .coin-disc {
+    transform: scale(0.84);
+  }
+
+  .overlay-backdrop.is-focus .forge-top-row .blind-audio-controls {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .qwerty-row {
+    gap: 3px;
+  }
+
+  .overlay-backdrop.is-focus .qwerty-key {
+    font-size: 0.88rem;
+    border-radius: 8px;
+    padding: 0;
+    min-width: 0;
+  }
+
+  .overlay-backdrop.is-focus .qwerty-key.qwerty-action {
+    max-width: 44px;
+  }
+
+  /* Sanctuary Shelf & Settings Sheet on portrait phone */
+  .sanctuary-shelf {
+    padding: 12px 10px 14px;
+  }
+
+  .modal-header {
+    gap: 8px;
+    padding-bottom: 8px;
+    margin-bottom: 10px;
+  }
+
+  .modal-header h2 {
+    font-size: 1.15rem;
+  }
+
+  .modal-header-right {
+    gap: 5px;
+  }
+
+  .glass-stat-pill {
+    min-height: 32px;
+    padding: 0 8px;
+    font-size: 0.76rem;
+  }
+
+  .shelf-tab {
+    padding: 0 6px;
+    gap: 4px;
+    font-size: 0.76rem;
+  }
+
+  .shelf-tab-count {
+    display: none;
+  }
+
+  .wardrobe-shelf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .crown-badge-tile {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .crown-toggle {
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    justify-content: center;
+  }
+
+  .settings-sheet.hub-tab-sheet {
+    padding: 12px 10px 14px;
+    max-height: calc(100dvh - 16px);
+  }
+
+  .hub-tab-sheet .seg-tab {
+    font-size: 0.76rem;
+    padding: 0 6px;
+  }
+}
+
+/* ---- 2) Short-Landscape Phone (844x390 / max-height: 500px landscape) ---- */
+@media (max-height: 500px) and (min-width: 560px) {
+  :root {
+    --hud-h: 48px;
+  }
+
+  /* Single-row 3D HUD & slim 2-row Build Hotbar on short landscape */
+  .top-hud {
+    top: max(6px, env(safe-area-inset-top));
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .brand-chapter,
+  .capsule-sep {
+    display: none;
+  }
+
+  .hud-brand-capsule {
+    padding: 2px 12px 2px 8px;
+  }
+
+  .travel-gear {
+    position: static;
+    top: auto;
+    left: auto;
+    padding: 2px 10px;
+  }
+
+  .travel-gear kbd {
+    display: none;
+  }
+
+  .floating-dock {
+    bottom: max(6px, env(safe-area-inset-bottom));
+  }
+
+  .pip-bridge-nudge {
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 64px);
+    height: 34px;
+    font-size: 0.78rem;
+  }
+
+  .walk-prompt {
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 66px);
+    max-width: calc(100vw - 24px);
+    min-height: 44px;
+    padding: 4px 14px;
+  }
+
+  .walk-prompt.resource-prompt {
+    top: 62px;
+    bottom: auto;
+  }
+
+  .floating-dock.build-hotbar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 5px 8px;
+    gap: 5px 8px;
+    bottom: max(6px, env(safe-area-inset-bottom));
+    border-radius: 18px;
+    width: calc(100vw - 16px);
+  }
+
+  .build-hotbar .hotbar-plan-row {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .build-hotbar .plan-pills {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .build-hotbar .plan-pill {
+    height: 34px;
+    padding: 0 8px;
+    font-size: 0.72rem;
+  }
+
+  .build-hotbar .plan-progress {
+    display: none;
+  }
+
+  .build-hotbar .hotbar-top-row {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .build-hotbar .hotbar-inventory,
+  .build-hotbar .seg-btn,
+  .build-hotbar .hotbar-util-btn,
+  .build-hotbar .hotbar-done-btn {
+    min-height: 44px;
+    padding: 0 9px;
+    font-size: 0.76rem;
+  }
+
+  .build-hotbar .hotbar-util-btn {
+    min-width: 44px;
+    padding: 0;
+  }
+
+  .build-hotbar .hotbar-util-btn span {
+    display: none;
+  }
+
+  .build-hotbar .hotbar-slots {
+    grid-column: 1 / -1;
+    gap: 4px;
+  }
+
+  .build-hotbar .locked-slot,
+  .build-hotbar .furniture-slot,
+  .build-hotbar .hotbar-slot {
+    min-height: 48px;
+    padding: 4px 2px;
+  }
+
+  .build-hotbar .slot-name {
+    display: none;
+  }
+
+  /* Kill half-screen header bloat: razor-slim <= 42px single chrome strip */
+  .overlay-backdrop,
+  .overlay-backdrop.is-focus,
+  .overlay-backdrop:not(.is-focus):not(.is-sheet),
+  .overlay-backdrop.is-sheet {
+    padding: 4px max(8px, env(safe-area-inset-right)) 4px max(8px, env(safe-area-inset-left));
+    align-items: flex-start;
+  }
+
+  .overlay-backdrop.is-focus .overlay-panel {
+    max-width: 100%;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio {
+    min-height: calc(100dvh - 8px);
+    padding: 5px 10px 6px;
+    border-radius: 16px;
+  }
+
+  .overlay-backdrop.is-focus .focus-bar {
+    grid-template-columns: auto 1fr auto;
+    gap: 8px;
+    padding-bottom: 4px;
+    margin-bottom: 5px;
+  }
+
+  .focus-bar .focus-back-btn {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px 0 7px;
+    font-size: 0.78rem;
+    gap: 4px;
+  }
+
+  .focus-bar .focus-center {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .focus-bar .focus-step-dot {
+    width: 32px;
+    height: 34px;
+  }
+
+  .focus-bar .focus-dot-core {
+    width: 24px;
+    height: 24px;
+  }
+
+  .focus-bar .focus-step-line {
+    width: 12px;
+    margin: 0 -4px;
+  }
+
+  .focus-bar .focus-sub-caption {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .focus-bar .focus-title-pill {
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+
+  .focus-bar .focus-right {
+    gap: 6px;
+  }
+
+  .focus-bar .focus-icon-btn {
+    width: 34px;
+    height: 34px;
+  }
+
+  .focus-bar .focus-pet-badge {
+    min-height: 34px;
+    height: 34px;
+    padding: 0 10px;
+    font-size: 0.76rem;
+    gap: 5px;
+  }
+
+  .focus-bar .focus-pet-badge .pet-portrait {
+    width: 20px;
+    height: 20px;
+  }
+
+  .overlay-backdrop.is-focus .studio-card,
+  .overlay-backdrop.is-focus .glass-subcard {
+    padding: 7px 10px;
+    border-radius: 14px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 4px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head h2 {
+    font-size: 0.92rem;
+    margin: 0;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  /* Hide redundant instruction blurbs; preserve real question prompts */
+  .overlay-backdrop.is-focus .studio-head p {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .studio-head p.target-callout,
+  .overlay-backdrop.is-focus .studio-head p.story-problem-text,
+  .overlay-backdrop.is-focus .arena-market [data-pk='s2-coins'] .studio-head p {
+    display: block;
+    font-size: 0.8rem;
+    line-height: 1.2;
+    margin: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .overlay-backdrop.is-focus .deck-track {
+    margin-bottom: 4px;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .deck-track-label {
+    font-size: 0.66rem;
+  }
+
+  .overlay-backdrop.is-focus .deck-pip {
+    height: 7px;
+  }
+
+  .overlay-backdrop.is-focus .deck-track-count {
+    font-size: 0.76rem;
+  }
+
+  .overlay-backdrop.is-focus .feedback-banner.pip-strip {
+    margin: 0;
+    padding: 3px 4px 3px 9px;
+    min-height: 34px;
+    font-size: 0.74rem;
+    line-height: 1.25;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .ask-pip-pill {
+    height: 28px;
+    padding: 0 7px 0 3px;
+    font-size: 0.72rem;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .ask-pip-label {
+    min-width: 0;
+  }
+
+  /* Compact side-by-side Touch Keypad (classic 3x4 grid left | display + Check right; 48px targets) */
+  .overlay-backdrop.is-focus .touch-keypad {
+    display: grid;
+    grid-template-columns: minmax(176px, 1fr) minmax(126px, 0.74fr);
+    grid-template-rows: auto auto 1fr auto;
+    gap: 4px 8px;
+    max-width: 344px;
+    width: 100%;
+    padding: 6px 8px;
+    align-items: start;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-grid {
+    grid-column: 1;
+    grid-row: 1 / 5;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-label {
+    grid-column: 2;
+    grid-row: 1;
+    margin-bottom: 0;
+    font-size: 0.68rem;
+    line-height: 1.15;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-display-row {
+    grid-column: 2;
+    grid-row: 2;
+    margin-bottom: 0;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-display {
+    min-height: 38px;
+    font-size: 1.28rem;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-feedback {
+    grid-column: 2;
+    grid-row: 3;
+    min-height: 0;
+    margin-bottom: 0;
+    font-size: 0.68rem;
+    line-height: 1.2;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-feedback:empty {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .keypad-submit-row {
+    grid-column: 2;
+    grid-row: 4;
+    flex-direction: column;
+    gap: 5px;
+    margin-top: 0;
+    align-self: end;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .kp-colon {
+    width: 100%;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad .kp-submit-btn {
+    width: 100%;
+    font-size: 0.86rem;
+    padding: 0 8px;
+  }
+
+  /* Arena 3: Side-by-side equation/track/Ask Pip (left) + full Touch Keypad (right) */
+  .overlay-backdrop.is-focus .workstation-grid {
+    grid-template-columns: minmax(0, 1.08fr) minmax(308px, 344px);
+    gap: 10px;
+    align-items: stretch;
+  }
+
+  .overlay-backdrop.is-focus .fact-main-col {
+    gap: 5px;
+    justify-content: space-between;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-card-box {
+    min-height: 78px;
+    padding: 8px 12px;
+    gap: 3px;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-equation {
+    font-size: clamp(1.85rem, 9.2vh, 2.7rem);
+    white-space: nowrap;
+    line-height: 1.05;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track {
+    padding: 5px 8px 6px;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-head {
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-head .card-tag {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .crystal-track-count,
+  .overlay-backdrop.is-focus .streak-flame {
+    font-size: 0.72rem;
+    white-space: nowrap;
+  }
+
+  .overlay-backdrop.is-focus .streak-flame {
+    padding: 2px 8px;
+  }
+
+  .overlay-backdrop.is-focus .crystal-tool-btn {
+    min-height: 30px;
+    padding: 0 9px;
+    font-size: 0.72rem;
+    white-space: nowrap;
+    margin-left: auto;
+  }
+
+  .overlay-backdrop.is-focus .crystal-pip {
+    height: 9px;
+  }
+
+  .overlay-backdrop.is-focus .make-ten-box {
+    padding: 5px 8px;
+  }
+
+  .overlay-backdrop.is-focus .make-ten-title {
+    font-size: 0.74rem;
+    margin-bottom: 4px;
+  }
+
+  .overlay-backdrop.is-focus .tf-grid {
+    grid-template-columns: repeat(5, 14px);
+    gap: 3px;
+  }
+
+  .overlay-backdrop.is-focus .tf-dot {
+    width: 14px;
+    height: 14px;
+  }
+
+  .overlay-backdrop.is-focus .shatter-workspace,
+  .overlay-backdrop.is-focus .nl-workspace {
+    grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
+    gap: 10px;
+  }
+
+  .overlay-backdrop.is-focus .expanded-equation-banner {
+    font-size: 1.2rem;
+    padding: 3px 8px;
+    margin-bottom: 5px;
+  }
+
+  .overlay-backdrop.is-focus .voxel-ore-block {
+    min-height: 62px;
+  }
+
+  .overlay-backdrop.is-focus .ore-num {
+    font-size: 1.5rem;
+  }
+
+  .overlay-backdrop.is-focus .number-line-svg {
+    height: 82px;
+  }
+
+  /* Arena 2: Side-by-side Clock + Auto-Colon Keypad / Coins */
+  .overlay-backdrop.is-focus .clock-split {
+    grid-template-columns: minmax(186px, 0.72fr) minmax(320px, 1fr);
+    gap: 10px;
+    align-items: center;
+  }
+
+  .overlay-backdrop.is-focus .clock-split .analog-clock-svg {
+    width: 174px;
+    height: 174px;
+  }
+
+  .overlay-backdrop.is-focus .clock-side-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+  }
+
+  .overlay-backdrop.is-focus .clock-digital-readout {
+    font-size: 0.86rem;
+    padding: 3px 10px;
+  }
+
+  .overlay-backdrop.is-focus .coin-layout {
+    grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
+    gap: 10px;
+    align-items: start;
+  }
+
+  .overlay-backdrop.is-focus .coin-pick-btn {
+    min-width: 64px;
+    padding: 4px 6px;
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .coin-disc {
+    transform: scale(0.76);
+    margin: -6px;
+  }
+
+  .overlay-backdrop.is-focus .checkout-mat {
+    padding: 6px 8px;
+  }
+
+  .overlay-backdrop.is-focus .mat-header {
+    margin-bottom: 4px;
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .mat-header .pill-btn {
+    min-height: 34px;
+    padding: 0 10px;
+    font-size: 0.74rem;
+  }
+
+  /* Arena 1 Ore Sorter / Boss Forge & Arena 4 Grammar / Insect Lab: true 2-column split */
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.hopper-row),
+  .overlay-backdrop.is-focus .word-sort-card:has(.hopper-row) {
+    display: grid;
+    grid-template-columns: minmax(0, 1.18fr) minmax(200px, 0.82fr);
+    grid-template-rows: auto auto 1fr;
+    gap: 4px 12px;
+    align-items: stretch;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.hopper-row) > .studio-head,
+  .overlay-backdrop.is-focus .word-sort-card:has(.hopper-row) > .studio-head,
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.hopper-row) > .deck-track,
+  .overlay-backdrop.is-focus .word-sort-card:has(.hopper-row) > .deck-track {
+    grid-column: 1 / -1;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.hopper-row) > .ore-stage-box,
+  .overlay-backdrop.is-focus .word-sort-card:has(.hopper-row) > .ore-stage-box {
+    grid-column: 1;
+    grid-row: 3;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.hopper-row) > .hopper-row,
+  .overlay-backdrop.is-focus .word-sort-card:has(.hopper-row) > .hopper-row {
+    grid-column: 2;
+    grid-row: 3;
+    grid-template-columns: 1fr;
+    gap: 6px;
+    margin-top: 0;
+    align-content: center;
+  }
+
+  .overlay-backdrop.is-focus .hopper-btn {
+    min-height: 54px;
+    padding: 6px 10px;
+    font-size: 0.96rem;
+    flex-direction: row;
+    gap: 8px;
+  }
+
+  .overlay-backdrop.is-focus .ore-word,
+  .overlay-backdrop.is-focus .word-sort-card .ore-word {
+    font-size: 1.65rem;
+  }
+
+  .overlay-backdrop.is-focus .ore-crystal-block {
+    padding: 8px 16px;
+    gap: 10px;
+  }
+
+  .overlay-backdrop.is-focus .ore-card-slot {
+    min-height: 62px;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.arm-tap-visualizer) {
+    display: grid;
+    grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+    gap: 6px 10px;
+    align-items: start;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.arm-tap-visualizer) > .studio-head,
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.arm-tap-visualizer) > .stage-footer {
+    grid-column: 1 / -1;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.arm-tap-visualizer) > .arm-tap-visualizer {
+    grid-column: 1;
+    margin-bottom: 0;
+    padding: 8px 10px;
+  }
+
+  .overlay-backdrop.is-focus .arena-forge .studio-card:has(.arm-tap-visualizer) > .word-grid {
+    grid-column: 2;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .overlay-backdrop.is-focus .word-chip {
+    min-height: 44px;
+    padding: 4px 8px;
+    flex-direction: row;
+    justify-content: space-between;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box {
+    display: grid;
+    grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
+    grid-template-rows: auto auto 1fr;
+    gap: 5px 10px;
+    align-items: start;
+    padding: 8px 10px;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .forge-top-row {
+    grid-column: 1;
+    grid-row: 1;
+    grid-template-columns: 1fr;
+    gap: 4px;
+    margin-bottom: 0;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .sentence-clue {
+    font-size: 0.78rem;
+    padding: 5px 8px;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .cold-type-display {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 44px;
+    margin: 0;
+    width: 100%;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .pip-strip {
+    grid-column: 1;
+    grid-row: 3;
+    margin: 0;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .touch-qwerty {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    margin: 0;
+    width: 100%;
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .row-actions {
+    grid-column: 2;
+    grid-row: 3;
+    margin: 0;
+    align-self: end;
+  }
+
+  .overlay-backdrop.is-focus .blind-audio-box .qwerty-row {
+    gap: 3px;
+  }
+
+  .overlay-backdrop.is-focus .bug-lab-grid {
+    grid-template-columns: minmax(170px, 0.72fr) minmax(0, 1.28fr);
+    gap: 10px;
+  }
+
+  .overlay-backdrop.is-focus .bug-build-svg {
+    max-height: 186px;
+    width: auto;
+  }
+
+  .overlay-backdrop.is-focus .bug-question {
+    padding: 8px 10px;
+  }
+
+  .overlay-backdrop.is-focus .bug-question-text {
+    font-size: 0.94rem;
+    margin-bottom: 8px;
+  }
+
+  .overlay-backdrop.is-focus .bug-choice-btn {
+    min-height: 50px;
+    padding: 6px;
+  }
+
+  .overlay-backdrop.is-focus .bouncer-grid {
+    grid-template-columns: minmax(126px, 0.36fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .overlay-backdrop.is-focus .snow-dome-svg {
+    max-width: 112px;
+  }
+
+  .overlay-backdrop.is-focus .creature-sketch {
+    max-height: 68px;
+  }
+
+  .overlay-backdrop.is-focus .bouncer-btn {
+    min-height: 50px;
+    padding: 6px;
+  }
+
+  .overlay-backdrop.is-focus .wheel-layout {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+  }
+
+  .overlay-backdrop.is-focus .spin-wheel-svg {
+    width: 154px;
+    height: 154px;
+  }
+
+  /* Arena 0 & Arena 5: restore compact 2-column split on short landscape */
+  .overlay-backdrop.is-focus .beacon-layout,
+  .overlay-backdrop.is-focus .reading-split,
+  .overlay-backdrop.is-focus .writing-split {
+    grid-template-columns: minmax(0, 1.06fr) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .overlay-backdrop.is-focus .reading-head {
+    gap: 4px 8px;
+  }
+
+  .overlay-backdrop.is-focus .reading-head .passage-tabs .pill-btn {
+    min-height: 32px;
+    padding: 0 10px;
+    font-size: 0.72rem;
+  }
+
+  .overlay-backdrop.is-focus .reading-pet-bar {
+    padding: 4px 8px;
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .reading-pet-bar .muted-note {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .reading-pet-bar .pill-btn {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 0.72rem;
+  }
+
+  .overlay-backdrop.is-focus .reading-pet-avatar {
+    width: 32px;
+    height: 32px;
+  }
+
+  .overlay-backdrop.is-focus .passage-box {
+    padding: 6px 9px;
+    font-size: 0.8rem;
+    line-height: 1.35;
+    max-height: 112px;
+    overflow-y: auto;
+  }
+
+  .overlay-backdrop.is-focus .comp-questions {
+    gap: 5px;
+    max-height: 174px;
+    overflow-y: auto;
+  }
+
+  .overlay-backdrop.is-focus .comp-q-card {
+    padding: 6px 8px;
+  }
+
+  .overlay-backdrop.is-focus .comp-choice-btn {
+    min-height: 34px;
+    padding: 4px 9px;
+    font-size: 0.76rem;
+  }
+
+  .overlay-backdrop.is-focus .reading-footer {
+    flex-wrap: nowrap;
+    margin-top: 5px;
+    padding-top: 5px;
+    gap: 6px;
+    font-size: 0.78rem;
+  }
+
+  .overlay-backdrop.is-focus .reading-footer .big-btn {
+    padding: 6px 12px;
+    font-size: 0.78rem;
+  }
+
+  .overlay-backdrop.is-focus .mosaic-studio-layout {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 12px;
+    align-items: center;
+  }
+
+  .overlay-backdrop.is-focus .mosaic-grid {
+    width: min(230px, 56dvh);
+  }
+
+  .overlay-backdrop.is-focus .swatch-btn {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* ---- 3) Amazon Fire Kids Tablet Landscape (1024x600 / max-height: 640px) ---- */
+@media (max-width: 1060px) and (max-height: 640px) and (min-height: 501px) {
+  /* Compact 2-row Build Mode Hotbar on Fire Kids tablet (saves +68px of 3D view) */
+  .floating-dock.build-hotbar {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    padding: 6px 10px;
+    gap: 5px 8px;
+    bottom: 8px;
+    width: calc(100vw - 24px);
+  }
+
+  .build-hotbar .hotbar-plan-row {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+
+  .build-hotbar .plan-pills {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+
+  .build-hotbar .plan-pill {
+    padding: 0 9px;
+    font-size: 0.74rem;
+    height: 36px;
+  }
+
+  .build-hotbar .plan-progress {
+    display: none;
+  }
+
+  .build-hotbar .hotbar-top-row {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .build-hotbar .seg-btn,
+  .build-hotbar .hotbar-inventory,
+  .build-hotbar .hotbar-util-btn,
+  .build-hotbar .hotbar-done-btn {
+    padding: 0 10px;
+    font-size: 0.78rem;
+  }
+
+  .build-hotbar .hotbar-slots {
+    grid-column: 1 / -1;
+    gap: 5px;
+  }
+
+  .build-hotbar .locked-slot,
+  .build-hotbar .furniture-slot,
+  .build-hotbar .hotbar-slot {
+    min-height: 54px;
+    padding: 5px 3px;
+  }
+
+  /* Zero-scroll Arenas on 1024x600 (including Arena 2 Clock + Arena 3 Math) */
+  .overlay-backdrop.is-focus {
+    padding: 6px 12px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio {
+    min-height: calc(100dvh - 12px);
+    padding: 9px 14px 10px;
+  }
+
+  .overlay-backdrop.is-focus .focus-bar {
+    padding-bottom: 6px;
+    margin-bottom: 7px;
+  }
+
+  .overlay-backdrop.is-focus .studio-card,
+  .overlay-backdrop.is-focus .glass-subcard {
+    padding: 10px 14px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head {
+    margin-bottom: 6px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head h2 {
+    font-size: 1.08rem;
+    margin-bottom: 2px;
+  }
+
+  .overlay-backdrop.is-focus .studio-head p {
+    font-size: 0.82rem;
+    line-height: 1.3;
+  }
+
+  .overlay-backdrop.is-focus .deck-track {
+    margin-bottom: 6px;
+  }
+
+  .overlay-backdrop.is-focus .feedback-banner {
+    margin: 4px 0;
+    padding: 6px 10px;
+    font-size: 0.84rem;
+  }
+
+  .overlay-backdrop.is-focus .clock-split .analog-clock-svg {
+    width: 186px;
+    height: 186px;
+  }
+
+  .overlay-backdrop.is-focus .clock-side-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .overlay-backdrop.is-focus .workstation-grid {
+    grid-template-columns: minmax(0, 1fr) minmax(248px, 280px);
+    gap: 14px;
+  }
+
+  .overlay-backdrop.is-focus .touch-keypad {
+    padding: 7px 10px;
+    max-width: 280px;
+    width: 100%;
+  }
+
+  .overlay-backdrop.is-focus .keypad-label {
+    margin-bottom: 3px;
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .keypad-display-row {
+    margin-bottom: 4px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-display {
+    min-height: 38px;
+    font-size: 1.38rem;
+  }
+
+  .overlay-backdrop.is-focus .keypad-feedback:empty {
+    display: none;
+  }
+
+  .overlay-backdrop.is-focus .keypad-grid {
+    gap: 5px;
+  }
+
+  .overlay-backdrop.is-focus .keypad-submit-row {
+    margin-top: 5px;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-card-box {
+    min-height: 98px;
+    padding: 10px 14px;
+  }
+
+  .overlay-backdrop.is-focus .quarry-workstation .fact-equation {
+    font-size: clamp(2.4rem, 6.2vh, 3.2rem);
+    white-space: nowrap;
+  }
+
+  /* Sanctuary Shelf & Settings Sheet tuned for 1024x600 Fire Kids tablet */
+  .sanctuary-shelf {
+    padding: 12px 16px 14px;
+  }
+
+  .sanctuary-shelf .modal-header {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+
+  .sanctuary-shelf .shelf-tabs {
+    margin-bottom: 10px;
+  }
+
+  .sanctuary-shelf .shelf-subhead {
+    margin: 8px 0 6px;
+  }
+
+  .overlay-backdrop.is-sheet {
+    padding: 8px 12px;
+  }
+
+  .settings-sheet.hub-tab-sheet {
+    max-height: calc(100dvh - 16px);
+    padding: 10px 14px 12px;
+  }
+
+  .hub-tab-sheet .modal-header {
+    padding-bottom: 5px;
+    margin-bottom: 6px;
+  }
+
+  .hub-tab-sheet .modal-header h2 {
+    font-size: 1.2rem;
+    margin-top: 2px;
+  }
+
+  .hub-tab-sheet .segmented-tabs {
+    margin-bottom: 6px;
+  }
+
+  .settings-body.hub-grid {
+    gap: 7px;
+  }
+
+  .hub-grid-system > .glass-subcard,
+  .hub-side-col > .glass-subcard {
+    padding: 8px 12px;
+  }
+
+  .hub-side-col {
+    gap: 7px;
+  }
+
+  .hub-grid-system .card-tag {
+    margin-bottom: 4px;
+  }
+
+  .hub-grid-system .muted-note {
+    font-size: 0.78rem;
+    line-height: 1.3;
+    margin: 2px 0 5px;
+  }
+
+  .hub-grid-system .audio-channel-list {
+    margin-top: 5px;
+    gap: 4px;
+  }
+
+  .hub-grid-system .audio-channel-row {
+    min-height: 40px;
+    padding: 5px 10px;
+  }
+
+  .hub-grid-system .audio-channel-text small {
+    font-size: 0.72rem;
+  }
+
+  .hub-grid-system .row-actions {
+    margin-top: 4px;
+    gap: 6px;
+  }
+
+  .hub-grid-system .hub-audio-card .row-actions .pill-btn,
+  .hub-grid-system .hub-reset-card .row-actions .pill-btn {
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 0.76rem;
+  }
+
+  .hub-grid-system .render-dist-block {
+    margin-top: 5px;
+    padding-top: 5px;
+  }
+
+  .hub-grid-system .gpu-diag-row {
+    margin-top: 4px;
   }
 }
