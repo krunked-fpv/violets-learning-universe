@@ -46,6 +46,42 @@ export function mountArena0Launchpad(
   const isCharging = () =>
     igniteMode === 'touch' ? violetHolding && coachHolding : mouseHolding;
 
+  /**
+   * v2.5 Wave B beacon preview: a mini Plaza + Aurora Beam that brightens with every Champion
+   * step (charge-0..3) and with the live hold (--hold), so the launch visibly "flows" into the
+   * island's Aurora Sky-Beam celebration (engine.igniteBeacon) that plays right after ignition.
+   */
+  const BEACON_PREVIEW_TITLE = 'Ignite the Plaza Aurora Beam &amp; Wake Station 1';
+  const renderBeaconPreview = (note: string): string => {
+    const charge = ignited ? 3 : Math.min(3, checkedCount);
+    return `
+      <div class="beacon-preview charge-${charge} ${ignited ? 'is-lit' : ''}" data-role="beacon-preview">
+        <svg class="beacon-preview-svg" viewBox="0 0 72 56" width="72" height="56" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="beaconPreviewBeam" x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0" stop-color="#c084fc" />
+              <stop offset="0.55" stop-color="#f472b6" />
+              <stop offset="1" stop-color="#fde68a" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+          <path class="bp-aurora" d="M3 15 Q 18 5 30 12 T 52 9 T 70 12" fill="none" stroke-width="3.5" stroke-linecap="round" />
+          <rect class="bp-beam" x="21" y="3" width="8" height="42" rx="4" fill="url(#beaconPreviewBeam)" />
+          <path class="bp-plaza" d="M7 52 L43 52 L38 45 L12 45 Z" />
+          <circle class="bp-core" cx="25" cy="44" r="4.5" />
+          <g class="bp-station">
+            <rect x="52" y="34" width="12" height="18" rx="2.5" />
+            <path d="M50 35 L58 27 L66 35 Z" />
+            <circle class="bp-station-light" cx="58" cy="42" r="2.6" />
+          </g>
+        </svg>
+        <div class="beacon-preview-copy">
+          <strong>${BEACON_PREVIEW_TITLE}</strong>
+          <small>${note}</small>
+        </div>
+      </div>
+    `;
+  };
+
   const render = () => {
     const state = ctx.getState();
     const allStepsChecked = checkedCount >= stepCount;
@@ -173,17 +209,15 @@ export function mountArena0Launchpad(
 
             <section class="glass-subcard coop-ignition-card ${allStepsChecked ? 'ready' : 'locked'}">
               <div class="card-tag">${icon('sparkle', 13)} CO-OP BEACON IGNITION</div>
-              <p class="muted-note">
-                ${
-                  ignited
-                    ? 'Beacon online. Arena 1 is ready.'
-                    : !allStepsChecked
-                      ? 'Check all 3 Champion steps to unlock ignition.'
-                      : igniteMode === 'touch'
-                        ? 'Violet and Coach hold both Crystal Pads together for 1.5 seconds.'
-                        : 'Press and hold the glowing button together for 1.5 seconds.'
-                }
-              </p>
+              ${renderBeaconPreview(
+                ignited
+                  ? 'Aurora Beam is lit and Station 1 is awake. Arena 1 is ready.'
+                  : !allStepsChecked
+                    ? 'Check all 3 Champion steps to unlock ignition.'
+                    : igniteMode === 'touch'
+                      ? 'Violet and Coach hold both Crystal Pads together for 1.5 seconds.'
+                      : 'Press and hold the glowing button together for 1.5 seconds.',
+              )}
               ${ignitionBody}
             </section>
           </div>
@@ -200,7 +234,7 @@ export function mountArena0Launchpad(
     mouseHolding = false;
     sfx.playBeaconIgnite();
     ctx.completeReadyCheck();
-    ctx.toast('Beacon ignited! +50 Gems earned.', 'gold');
+    ctx.toast('Plaza Aurora Beam ignited — Station 1 is waking up! +50 Gems earned.', 'gold');
     render();
   };
 
@@ -208,6 +242,8 @@ export function mountArena0Launchpad(
     const pct = Math.round((holdElapsed / HOLD_TARGET_MS) * 100);
     const meter = container.querySelector<HTMLElement>('[data-role="meter"]');
     if (meter) meter.style.width = `${pct}%`;
+    // The preview beam swells with the hold (CSS reads --hold 0..1)
+    container.querySelector<HTMLElement>('[data-role="beacon-preview"]')?.style.setProperty('--hold', String(pct / 100));
     const spark = container.querySelector<HTMLElement>('[data-role="spark-status"]');
     if (spark) {
       if (violetHolding && coachHolding) spark.textContent = `${pct}%`;

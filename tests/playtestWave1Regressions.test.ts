@@ -407,15 +407,33 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
       vi.advanceTimersByTime(900);
     };
 
-    // Card 1 (8+2=10) -> pass, Card 2 (3+6=9) -> pass, Card 3 (7+7=14) -> deliberate miss (12) triggers Make-10 Bridge
-    submitNumber('10');
-    submitNumber('9');
-    submitNumber('12');
+    // v2.5 Wave B: the +6 deck is shuffled, so read each card off the screen. Answer cleanly until the
+    // first card where a Make-10 Bridge applies (sum > 10, the small addend can fill the big one's ten),
+    // then miss it on purpose: the bridge must coach the move WITHOUT printing the final sum.
+    const readCard = () => {
+      const m = /(\d+)\s*\+\s*(\d+)/.exec(host.querySelector('.fact-equation')?.textContent ?? '');
+      return { a: Number(m![1]), b: Number(m![2]) };
+    };
+    let bridged: { a: number; b: number } | null = null;
+    for (let guard = 0; guard < CARTRIDGE_2026_12_14.arena3.flashcards.length && !bridged; guard++) {
+      const { a, b } = readCard();
+      const big = Math.max(a, b);
+      const small = Math.min(a, b);
+      const need = 10 - big;
+      if (a + b > 10 && need > 0 && small >= need) bridged = { a, b };
+      else submitNumber(String(a + b));
+    }
+    expect(bridged, 'the deck holds at least one Make-10 Bridge card').not.toBeNull();
+    const { a, b } = bridged!;
+    const sum = a + b;
+    const need = 10 - Math.max(a, b);
+    const rem = Math.min(a, b) - need;
+    submitNumber(String(sum - 2));
 
     const title = host.querySelector('.make-ten-title')?.textContent ?? '';
-    expect(title).toContain('Make-10 Bridge: Move 3 to make 10');
-    expect(title).toContain('10 + 4 = ?');
-    expect(title).not.toContain('= 14');
+    expect(title).toContain(`Make-10 Bridge: Move ${need} to make 10`);
+    expect(title).toContain(`10 + ${rem} = ?`);
+    expect(title).not.toContain(`= ${sum}`);
     mounted.destroy?.();
     vi.useRealTimers();
 

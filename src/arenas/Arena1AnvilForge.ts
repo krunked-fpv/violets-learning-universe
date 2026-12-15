@@ -6,7 +6,17 @@ import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import type { AwPattern, SpellingWord } from '../weeks/types';
 import { forgeHints, letterSkeleton, oreSorterHints, wrongChoiceToClose } from './pipHints';
-import { BEAT_MS, createStudio, hashSeed, replayClass, shuffleNoTriples } from './studioKit';
+import {
+  BEAT_MS,
+  createStudio,
+  deckTrack,
+  hashSeed,
+  HEAR_WORD_SELECTOR,
+  hearWordPill,
+  replayClass,
+  shuffleNoTriples,
+  solveBurst,
+} from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -497,10 +507,10 @@ export function mountArena1AnvilForge(
           <p>Take a calm beat (&gt;0.8s) before tapping the matching /aw/ hopper for a Golden Crit.</p>
         </div>
 
-        <div class="progress-strip">
-          <span class="tabular-num">Mastered: <strong>${sorterDoneCount} / ${words.length}</strong></span>
-          <span class="tabular-num">In queue: <strong>${sorterQueue.length}</strong></span>
-        </div>
+        ${deckTrack('Crystal Ores', sorterDoneCount, words.length, {
+          current: !forging,
+          countHtml: `Mastered: <strong>${sorterDoneCount} / ${words.length}</strong>`,
+        })}
 
         <div class="ore-stage-box ${forging ? 'is-forging' : ''}">
           <div class="ore-card-slot">
@@ -509,10 +519,7 @@ export function mountArena1AnvilForge(
               <div class="ore-crystal-block">
                 <span class="ore-word" data-role="ore-word">${card.word.word}</span>
                 ${pip.ladder.level >= 2 ? renderSkeleton(card.word, '', 'is-compact') : ''}
-                <button type="button" class="pill-btn secondary" data-action="speak-sorter">
-                  ${icon('volume', 15)}
-                  <span>Hear</span>
-                </button>
+                ${hearWordPill(card.word.word)}
               </div>
               <span class="forge-sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
             </div>
@@ -572,12 +579,13 @@ export function mountArena1AnvilForge(
           <p>Listen with zero spelling hints, then type the word on your keyboard and press Enter.</p>
         </div>
 
-        <div class="progress-strip">
-          <span class="tabular-num">Mastered: <strong>${forgeDoneCount} / ${words.length}</strong></span>
-          <span class="tabular-num">Remaining: <strong>${forgeQueue.length}</strong></span>
-        </div>
+        ${deckTrack('Boss Forge', forgeDoneCount, words.length, {
+          current: !forgeSolving,
+          countHtml: `Mastered: <strong>${forgeDoneCount} / ${words.length}</strong> <span class="deck-track-sub">Remaining: <strong>${forgeQueue.length}</strong></span>`,
+        })}
 
         <div class="blind-audio-box ${forgeSolving ? 'is-solved' : ''}">
+          ${solveBurst()}
           <div class="forge-top-row" data-pk="forge-${forgeTurn}">
             ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
             <div class="blind-audio-controls">
@@ -712,10 +720,11 @@ export function mountArena1AnvilForge(
     if (activeSoundWord) speakWordAndAnimateArm(activeSoundWord);
   });
 
-  // Step 2
-  kit.on('click', '[data-action="speak-sorter"]', () => {
+  // Step 2 — "Hear <word>" speaker pill on the ore card (voiceEngine: baked clip, else synthesis)
+  kit.on('click', HEAR_WORD_SELECTOR, (btn) => {
     const card = sorterQueue[0];
-    if (card) speakWord(card.word.word);
+    const word = btn.dataset.hearWord || '';
+    if (card && activeStage === '2' && word === card.word.word) speakWord(word);
   });
   kit.on('click', '[data-hopper]', (btn) => handleSortChoice(btn.dataset.hopper as AwPattern));
 

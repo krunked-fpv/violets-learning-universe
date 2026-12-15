@@ -13,7 +13,7 @@ import {
   coinHints,
   timeStoryHints,
 } from './pipHints';
-import { BEAT_MS, createKeypadSlot, createStudio, replayClass } from './studioKit';
+import { BEAT_MS, createKeypadSlot, createStudio, deckTrack, replayClass, solveBurst } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2';
@@ -276,6 +276,21 @@ export function mountArena2ClockMarket(
     render();
   };
 
+  /** One segmented track across the whole Clocktower (read → set → AM/PM → story). */
+  const renderClockTrack = (): string => {
+    const lens: Record<Exclude<ClockPhase, 'done'>, number> = {
+      read: data.readClocks.length,
+      set: data.setClocks.length,
+      ampm: data.amPmStories.length,
+      story: data.timeStories.length,
+    };
+    const order = ['read', 'set', 'ampm', 'story'] as const;
+    const total = order.reduce((acc, p) => acc + lens[p], 0);
+    if (clockPhase === 'done') return deckTrack('Clocktower', total, total, { current: false });
+    const before = order.slice(0, order.indexOf(clockPhase)).reduce((acc, p) => acc + lens[p], 0);
+    return deckTrack('Clocktower', before + phaseIdx + (solved ? 1 : 0), total, { current: !solved });
+  };
+
   const renderStage1 = (): string => {
     if (clockPhase === 'done') {
       return `
@@ -293,6 +308,7 @@ export function mountArena2ClockMarket(
     }
 
     const solvedCls = solved ? 'is-solved' : '';
+    const clockTrack = renderClockTrack();
 
     if (clockPhase === 'read') {
       const ch = data.readClocks[phaseIdx];
@@ -302,7 +318,9 @@ export function mountArena2ClockMarket(
             <h2>Read the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.readClocks.length}</span></h2>
             <p>${ch.label} — type the time as <code>${TIME_ENTRY_PLACEHOLDER}</code> using the keypad or keyboard.</p>
           </div>
+          ${clockTrack}
           <div class="clock-split glide-in ${solvedCls}" data-pk="read-${phaseIdx}">
+            ${solveBurst()}
             <div class="clock-face-wrap">${buildClockSvg(ch.hour, ch.minute, false, pip.ladder.level >= 2)}</div>
             <div class="clock-side-panel">
               ${renderPipStrip({
@@ -326,7 +344,9 @@ export function mountArena2ClockMarket(
             <h2>Set the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.setClocks.length}</span></h2>
             <p class="target-callout">${ch.prompt}</p>
           </div>
+          ${clockTrack}
           <div class="clock-split glide-in ${solvedCls}" data-pk="set-${phaseIdx}">
+            ${solveBurst()}
             <div class="clock-face-wrap">
               ${buildClockSvg(userHour, userMinute, true, pip.ladder.level >= 2)}
               <div class="clock-digital-readout tabular-num">Clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
@@ -363,7 +383,9 @@ export function mountArena2ClockMarket(
             <h2>Sun AM or Moon PM <span class="head-count tabular-num">${phaseIdx + 1}/${data.amPmStories.length}</span></h2>
             <p>Choose Sun AM for morning or Moon PM for afternoon and evening.</p>
           </div>
+          ${clockTrack}
           <div class="ampm-card glide-in ${solvedCls}" data-pk="ampm-${phaseIdx}">
+            ${solveBurst()}
             <div class="ampm-time-badge tabular-num">${st.displayTime}</div>
             <p class="ampm-story">${pip.ladder.level >= 2 ? markClueWords(st.story, amPmClueWords(st)) : st.story}</p>
             <div class="lever-row">
@@ -400,7 +422,9 @@ export function mountArena2ClockMarket(
           <h2>Time Story <span class="head-count tabular-num">${phaseIdx + 1}/${data.timeStories.length}</span></h2>
           <p class="target-callout">${puzzle.story}</p>
         </div>
+        ${clockTrack}
         <div class="clock-split glide-in ${solvedCls}" data-pk="story-${phaseIdx}">
+          ${solveBurst()}
           <div class="clock-face-wrap">
             ${buildClockSvg(puzzle.startHour, puzzle.startMinute, false, pip.ladder.level >= 2)}
             <div class="clock-digital-readout tabular-num">Starts: <strong>${formatTime(puzzle.startHour, puzzle.startMinute)}</strong></div>
@@ -443,7 +467,10 @@ export function mountArena2ClockMarket(
           <p><strong>${ch.itemName}</strong> &mdash; Target: <span class="price-pill tabular-num">${ch.targetCents}&cent;</span></p>
         </div>
 
+        ${deckTrack('Market', coinIdx + (solved ? 1 : 0), data.coinChallenges.length, { current: !solved })}
+
         <div class="coin-layout glide-in ${solved ? 'is-solved' : ''}" data-pk="coin-${coinIdx}">
+          ${solveBurst()}
           <div class="coin-work-area">
             <div class="coin-tray-buttons">
               ${COIN_DEFS.map(

@@ -360,6 +360,37 @@ export function hearWordPill(word: string, extraClass = ''): string {
 }
 
 /**
+ * v2.5 Wave B: segmented deck progress bar shared by the word / clock / creature decks.
+ * The first `done` pips glow gold; the next one softly pulses while it is the live card.
+ * `countHtml` overrides the right-hand count (e.g. to keep "Mastered: n / 10" copy).
+ */
+export function deckTrack(
+  label: string,
+  done: number,
+  total: number,
+  opts: { current?: boolean; countHtml?: string } = {},
+): string {
+  const filled = Math.max(0, Math.min(total, done));
+  const pips = Array.from({ length: total }, (_, i) => {
+    const cls = i < filled ? 'is-done' : i === filled && opts.current !== false ? 'is-current' : '';
+    return `<span class="deck-pip ${cls}"></span>`;
+  }).join('');
+  return `
+    <div class="deck-track" role="progressbar" aria-label="${label} progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${filled}">
+      <span class="deck-track-label">${label}</span>
+      <span class="deck-track-pips">${pips}</span>
+      <span class="deck-track-count tabular-num">${opts.countHtml ?? `${filled}/${total}`}</span>
+    </div>
+  `;
+}
+
+/** v2.5 Wave B: CSS-only celebration particles — they burst while the parent carries `.is-solved`. */
+export function solveBurst(extraClass = ''): string {
+  const cls = extraClass ? `solve-burst ${extraClass}` : 'solve-burst';
+  return `<span class="${cls}" aria-hidden="true">${'<i></i>'.repeat(8)}</span>`;
+}
+
+/**
  * Deterministic Fisher–Yates shuffle (seeded mulberry32) with a "no 3-in-a-row" guard:
  * no three consecutive items may share `groupOf(item)`. Falls back to a greedy repair pass.
  */
