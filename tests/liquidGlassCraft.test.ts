@@ -22,6 +22,13 @@ const CHROME_SOURCES: Record<string, string> = {
   ...import.meta.glob<string>('../src/arenas/*.ts', { query: '?raw', import: 'default', eager: true }),
 };
 
+/** Raw source of every weekly cartridge module (data + schema). */
+const WEEK_SOURCES: Record<string, string> = import.meta.glob<string>('../src/weeks/*.ts', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
 /** Bodies of every CSS rule whose selector list contains `selector` exactly (in source order). */
 function ruleBodies(selector: string): string[] {
   const bodies: string[] = [];
@@ -309,6 +316,19 @@ describe('Liquid Glass craft — Focus Mode collapse, ergonomics & contrast cont
     for (const [file, source] of files) {
       expect(source.length, file).toBeGreaterThan(0);
       expect(/[\u{1F000}-\u{1FAFF}\u{FE0F}]/u.test(source), file).toBe(false);
+    }
+  });
+
+  it('v2.5 Wave B: weekly cartridges (src/weeks/) carry zero raw OS emoji and no legacy emoji fields', () => {
+    const files = Object.entries(WEEK_SOURCES);
+    expect(files.length).toBeGreaterThanOrEqual(4);
+    // Pictographs + Misc Symbols / Dingbats (☕ ⛲ ⛄ ⚽ ✨ …) + variation selector / ZWJ
+    const EMOJI = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/u;
+    for (const [file, source] of files) {
+      expect(source.length, file).toBeGreaterThan(0);
+      expect(EMOJI.test(source), file).toBe(false);
+      // Unused legacy `emoji` / `itemEmoji` / `sportEmoji` properties are gone from types and data
+      expect(/\b(emoji|itemEmoji|sportEmoji)\s*[?]?:/.test(source), file).toBe(false);
     }
   });
 });

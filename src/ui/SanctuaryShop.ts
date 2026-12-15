@@ -14,6 +14,8 @@ export interface SanctuaryShopCallbacks {
   onUnlockPet: (petId: string, cost: number) => void;
   onSelectActivePet: (petId: string) => void;
   onUnlockDecor: (decorId: string, cost: number) => void;
+  /** v2.5 Wave B: wear / take off the claimed Frostcrystal Crown (only offered once the Vault is claimed). */
+  onToggleCrown?: () => void;
   onClose: () => void;
 }
 

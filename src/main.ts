@@ -600,6 +600,12 @@ function bootUniverse(): void {
         const spec = cartridge.decor.find((d) => d.id === decorId);
         toast(`${spec?.name ?? decorId} placed on your 3D Island!`, 'gold');
       },
+      onToggleCrown: () => {
+        if (!state.vaultClaimed) return;
+        const wearing = !state.crownEquipped;
+        commitState({ ...state, crownEquipped: wearing });
+        toast(wearing ? 'Frostcrystal Crown on — sparkle on, Violet!' : 'Crown resting safely in the Vault.', 'sparkle');
+      },
       onClose: () => closeOverlay(false),
     });
   };

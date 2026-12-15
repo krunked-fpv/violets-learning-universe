@@ -6,7 +6,7 @@ import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import type { AwPattern, SpellingWord } from '../weeks/types';
 import { forgeHints, letterSkeleton, oreSorterHints, wrongChoiceToClose } from './pipHints';
-import { BEAT_MS, createStudio, replayClass, shuffleNoTriples } from './studioKit';
+import { BEAT_MS, createStudio, hashSeed, replayClass, shuffleNoTriples } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -25,15 +25,6 @@ const QWERTY_ROWS = [
 
 /** Arm-tap wave spacing (ms) between Shoulder -> Elbow -> Wrist. */
 const ARM_WAVE_STEP_MS = 380;
-
-function hashSeed(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i++) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
 
 /**
  * The Ore Sorter deck: a deterministic shuffle of the 10 words where no 3 consecutive words share
