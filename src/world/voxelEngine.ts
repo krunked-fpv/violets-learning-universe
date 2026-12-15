@@ -88,6 +88,10 @@ export interface VoxelEngineQaSceneSnapshot {
     readonly type: string;
   })[];
   readonly emotes: { readonly hearts: number; readonly stars: number; readonly particles: number };
+  /** Pass 5B Dripping Pixels alive right now, per family (all inside the shared particle pool). */
+  readonly dripPixels: { readonly ghostDrips: number; readonly spanSparkles: number; readonly vaultShower: number };
+  /** Pass 5B Ghost Blueprint hologram cubes drawn right now (Build Mode only). */
+  readonly buildHolograms: number;
   /** True once the Crown Vault is unlocked (5/5) and the Frostcrystal Crown is free */
   readonly crownVisible: boolean;
   /** Bridge to Completion, Crown Vault, Golden Beacon and Station Pin state */
@@ -134,7 +138,12 @@ interface VoxelParticle {
   gravity: number;
   drag: number;
   color: number;
+  /** Pass 5B: tags Dripping Pixels (bridge + Vault) so QA can count them. */
+  kind?: ParticleKind;
 }
+
+/** Dripping Pixels families (all share the one pooled voxel-particle InstancedMesh: 0 new batches). */
+export type ParticleKind = 'ghost-drip' | 'span-sparkle' | 'vault-shower' | 'build-snap';
 
 interface ParticleEmitter {
   rate: number;
@@ -462,6 +471,8 @@ export interface StationPinObstacle extends Rect2D {
 
 /** The Top HUD's 5/5 crown banner: the only HUD chrome that reaches below the pin safe line. */
 const CROWN_BANNER_SELECTOR = '.crown-glass-pill';
+/** Pass 5B: the 1-line Pip Bridge-Span nudge above the dock (pins step around it). */
+const PIP_NUDGE_SELECTOR = '.pip-bridge-nudge:not([hidden])';
 const PIN_MARGIN_X = 12;
 const PIN_BOTTOM_SAFE = 96;
 const PIN_LIFT = 10;
@@ -1429,6 +1440,11 @@ export class VoxelEngine {
   private celebrationQueue: number[] = [];
   private celebrationSkipped = false;
   private pinLayer: StationPinLayer | null = null;
+  /** Pass 5B: measured rect of the 1-line Pip nudge above the dock (pins keep clear of it). */
+  private pipNudgeRect: Rect2D | null = null;
+  private pipNudgeCheckedAt = -Infinity;
+  /** Pass 5B: active Ghost Blueprint target slots (empty = Free Build). */
+  private blueprintSlots: PlacedBlock[] = [];
   private fallbackSpanFlash: number[] = new Array<number>(BRIDGE_SPAN_COUNT).fill(0);
 
   // 2D Safe Fallback Canvas state
@@ -1641,6 +1657,8 @@ export class VoxelEngine {
         terracePadCells: [],
         terraceBlocks: [],
         emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
+        dripPixels: { ghostDrips: 0, spanSparkles: 0, vaultShower: 0 },
+        buildHolograms: 0,
         crownVisible: this.progression.vaultUnlocked,
         progression: this.getProgressionSnapshot(),
         mosaicPixels: this.mosaicPixels,
@@ -1658,6 +1676,8 @@ export class VoxelEngine {
         terracePadCells: [],
         terraceBlocks: [],
         emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
+        dripPixels: this.countDripPixels(),
+        buildHolograms: 0,
         crownVisible: false,
         progression: this.getProgressionSnapshot(),
         mosaicPixels: this.mosaicPixels,
@@ -1745,6 +1765,8 @@ export class VoxelEngine {
         stars: this.stars.length,
         particles: this.particles.length,
       },
+      dripPixels: this.countDripPixels(),
+      buildHolograms: this.buildTerrace?.getHologramSlots().length ?? 0,
       crownVisible: this.vaultOpen > 0.5,
       progression: this.getProgressionSnapshot(),
       mosaicPixels: this.mosaicPixels,
@@ -1858,6 +1880,55 @@ export class VoxelEngine {
   /** True while a Star lock-in cinematic is playing or waiting to play. */
   public isCelebrating(): boolean {
     return this.celebration !== null || this.celebrationQueue.length > 0;
+  }
+
+  /** Pass 5B: Ghost Blueprint target slots for the Builder's Wing (empty array = Free Build). */
+  public setBuildBlueprint(slots: readonly PlacedBlock[]): void {
+    this.blueprintSlots = slots.map((b) => ({ ...b }));
+    this.buildTerrace?.setBlueprintSlots(this.blueprintSlots);
+    this.loop.requestFrame();
+  }
+
+  /**
+   * Pass 5B ASMR Blueprint Snap: a small burst of crisp gold pixels at the snapped cell plus a
+   * hologram glow surge; on the final slot, a joyful pixel fountain, hearts + stars and fireworks.
+   */
+  public celebrateBuildSnap(pos: { x: number; y: number; z: number }, complete: boolean): void {
+    const terrace = this.buildTerrace;
+    if (!terrace || this.activeTier === '2d-safe') return;
+    terrace.pulseBlueprint(complete);
+    const at = terrace.cellToWorld(pos.x, pos.y, pos.z, new THREE.Vector3());
+    const n = complete ? 34 : 12;
+    const colors = [0xffd45e, 0xfff3c4, 0xff9cc8, 0xc9a6ff, 0x8be9ff];
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 0.6 + Math.random() * (complete ? 2.2 : 1.2);
+      this.spawnParticle(
+        at.x, at.y + 0.1, at.z,
+        Math.cos(a) * sp, 1 + Math.random() * (complete ? 2.6 : 1.4), Math.sin(a) * sp,
+        0.7 + Math.random() * 0.6, 0.05 + Math.random() * 0.05,
+        colors[i % colors.length],
+        2.4, 0.8, -0.4,
+        'build-snap',
+      );
+    }
+    if (complete) {
+      this.spawnEmotes(at.clone().setY(at.y + 0.6), 6, 6);
+      this.triggerFireworks(new THREE.Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y + 5.5, TERRACE_CENTER.z));
+    }
+    this.loop.requestFrame();
+  }
+
+  private countDripPixels(): { ghostDrips: number; spanSparkles: number; vaultShower: number } {
+    let ghostDrips = 0;
+    let spanSparkles = 0;
+    let vaultShower = 0;
+    for (const p of this.particles) {
+      if (p.kind === 'ghost-drip') ghostDrips++;
+      else if (p.kind === 'span-sparkle') spanSparkles++;
+      else if (p.kind === 'vault-shower') vaultShower++;
+    }
+    return { ghostDrips, spanSparkles, vaultShower };
   }
 
   public setBuildMode(active: boolean): void {
@@ -2214,6 +2285,7 @@ export class VoxelEngine {
     // 12x12x8 Minecraft Build Terrace, seated flush on the island's sculpted Builder's Wing (2 batches)
     const terrace = new BuildTerrace3D(ultra);
     terrace.syncBlocks(this.placedBlocks);
+    terrace.setBlueprintSlots(this.blueprintSlots);
     terrace.setBuildMode(this.buildMode);
     scene.add(terrace.group);
     this.buildTerrace = terrace;
@@ -2783,7 +2855,8 @@ export class VoxelEngine {
   }
 
   private buildParticleSystems(scene: THREE.Scene, island: FrostcrystalIslandSpec, ultra: boolean): void {
-    this.particleCapacity = ultra ? 640 : 280;
+    // Pass 5B Dripping Pixels share this pool (0 new batches): a little extra headroom, same single draw
+    this.particleCapacity = ultra ? 760 : 340;
     const geo = new THREE.BoxGeometry(1, 1, 1);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
     const mesh = new THREE.InstancedMesh(geo, mat, this.particleCapacity);
@@ -2925,6 +2998,7 @@ export class VoxelEngine {
         },
       });
     });
+    this.buildDrippingPixelEmitters(island, k);
     // Luminous swirling mist where each cliff-ledge waterfall frays out and where it meets the cloud sea
     for (const wf of island.waterfalls) {
       this.emitters.push({
@@ -2954,14 +3028,100 @@ export class VoxelEngine {
     }
   }
 
+  /**
+   * Pass 5B — Dripping Pixels on the 5-Span Bridge & Crown Vault (0 new draw batches: every droplet
+   * is one more instance in the pooled voxel-particle InstancedMesh, crisp square pixels).
+   *  - Ghost spans (unbuilt): icy-cyan + lavender droplets bead under the deck and drip down like melting stardust.
+   *  - Built spans (earned): warm gold + rainbow-prism sparkles drift up off the deck and cascade off the underside.
+   *  - Crown Vault: a continuous gold/amethyst pixel shower off the Vault ring, bursting brighter at 5/5.
+   */
+  private buildDrippingPixelEmitters(island: FrostcrystalIslandSpec, k: number): void {
+    const P = island.progression;
+    const rnd = (a: number, b: number): number => a + Math.random() * (b - a);
+    const pick = (list: readonly number[]): number => list[Math.floor(Math.random() * list.length)];
+    const night = (): boolean => this.skyMode === 'aurora';
+    const anchors = P.spanAnchors;
+    const spanHalf = anchors.length > 1 ? Math.abs(anchors[1].x - anchors[0].x) * 0.46 : 1.4;
+    const ICE_NIGHT = [0x9be7ff, 0xc4b5fd, 0xe0f2fe, 0xd8b4fe, 0xa5f3fc];
+    const ICE_DAY = [0x38bdf8, 0x8b5cf6, 0x60a5fa, 0xa78bfa, 0x22d3ee];
+    const PRISM = [0xffd45e, 0xffe9a8, 0xffb86b, 0xff9cc8, 0xc9a6ff, 0x8be9ff, 0x9ff5c4];
+    anchors.forEach((anchor, i) => {
+      const ghost = (): boolean => this.spanShown[i] < 0.5;
+      // Ghost span: droplets bead along the underside and fall, accelerating, into the clouds
+      this.emitters.push({
+        rate: 6.5 * k,
+        acc: 0,
+        enabled: ghost,
+        emit: () =>
+          this.spawnParticle(
+            anchor.x + rnd(-spanHalf, spanHalf), anchor.y - rnd(0.25, 0.55), anchor.z + rnd(-0.42, 0.42),
+            rnd(-0.03, 0.03), -rnd(0.05, 0.3), rnd(-0.03, 0.03),
+            rnd(1.8, 2.8), rnd(0.11, 0.17),
+            pick(night() ? ICE_NIGHT : ICE_DAY),
+            1.15, 0.15, -0.35,
+            'ghost-drip',
+          ),
+      });
+      // Built span: golden / prism sparkles drifting up off the deck…
+      this.emitters.push({
+        rate: 3.4 * k,
+        acc: 0,
+        enabled: () => !ghost(),
+        emit: () =>
+          this.spawnParticle(
+            anchor.x + rnd(-spanHalf, spanHalf), anchor.y + rnd(0.05, 0.4), anchor.z + rnd(-0.5, 0.5),
+            rnd(-0.06, 0.06), rnd(0.35, 0.75), rnd(-0.06, 0.06),
+            rnd(1.4, 2.3), rnd(0.09, 0.14),
+            Math.random() < 0.35 ? P.spanColors[i] ?? 0xffd45e : pick(PRISM),
+            -0.05, 0.2, -0.2,
+            'span-sparkle',
+          ),
+      });
+      // …and cascading gently off the underside of the arch
+      this.emitters.push({
+        rate: 3 * k,
+        acc: 0,
+        enabled: () => !ghost(),
+        emit: () =>
+          this.spawnParticle(
+            anchor.x + rnd(-spanHalf, spanHalf), anchor.y - rnd(0.35, 0.6), anchor.z + rnd(-0.45, 0.45),
+            rnd(-0.04, 0.04), -rnd(0.1, 0.3), rnd(-0.04, 0.04),
+            rnd(1.6, 2.4), rnd(0.1, 0.15),
+            pick(PRISM),
+            0.7, 0.2, -0.3,
+            'span-sparkle',
+          ),
+      });
+    });
+    // Crown Vault: a gold / amethyst pixel shower dripping off the ring (always on, brighter once open)
+    const V = P.vault;
+    const VAULT_LOCKED = [0xffd45e, 0xc084fc, 0xa78bfa, 0xfde68a, 0xe9d5ff];
+    const VAULT_OPEN = [0xffd45e, 0xfff3c4, 0xff9cc8, 0xc9a6ff, 0xffffff, 0x8be9ff];
+    const vaultDrip = (open: boolean) => () => {
+      const a = Math.random() * Math.PI * 2;
+      const r = V.domeRadius * rnd(0.86, 1.04);
+      this.spawnParticle(
+        V.center.x + Math.cos(a) * r, V.center.y + rnd(0.2, open ? 1.2 : 0.6), V.center.z + Math.sin(a) * r,
+        Math.cos(a) * rnd(0.02, open ? 0.35 : 0.12), open ? rnd(-0.1, 0.5) : -rnd(0.05, 0.25), Math.sin(a) * rnd(0.02, open ? 0.35 : 0.12),
+        rnd(1.8, 2.8), open ? rnd(0.13, 0.2) : rnd(0.1, 0.15),
+        pick(open ? VAULT_OPEN : VAULT_LOCKED),
+        open ? 0.55 : 0.95, 0.15, -0.3,
+        'vault-shower',
+      );
+    };
+    this.emitters.push({ rate: 7 * k, acc: 0, emit: vaultDrip(false), enabled: () => this.vaultOpen <= 0.6 });
+    this.emitters.push({ rate: 15 * k, acc: 0, emit: vaultDrip(true), enabled: () => this.vaultOpen > 0.6 });
+  }
+
   private spawnParticle(
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
     life: number, size: number, color: number,
     gravity: number, drag: number, grow: number,
+    kind?: ParticleKind,
   ): void {
     if (!this.particleMesh || this.particles.length >= this.particleCapacity) return;
-    this.particles.push({ x, y, z, vx, vy, vz, life: 0, maxLife: life, size, grow, gravity, drag, color });
+    this.particles.push({ x, y, z, vx, vy, vz, life: 0, maxLife: life, size, grow, gravity, drag, color, kind });
   }
 
   private spawnEmotes(at: THREE.Vector3, hearts: number, stars: number): void {
@@ -3114,6 +3274,18 @@ export class VoxelEngine {
       this.crownBannerRect = null;
       this.crownBannerCheckedAt = -Infinity;
     }
+    // Pass 5B: the 1-line Pip Bridge-Span nudge above the dock (measured twice a second, never per frame)
+    if (this.elapsed - this.pipNudgeCheckedAt > 0.5 || this.elapsed < this.pipNudgeCheckedAt) {
+      this.pipNudgeCheckedAt = this.elapsed;
+      const nudge = typeof document !== 'undefined' ? document.querySelector<HTMLElement>(PIP_NUDGE_SELECTOR) : null;
+      const r = nudge?.getBoundingClientRect();
+      const origin = this.container.getBoundingClientRect();
+      this.pipNudgeRect =
+        r && r.width > 0 && r.height > 0
+          ? { left: r.left - origin.left - 6, top: r.top - origin.top - 6, right: r.right - origin.left + 6, bottom: r.bottom - origin.top + 6 }
+          : null;
+    }
+    if (this.pipNudgeRect) obstacles.push(this.pipNudgeRect);
     layer.layout(anchors, w, h, obstacles);
   }
 

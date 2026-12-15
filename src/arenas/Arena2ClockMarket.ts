@@ -2,7 +2,17 @@ import { sfx } from '../audio/sfx';
 import { logClockSlip, logCoinSlip } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
+import {
+  amPmClueWords,
+  amPmHints,
+  biggestFittingCoin,
+  clockReadHints,
+  clockSetHints,
+  coinHints,
+  timeStoryHints,
+} from './pipHints';
 import { BEAT_MS, createKeypadSlot, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -31,7 +41,10 @@ function normalizeTimeEntry(val: string): string {
   return val;
 }
 
-function buildClockSvg(hour: number, minute: number, draggable: boolean): string {
+/** Neutral time-entry placeholder: the shape of an answer, never a real time (zero answer leak). */
+export const TIME_ENTRY_PLACEHOLDER = 'H:MM';
+
+function buildClockSvg(hour: number, minute: number, draggable: boolean, pipRing = false): string {
   const minAngle = minute * 6;
   const hourAngle = ((hour % 12) + minute / 60) * 30;
   let ticks = '';
@@ -58,12 +71,12 @@ function buildClockSvg(hour: number, minute: number, draggable: boolean): string
   }
 
   return `
-    <svg class="analog-clock-svg ${draggable ? 'draggable' : ''}" viewBox="0 0 240 240" width="240" height="240" data-role="clock-svg">
+    <svg class="analog-clock-svg ${draggable ? 'draggable' : ''} ${pipRing ? 'has-pip-ring' : ''}" viewBox="0 0 240 240" width="240" height="240" data-role="clock-svg">
       <circle cx="120" cy="120" r="115" fill="rgba(26, 20, 54, 0.85)" stroke="rgba(216, 180, 254, 0.45)" stroke-width="3" />
       <circle cx="120" cy="120" r="95" fill="rgba(16, 13, 36, 0.92)" stroke="rgba(255, 255, 255, 0.14)" stroke-width="1.5" />
       ${ticks}
       ${hourNums}
-      ${minNums}
+      <g class="clock-min-ring">${minNums}</g>
       <g class="clock-hand-g" transform="rotate(${hourAngle}, 120, 120)">
         <line x1="120" y1="120" x2="120" y2="68" stroke="#d8b4fe" stroke-width="7.5" stroke-linecap="round" />
       </g>
@@ -74,6 +87,13 @@ function buildClockSvg(hour: number, minute: number, draggable: boolean): string
       <circle cx="120" cy="120" r="8" fill="#fbbf24" stroke="#1a1238" stroke-width="2.5" />
     </svg>
   `;
+}
+
+function markClueWords(story: string, words: readonly string[]): string {
+  if (words.length === 0) return story;
+  // Clue words are plain lowercase letters/spaces (see AM_PM_CLUE_WORDS), so no escaping is needed
+  const re = new RegExp(`\\b(${words.join('|')})\\b`, 'gi');
+  return story.replace(re, '<mark class="pip-clue-word">$1</mark>');
 }
 
 /**
@@ -117,6 +137,14 @@ export function mountArena2ClockMarket(
   let coinTone: 'neutral' | 'good' | 'warn' = 'neutral';
   let coinOrderWarn = false;
 
+  // "Ask Pip" 3-step hint ladder (resets on every new prompt)
+  const pip = attachPipCoach(container, () => render());
+
+  const currentPipPrompt = (): string | null => {
+    if (activeStage === '1') return clockPhase === 'done' ? null : `${clockPhase}-${phaseIdx}`;
+    return data.coinChallenges[coinIdx] ? `coin-${coinIdx}` : null;
+  };
+
   const getTraySum = (): number =>
     trayCoins.reduce((acc, cid) => acc + (COIN_DEFS.find((c) => c.id === cid)?.value ?? 0), 0);
 
@@ -159,6 +187,7 @@ export function mountArena2ClockMarket(
 
   /** Solved prompt: warm feedback + locked calm beat, then the next prompt glides in. */
   const solveClockPrompt = (message: string) => {
+    pip.ladder.hideBubble();
     clockTone = 'good';
     clockFeedback = message;
     solved = true;
@@ -188,6 +217,7 @@ export function mountArena2ClockMarket(
       sfx.playRewindShield();
       clockTone = 'warn';
       clockFeedback = `Your clock shows ${formatTime(userHour, userMinute)}. Match ${formatTime(ch.targetHour, ch.targetMinute)}.`;
+      pip.ladder.recordMiss();
       ctx.updateState((s) => logClockSlip(s, formatTime(ch.targetHour, ch.targetMinute), 'set'));
       slip('.clock-side-panel');
     }
@@ -204,6 +234,7 @@ export function mountArena2ClockMarket(
       sfx.playRewindShield();
       clockTone = 'warn';
       clockFeedback = `Rewind Shield: ${st.hint}`;
+      pip.ladder.recordMiss();
       ctx.updateState((s) => logClockSlip(s, `${st.displayTime} ${st.answer}`, 'ampm'));
       slip('.ampm-card .lever-row');
     }
@@ -222,6 +253,7 @@ export function mountArena2ClockMarket(
       coinOrderWarn = true;
       coinTone = 'warn';
       coinFeedback = 'Count biggest coins first! Pick the largest coin that fits before smaller ones.';
+      pip.ladder.recordMiss();
       ctx.updateState((s) => logCoinSlip(s, 'order'));
       render();
       replayClass(container.querySelector('.checkout-mat'), 'wobble');
@@ -268,12 +300,17 @@ export function mountArena2ClockMarket(
         <div class="studio-card" data-pk="s1-read">
           <div class="studio-head">
             <h2>Read the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.readClocks.length}</span></h2>
-            <p>${ch.label} — type the time (like <code>4:15</code>) using the keypad or keyboard.</p>
+            <p>${ch.label} — type the time as <code>${TIME_ENTRY_PLACEHOLDER}</code> using the keypad or keyboard.</p>
           </div>
           <div class="clock-split glide-in ${solvedCls}" data-pk="read-${phaseIdx}">
-            <div class="clock-face-wrap">${buildClockSvg(ch.hour, ch.minute, false)}</div>
+            <div class="clock-face-wrap">${buildClockSvg(ch.hour, ch.minute, false, pip.ladder.level >= 2)}</div>
             <div class="clock-side-panel">
-              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Short lavender hand = Hour. Long rose hand = Minutes.'}</div>
+              ${renderPipStrip({
+                message: clockFeedback || 'Short lavender hand = Hour. Long rose hand = Minutes.',
+                tone: clockTone,
+                ladder: pip.ladder,
+                hints: clockReadHints(),
+              })}
               <div data-mount="clock-keypad"></div>
             </div>
           </div>
@@ -291,7 +328,7 @@ export function mountArena2ClockMarket(
           </div>
           <div class="clock-split glide-in ${solvedCls}" data-pk="set-${phaseIdx}">
             <div class="clock-face-wrap">
-              ${buildClockSvg(userHour, userMinute, true)}
+              ${buildClockSvg(userHour, userMinute, true, pip.ladder.level >= 2)}
               <div class="clock-digital-readout tabular-num">Clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
               <small class="muted-note">Drag the rose minute hand or tap buttons</small>
             </div>
@@ -302,7 +339,12 @@ export function mountArena2ClockMarket(
                 <button type="button" class="kp-btn" data-clock-delta="m:-5">-5m</button>
                 <button type="button" class="kp-btn" data-clock-delta="m:5">+5m</button>
               </div>
-              <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Line up both hands, then tap Check Clock.'}</div>
+              ${renderPipStrip({
+                message: clockFeedback || 'Line up both hands, then tap Check Clock.',
+                tone: clockTone,
+                ladder: pip.ladder,
+                hints: clockSetHints(),
+              })}
               <button type="button" class="big-btn gold full-width" data-action="check-set-clock">
                 ${icon('check', 17)}
                 <span>Check Clock</span>
@@ -323,7 +365,7 @@ export function mountArena2ClockMarket(
           </div>
           <div class="ampm-card glide-in ${solvedCls}" data-pk="ampm-${phaseIdx}">
             <div class="ampm-time-badge tabular-num">${st.displayTime}</div>
-            <p class="ampm-story">${st.story}</p>
+            <p class="ampm-story">${pip.ladder.level >= 2 ? markClueWords(st.story, amPmClueWords(st)) : st.story}</p>
             <div class="lever-row">
               <button type="button" class="lever-btn ${amPmLever === 'AM' ? 'active-am' : ''}" data-lever="AM">
                 <span class="lever-icon">${icon('sun', 22)}</span>
@@ -336,7 +378,12 @@ export function mountArena2ClockMarket(
                 <small>Afternoon &amp; Evening</small>
               </button>
             </div>
-            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Select AM or PM, then lock in your choice.'}</div>
+            ${renderPipStrip({
+              message: clockFeedback || 'Select AM or PM, then lock in your choice.',
+              tone: clockTone,
+              ladder: pip.ladder,
+              hints: amPmHints(),
+            })}
             <button type="button" class="big-btn gold" data-action="check-ampm">
               ${icon('check', 17)}
               <span>Lock In ${amPmLever}</span>
@@ -355,11 +402,16 @@ export function mountArena2ClockMarket(
         </div>
         <div class="clock-split glide-in ${solvedCls}" data-pk="story-${phaseIdx}">
           <div class="clock-face-wrap">
-            ${buildClockSvg(puzzle.startHour, puzzle.startMinute, false)}
+            ${buildClockSvg(puzzle.startHour, puzzle.startMinute, false, pip.ladder.level >= 2)}
             <div class="clock-digital-readout tabular-num">Starts: <strong>${formatTime(puzzle.startHour, puzzle.startMinute)}</strong></div>
           </div>
           <div class="clock-side-panel">
-            <div class="feedback-banner tone-${clockTone}">${clockFeedback || 'Count forward by 5s and type the ending time.'}</div>
+            ${renderPipStrip({
+              message: clockFeedback || 'Count forward by 5s and type the ending time.',
+              tone: clockTone,
+              ladder: pip.ladder,
+              hints: timeStoryHints(puzzle),
+            })}
             <div data-mount="story-keypad"></div>
           </div>
         </div>
@@ -383,6 +435,7 @@ export function mountArena2ClockMarket(
       `;
     }
     const traySum = getTraySum();
+    const pipCoin = pip.ladder.level >= 2 ? biggestFittingCoin(ch.targetCents, traySum) : null;
     return `
       <div class="studio-card" data-pk="s2-coins">
         <div class="studio-head">
@@ -395,7 +448,7 @@ export function mountArena2ClockMarket(
             <div class="coin-tray-buttons">
               ${COIN_DEFS.map(
                 (c) => `
-                <button type="button" class="coin-pick-btn" data-add-coin="${c.id}">
+                <button type="button" class="coin-pick-btn ${pipCoin === c.value ? 'is-pip-target' : ''}" data-add-coin="${c.id}">
                   <span class="coin-disc tabular-num" style="width:${c.size}px;height:${c.size}px;background:${c.color};border-color:${c.border};">${c.value}&cent;</span>
                   <strong>${c.label}</strong>
                 </button>
@@ -423,7 +476,12 @@ export function mountArena2ClockMarket(
               <div class="mat-count-hint tabular-num">Coins placed: <strong>${trayCoins.length}</strong>${traySum === ch.targetCents ? ' &middot; Ready to enter total!' : ''}</div>
             </div>
 
-            <div class="feedback-banner tone-${coinTone}">${coinFeedback || 'Build exact change largest-first, then type the total cents.'}</div>
+            ${renderPipStrip({
+              message: coinFeedback || 'Build exact change largest-first, then type the total cents.',
+              tone: coinTone,
+              ladder: pip.ladder,
+              hints: coinHints(),
+            })}
           </div>
 
           <div class="coin-keypad-col">
@@ -440,7 +498,7 @@ export function mountArena2ClockMarket(
       keypad.sync('[data-mount="clock-keypad"]', `read-${phaseIdx}`, () =>
         createTouchKeypad({
           label: 'Type Time (H:MM)',
-          placeholder: '4:15',
+          placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
           allowColon: true,
           submitLabel: 'Check Time',
@@ -455,6 +513,7 @@ export function mountArena2ClockMarket(
               sfx.playRewindShield();
               clockTone = 'warn';
               clockFeedback = `Check the short Hour hand first, then count by 5s around the rose minutes.`;
+              pip.ladder.recordMiss();
               ctx.updateState((s) => logClockSlip(s, expected, 'read'));
               slip('.clock-side-panel');
             }
@@ -469,7 +528,7 @@ export function mountArena2ClockMarket(
       keypad.sync('[data-mount="story-keypad"]', `story-${phaseIdx}`, () =>
         createTouchKeypad({
           label: 'Ending Time (H:MM)',
-          placeholder: '2:25',
+          placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
           allowColon: true,
           submitLabel: 'Check Answer',
@@ -484,6 +543,7 @@ export function mountArena2ClockMarket(
               sfx.playRewindShield();
               clockTone = 'warn';
               clockFeedback = `Rewind Shield: ${puzzle.hint}`;
+              pip.ladder.recordMiss();
               ctx.updateState((s) => logClockSlip(s, expected, 'story'));
               slip('.clock-side-panel');
             }
@@ -514,6 +574,7 @@ export function mountArena2ClockMarket(
                   ? `Your mat has ${actual}¢ — add more coins (biggest first) to reach ${ch.targetCents}¢.`
                   : `Your mat has ${actual}¢ — tap a coin on the mat to take some off.`;
               ctx.updateState((s) => logCoinSlip(s, 'total'));
+              pip.ladder.recordMiss();
               slip('.checkout-mat');
               return;
             }
@@ -521,12 +582,14 @@ export function mountArena2ClockMarket(
               sfx.playRewindShield();
               coinTone = 'warn';
               coinFeedback = `Your coins match! Recount 25s, 10s, 5s, 1s and enter the total.`;
+              pip.ladder.recordMiss();
               ctx.updateState((s) => logCoinSlip(s, 'total'));
               slip('.checkout-mat');
               return;
             }
             sfx.playGoldenCrit();
             ctx.awardGems(18, `Paid ${ch.targetCents}¢`);
+            pip.ladder.hideBubble();
             coinTone = 'good';
             coinFeedback = `Paid exactly ${ch.targetCents}¢ — thank you, shopper!`;
             solved = true;
@@ -567,6 +630,7 @@ export function mountArena2ClockMarket(
   };
 
   const render = () => {
+    pip.ladder.setPrompt(currentPipPrompt());
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const steps: FocusStepSpec[] = [
@@ -647,6 +711,39 @@ export function mountArena2ClockMarket(
   });
 
   kit.on('click', '[data-action="check-ampm"]', () => handleAmPmSubmit());
+
+  /** Hint 3 — First-Step Rescue: Pip does only the first step (the hour / the first big coin). */
+  const applyPipRescue = () => {
+    if (activeStage === '1' && clockPhase === 'read') {
+      const ch = data.readClocks[phaseIdx];
+      if (ch) keypad.current()?.setValue(`${((ch.hour - 1 + 12) % 12) + 1}:`);
+    } else if (activeStage === '1' && clockPhase === 'set') {
+      const ch = data.setClocks[phaseIdx];
+      if (ch) userHour = ch.targetHour;
+    } else if (activeStage === '1' && clockPhase === 'story') {
+      const puzzle = data.timeStories[phaseIdx];
+      if (puzzle) keypad.current()?.setValue(`${((puzzle.answerHour - 1 + 12) % 12) + 1}:`);
+    } else if (activeStage === '2') {
+      const ch = data.coinChallenges[coinIdx];
+      const v = ch ? biggestFittingCoin(ch.targetCents, getTraySum()) : null;
+      const coin = COIN_DEFS.find((c) => c.value === v);
+      if (coin) {
+        sfx.playCoinClink(coin.value);
+        trayCoins.push(coin.id);
+        coinOrderWarn = false;
+      }
+    }
+  };
+
+  // Ask Pip (zero penalty: never costs Gems, never reveals the answer)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy || currentPipPrompt() === null) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3) applyPipRescue();
+    render();
+  });
   kit.on('click', '[data-add-coin]', (btn) => handleAddCoin(btn.dataset.addCoin as CoinId));
 
   kit.on('click', '[data-remove-coin]', (btn) => {
@@ -694,6 +791,7 @@ export function mountArena2ClockMarket(
   return {
     destroy: () => {
       keypad.destroy();
+      pip.destroy();
       kit.destroy();
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);

@@ -9,6 +9,24 @@ import {
   type UniverseState,
 } from '../state/storage';
 import { VoxelBuilder, buildPropMesh, voxelSharedUniforms } from './voxelBuilder';
+import { isSlotSupported } from './blueprints';
+
+/** Max Ghost Blueprint hologram cubes shown at once (every blueprint has <= 22 slots). */
+export const MAX_HOLOGRAM_SLOTS = 32;
+
+/**
+ * Ghost Blueprint holograms ride in the SAME InstancedMesh as the placed blocks (0 new draw batches):
+ * instances [0, blocks) are solid, [blocks, blocks + holos) carry aHolo = 1 and render as a crisp
+ * screen-door "hologram" shell — glowing edges, dithered faces and a slow rising scanline — with
+ * no transparency sorting and no shadow (the shadow depth pass discards them too).
+ */
+const HOLO_VERTEX_DECL = `#include <common>
+attribute float aHolo;
+varying float vHolo;
+varying vec3 vHoloLocal;`;
+const HOLO_VERTEX_BODY = `#include <begin_vertex>
+vHolo = aHolo;
+vHoloLocal = position;`;
 
 export interface BuildBlockSpec {
   id: BuildBlockType;
@@ -257,7 +275,8 @@ export interface BuildPickHit {
 
 export class BuildTerrace3D {
   public readonly group = new THREE.Group();
-  public readonly drawCalls = 2; // 1 merged terrace deck + 1 InstancedMesh for all placed blocks
+  /** 1 merged terrace deck + 1 InstancedMesh for all placed blocks AND Ghost Blueprint holograms. */
+  public readonly drawCalls = 2;
 
   private readonly padMesh: THREE.Mesh;
   private readonly blocksMesh: THREE.InstancedMesh;
@@ -268,6 +287,13 @@ export class BuildTerrace3D {
   private readonly disposables: { dispose: () => void }[] = [];
 
   private blocks: PlacedBlock[] = [];
+  /** Active Ghost Blueprint target slots (all of them; filled ones are skipped when drawing). */
+  private blueprintSlots: PlacedBlock[] = [];
+  /** Hologram slots currently drawn, in instance order after the solid blocks. */
+  private holos: PlacedBlock[] = [];
+  private readonly holoAttr: THREE.InstancedBufferAttribute;
+  private readonly holoUniforms = { uHoloTime: { value: 0 }, uHoloPulse: { value: 0 } };
+  private holoPulse = 0;
   private popTimers = new Map<string, number>();
   private buildMode = false;
   private hoveredHit: BuildPickHit | null = null;
@@ -358,18 +384,61 @@ export class BuildTerrace3D {
       emissiveIntensity: 0.28,
     });
     // Multiply emissive by diffuseColor.rgb * uGlowScale AFTER #include <color_fragment> so every block glows in its true hue!
+    const half = (BLOCK_SIZE * 0.96) / 2;
     blockMat.onBeforeCompile = (shader) => {
       shader.uniforms.uGlowScale = voxelSharedUniforms.uGlowScale;
+      shader.uniforms.uHoloTime = this.holoUniforms.uHoloTime;
+      shader.uniforms.uHoloPulse = this.holoUniforms.uHoloPulse;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', HOLO_VERTEX_DECL)
+        .replace('#include <begin_vertex>', HOLO_VERTEX_BODY);
       shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform float uGlowScale;')
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uGlowScale;
+          uniform float uHoloTime;
+          uniform float uHoloPulse;
+          varying float vHolo;
+          varying vec3 vHoloLocal;`,
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          if (vHolo > 0.5) {
+            vec3 a = abs(vHoloLocal) / ${half.toFixed(4)};
+            float edge = step(1.5, step(0.84, a.x) + step(0.84, a.y) + step(0.84, a.z));
+            vec2 px = floor(gl_FragCoord.xy / 2.0);
+            float checker = mod(px.x + px.y, 2.0);
+            float scan = step(0.42, fract(vHoloLocal.y * 7.0 - uHoloTime * 0.7));
+            if (edge < 0.5 && (checker < 0.5 || scan < 0.5)) discard;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), 0.3 + 0.4 * edge);
+          }`,
+        )
         .replace(
           '#include <emissivemap_fragment>',
           `#include <emissivemap_fragment>
-          totalEmissiveRadiance *= diffuseColor.rgb * uGlowScale;`,
+          totalEmissiveRadiance *= diffuseColor.rgb * uGlowScale;
+          if (vHolo > 0.5) totalEmissiveRadiance *= 2.4 + 1.8 * uHoloPulse + 0.45 * sin(uHoloTime * 2.6);`,
         );
     };
-    blockMat.customProgramCacheKey = () => 'build-terrace-crystal-glow';
-    this.blocksMesh = new THREE.InstancedMesh(blockGeo, blockMat, MAX_PLACED_BLOCKS);
+    blockMat.customProgramCacheKey = () => 'build-terrace-crystal-glow-holo';
+    this.blocksMesh = new THREE.InstancedMesh(blockGeo, blockMat, MAX_PLACED_BLOCKS + MAX_HOLOGRAM_SLOTS);
+    this.holoAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PLACED_BLOCKS + MAX_HOLOGRAM_SLOTS), 1);
+    blockGeo.setAttribute('aHolo', this.holoAttr);
+    // Shadow pass: solid blocks cast, holograms never do
+    const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+    depthMat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', HOLO_VERTEX_DECL)
+        .replace('#include <begin_vertex>', HOLO_VERTEX_BODY);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying float vHolo;')
+        .replace('#include <clipping_planes_fragment>', 'if (vHolo > 0.5) discard;\n#include <clipping_planes_fragment>');
+    };
+    depthMat.customProgramCacheKey = () => 'build-terrace-holo-depth';
+    this.blocksMesh.customDepthMaterial = depthMat;
+    this.disposables.push(depthMat);
     this.blocksMesh.name = 'build-terrace-blocks';
     this.blocksMesh.count = 0;
     this.blocksMesh.castShadow = ultra;
@@ -458,6 +527,24 @@ export class BuildTerrace3D {
       this.hoveredHit = null;
       this.ghostWire.visible = false;
     }
+    // Holograms only glow while she is building (the Hub view stays clean)
+    this.rebuildInstances();
+  }
+
+  /** Sets the Ghost Blueprint target slots (empty = Free Build). */
+  public setBlueprintSlots(slots: readonly PlacedBlock[]): void {
+    this.blueprintSlots = slots.slice(0, MAX_HOLOGRAM_SLOTS).map((b) => ({ ...b }));
+    this.rebuildInstances();
+  }
+
+  /** Hologram cubes currently drawn (unfilled slots, Build Mode only). */
+  public getHologramSlots(): readonly PlacedBlock[] {
+    return this.holos;
+  }
+
+  /** Brief glow surge across the holograms when a block snaps into a slot (bigger on completion). */
+  public pulseBlueprint(complete = false): void {
+    this.holoPulse = complete ? 2 : 1;
   }
 
   public syncBlocks(nextBlocks: readonly PlacedBlock[]): void {
@@ -492,13 +579,35 @@ export class BuildTerrace3D {
       this.blocksMesh.setMatrixAt(i, o.matrix);
       this.blocksMesh.setColorAt(i, this.tmpColor.setHex(BLOCK_HEX_MAP[b.type] ?? 0xa855f7));
     }
-    this.blocksMesh.count = this.blocks.length;
+    for (let i = 0; i < this.blocks.length; i++) this.holoAttr.setX(i, 0);
+
+    // Ghost Blueprint holograms: the still-empty slots, appended after the solid blocks
+    const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
+    this.holos = this.buildMode
+      ? this.blueprintSlots.filter((b) => !occupied.has(`${b.x},${b.y},${b.z}`)).slice(0, MAX_HOLOGRAM_SLOTS)
+      : [];
+    o.scale.setScalar(0.94);
+    for (let j = 0; j < this.holos.length; j++) {
+      const h = this.holos[j];
+      const idx = this.blocks.length + j;
+      this.cellToWorld(h.x, h.y, h.z, o.position);
+      o.updateMatrix();
+      this.blocksMesh.setMatrixAt(idx, o.matrix);
+      this.blocksMesh.setColorAt(idx, this.tmpColor.setHex(BLOCK_HEX_MAP[h.type] ?? 0xa855f7));
+      this.holoAttr.setX(idx, 1);
+    }
+    this.holoAttr.needsUpdate = true;
+
+    this.blocksMesh.count = this.blocks.length + this.holos.length;
     this.blocksMesh.instanceMatrix.needsUpdate = true;
     if (this.blocksMesh.instanceColor) this.blocksMesh.instanceColor.needsUpdate = true;
     this.blocksMesh.computeBoundingSphere();
   }
 
   public update(dt: number, elapsed: number): void {
+    this.holoUniforms.uHoloTime.value = elapsed;
+    if (this.holoPulse > 0) this.holoPulse = Math.max(0, this.holoPulse - dt * 2.2);
+    this.holoUniforms.uHoloPulse.value = this.holoPulse;
     if (this.popTimers.size > 0) {
       for (const [key, t] of Array.from(this.popTimers.entries())) {
         const next = t + dt;
@@ -521,13 +630,30 @@ export class BuildTerrace3D {
   public pickCell(raycaster: THREE.Raycaster, mode: 'place' | 'mine'): BuildPickHit | null {
     const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
     const targets: THREE.Object3D[] = [];
-    if (this.blocks.length > 0) targets.push(this.blocksMesh);
+    if (this.blocksMesh.count > 0) targets.push(this.blocksMesh);
     if (mode === 'place') targets.push(this.padCollider);
 
     const hits = raycaster.intersectObjects(targets, false);
-    if (hits.length === 0) return null;
+    for (const hit of hits) {
+      if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number' && hit.instanceId >= this.blocks.length) {
+        // A glowing hologram slot: tap it to fill it directly (when it rests on the deck or a block)
+        if (mode !== 'place') continue;
+        const slot = this.holos[hit.instanceId - this.blocks.length];
+        if (slot && !occupied.has(`${slot.x},${slot.y},${slot.z}`) && isSlotSupported(slot, this.blocks)) {
+          return { kind: 'place', x: slot.x, y: slot.y, z: slot.z };
+        }
+        continue;
+      }
+      return this.resolveSolidHit(hit, mode, occupied);
+    }
+    return null;
+  }
 
-    const hit = hits[0];
+  private resolveSolidHit(
+    hit: THREE.Intersection,
+    mode: 'place' | 'mine',
+    occupied: ReadonlySet<string>,
+  ): BuildPickHit | null {
     if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number') {
       const b = this.blocks[hit.instanceId];
       if (!b) return null;

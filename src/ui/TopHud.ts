@@ -2,6 +2,7 @@ import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import type { WeeklyCartridge } from '../weeks/types';
 import { BUILD_BLOCK_CATALOG } from '../world/buildTerrace';
+import { BLUEPRINTS, BUILD_PLAN_IDS, type BuildPlanId } from '../world/blueprints';
 import { captureFocusSelector, restoreFocusSelector } from './focusChrome';
 import { icon } from './icons';
 
@@ -14,6 +15,12 @@ export interface TopHudCallbacks {
     tool: 'place' | 'mine';
     canUndo: boolean;
     placedCount: number;
+    /** Pass 5B Builder's Wing: Free Build or the active Ghost Blueprint. */
+    plan?: BuildPlanId;
+    planProgress?: { filled: number; total: number } | null;
+    completedPlans?: readonly string[];
+    /** Warm homework-fuel nudge (out of blocks with a blueprint unfinished). */
+    fuelNudge?: { text: string } | null;
   };
   onToggleSky: () => void;
   onToggleSfx: () => void;
@@ -23,6 +30,8 @@ export interface TopHudCallbacks {
   onSetBuildTool: (tool: 'place' | 'mine') => void;
   onUndoBuild: () => void;
   onClearBuild: () => void;
+  onSelectBuildPlan?: (plan: BuildPlanId) => void;
+  onFuelNudge?: () => void;
   onOpenShop: () => void;
   onOpenChapters: () => void;
   onOpenSettings: () => void;
@@ -147,7 +156,38 @@ export class TopHudController {
     if (build.active) {
       this.dockEl.className = 'floating-dock build-hotbar';
       this.dockEl.setAttribute('aria-label', '3D Build Hotbar');
+      const plan = build.plan ?? 'free';
+      const done = build.completedPlans ?? [];
+      const planLabel = plan === 'free' ? 'Free Build' : BLUEPRINTS[plan].label;
+      const progress = build.planProgress;
+      const statusHtml = build.fuelNudge
+        ? `<button type="button" class="plan-fuel-nudge" data-build-action="fuel" aria-label="${build.fuelNudge.text}">
+            <span class="pbn-face" aria-hidden="true">${icon('sparkle', 14, 'icon-gold')}</span>
+            <span>${build.fuelNudge.text}</span>
+          </button>`
+        : progress
+          ? `<span class="plan-progress tabular-num ${progress.filled >= progress.total ? 'is-complete' : ''}" role="status">
+              ${progress.filled >= progress.total ? icon('check', 14, 'icon-gold') : icon('cube', 14, 'icon-amethyst')}
+              <span>${planLabel} &middot; <strong>${progress.filled} / ${progress.total}</strong> blocks</span>
+            </span>`
+          : `<span class="plan-progress is-free" role="status">${icon('sparkle', 14, 'icon-amethyst')}<span>Free Build &middot; your own ideas!</span></span>`;
       this.dockEl.innerHTML = `
+        <div class="hotbar-plan-row">
+          <div class="plan-pills" role="radiogroup" aria-label="Builder's Wing Blueprint">
+            ${BUILD_PLAN_IDS.map((id) => {
+              const label = id === 'free' ? 'Free Build' : BLUEPRINTS[id].short;
+              const full = id === 'free' ? 'Free Build' : BLUEPRINTS[id].label;
+              const badge = id !== 'free' && done.includes(id);
+              return `
+              <button type="button" class="plan-pill ${plan === id ? 'selected' : ''} ${badge ? 'has-badge' : ''}" data-build-plan="${id}" role="radio" aria-checked="${plan === id ? 'true' : 'false'}" aria-label="${full}${badge ? ' (completed)' : ''}" title="${full}">
+                ${badge ? icon('starFilled', 12, 'icon-gold') : ''}
+                <span>${label}</span>
+              </button>`;
+            }).join('')}
+          </div>
+          ${statusHtml}
+        </div>
+
         <div class="hotbar-top-row">
           <div class="hotbar-inventory" title="Blocks Available to Place">
             ${icon('cube', 15, 'icon-amethyst')}
@@ -309,6 +349,18 @@ export class TopHudController {
       if (this.clearArmTimer !== null) window.clearTimeout(this.clearArmTimer);
       sfx.playSparkle();
       this.cb.onClearBuild();
+    });
+
+    this.dockEl.querySelectorAll<HTMLButtonElement>('[data-build-plan]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sfx.playTap();
+        this.cb.onSelectBuildPlan?.(btn.dataset.buildPlan as BuildPlanId);
+      });
+    });
+
+    this.dockEl.querySelector('[data-build-action="fuel"]')?.addEventListener('click', () => {
+      sfx.playTap();
+      this.cb.onFuelNudge?.();
     });
 
     this.dockEl.querySelector('[data-build-action="done"]')?.addEventListener('click', () => {

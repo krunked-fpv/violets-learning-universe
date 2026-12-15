@@ -1,6 +1,17 @@
 import { sfx } from '../audio/sfx';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
+import {
+  creatureHints,
+  grammarFrames,
+  grammarHints,
+  insectBuildHints,
+  insectNextStep,
+  insectRescueAllowed,
+  pairHints,
+  wrongChoiceToClose,
+} from './pipHints';
 import { BEAT_MS, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -48,6 +59,25 @@ export function mountArena4InsectDome(
   let timerSec = 300;
   let timerRunning = false;
   let timerInterval: number | null = null;
+
+  // "Ask Pip" 3-step hint ladder (resets on every new prompt)
+  const pip = attachPipCoach(container, () => render());
+  /** Hint 3 on the Grammar Block-Bridge: one pillar that does not fit, gently closed. */
+  let closedGram: string | null = null;
+  const GRAM_ORDER = ['noun', 'verb', 'adjective'] as const;
+  const currentPipPrompt = (): string | null => {
+    if (activeStage === '1') {
+      if (grammarIdx < data.grammarWords.length) return `gram-${grammarIdx}`;
+      if (pairIdx < data.wordPairs.length) return `pair-${pairIdx}`;
+      return null;
+    }
+    if (activeStage === '2') {
+      if (!insectBuilt) return 'insect-build';
+      return data.creatures[creatureIdx] ? `scan-${creatureIdx}` : null;
+    }
+    return null;
+  };
+  const insectState = () => ({ parts: placedParts, legs: thoraxLegs, antennae: antennaeCount });
 
   const stopTimer = () => {
     if (timerInterval !== null) {
@@ -125,14 +155,26 @@ export function mountArena4InsectDome(
           <div class="ore-stage-box ${solved ? 'is-solved' : ''}">
             <div class="ore-crystal-block glide-in" data-pk="gram-${grammarIdx}">
               <span class="ore-word">${w.word}</span>
+              ${
+                pip.ladder.level >= 2
+                  ? `<span class="pip-frames" aria-label="Test sentences">${grammarFrames(w)
+                      .map((f) => `<span class="pip-frame-chip">${f}</span>`)
+                      .join('')}</span>`
+                  : ''
+              }
             </div>
-            <div class="feedback-banner tone-${grammarTone}">${grammarFeedback || 'Pick the matching grammar pillar.'}</div>
+            ${renderPipStrip({
+              message: grammarFeedback || 'Pick the matching grammar pillar.',
+              tone: grammarTone,
+              ladder: pip.ladder,
+              hints: grammarHints(w),
+            })}
           </div>
 
           <div class="hopper-row">
-            <button type="button" class="hopper-btn pat-au" data-gram="noun"><strong>NOUN</strong><small>Person, Place, Thing</small></button>
-            <button type="button" class="hopper-btn pat-aw" data-gram="verb"><strong>VERB</strong><small>Action Word</small></button>
-            <button type="button" class="hopper-btn pat-augh" data-gram="adjective"><strong>ADJECTIVE</strong><small>Describes a Noun</small></button>
+            <button type="button" class="hopper-btn pat-au ${closedGram === 'noun' ? 'is-pip-closed' : ''}" data-gram="noun" ${closedGram === 'noun' ? 'disabled' : ''}><strong>NOUN</strong><small>Person, Place, Thing</small></button>
+            <button type="button" class="hopper-btn pat-aw ${closedGram === 'verb' ? 'is-pip-closed' : ''}" data-gram="verb" ${closedGram === 'verb' ? 'disabled' : ''}><strong>VERB</strong><small>Action Word</small></button>
+            <button type="button" class="hopper-btn pat-augh ${closedGram === 'adjective' ? 'is-pip-closed' : ''}" data-gram="adjective" ${closedGram === 'adjective' ? 'disabled' : ''}><strong>ADJECTIVE</strong><small>Describes a Noun</small></button>
           </div>
         </div>
       `;
@@ -148,12 +190,17 @@ export function mountArena4InsectDome(
           </div>
 
           <div class="pair-stage-box ${solved ? 'is-solved' : ''}">
-            <div class="pair-pills glide-in" data-pk="pair-${pairIdx}">
+            <div class="pair-pills glide-in ${pip.ladder.level >= 2 ? 'is-pip-lit' : ''}" data-pk="pair-${pairIdx}">
               <span class="pair-chip">${pair.left}</span>
               <span class="pair-vs">&harr;</span>
               <span class="pair-chip">${pair.right}</span>
             </div>
-            <div class="feedback-banner tone-${grammarTone}">${grammarFeedback || 'Pick Synonym Twins or Antonym Opposites.'}</div>
+            ${renderPipStrip({
+              message: grammarFeedback || 'Pick Synonym Twins or Antonym Opposites.',
+              tone: grammarTone,
+              ladder: pip.ladder,
+              hints: pairHints(pair),
+            })}
             <div class="lever-row">
               <button type="button" class="lever-btn active-am" data-pair-ans="synonym">
                 <strong>SYNONYM TWINS</strong>
@@ -185,6 +232,7 @@ export function mountArena4InsectDome(
 
   const renderStage2 = (): string => {
     if (!insectBuilt) {
+      const pipNext = pip.ladder.level >= 2 ? insectNextStep(insectState()) : null;
       return `
         <div class="studio-card" data-pk="s2-build">
           <div class="studio-head">
@@ -203,7 +251,7 @@ export function mountArena4InsectDome(
             </div>
 
             <div class="insect-parts-col">
-              <div class="parts-group">
+              <div class="parts-group ${pipNext === 'body' ? 'is-pip-target' : ''}">
                 <div class="card-tag">1. BODY PARTS</div>
                 <div class="row-actions">
                   <button type="button" class="pill-btn ${placedParts.has('head') ? 'gold' : 'primary'}" data-snap-part="head">${placedParts.has('head') ? `${icon('check', 14)} Head` : '+ Head'}</button>
@@ -212,7 +260,7 @@ export function mountArena4InsectDome(
                 </div>
               </div>
 
-              <div class="parts-group">
+              <div class="parts-group ${pipNext === 'legs' ? 'is-pip-target' : ''}">
                 <div class="card-tag">2. WHERE DO THE 6 LEGS CONNECT?</div>
                 <div class="row-actions">
                   <button type="button" class="pill-btn secondary" data-leg-target="head">Head</button>
@@ -221,14 +269,19 @@ export function mountArena4InsectDome(
                 </div>
               </div>
 
-              <div class="parts-group">
+              <div class="parts-group ${pipNext === 'antennae' ? 'is-pip-target' : ''}">
                 <div class="card-tag">3. SENSORY ANTENNAE</div>
                 <div class="row-actions">
                   <button type="button" class="pill-btn primary" data-action="add-antennae">+ Antenna to Head (${antennaeCount}/2)</button>
                 </div>
               </div>
 
-              <div class="feedback-banner tone-${insectTone}">${insectFeedback || 'Build a complete 6-legged insect!'}</div>
+              ${renderPipStrip({
+                message: insectFeedback || 'Build a complete 6-legged insect!',
+                tone: insectTone,
+                ladder: pip.ladder,
+                hints: insectBuildHints(insectState()),
+              })}
             </div>
           </div>
         </div>
@@ -261,12 +314,17 @@ export function mountArena4InsectDome(
         <div class="creature-scan-card glide-in ${solved ? 'is-solved' : ''}" data-pk="cr-${creatureIdx}">
           <div class="creature-emblem">${icon('bug', 36)}</div>
           <h4>${cr.name}</h4>
-          <div class="creature-stats tabular-num">
+          <div class="creature-stats tabular-num ${pip.ladder.level >= 2 ? 'is-pip-lit' : ''}">
             <span class="stat-pill">Body Parts: <strong>${cr.bodyParts}</strong></span>
             <span class="stat-pill">Legs: <strong>${cr.legs}</strong></span>
             <span class="stat-pill">Habitat: <strong>${cr.habitat}</strong></span>
           </div>
-          <div class="feedback-banner tone-${insectTone}">${insectFeedback || 'Scientist rule: 3 body parts + 6 thorax legs = True Insect.'}</div>
+          ${renderPipStrip({
+            message: insectFeedback || 'Scientist rule: 3 body parts + 6 thorax legs = True Insect.',
+            tone: insectTone,
+            ladder: pip.ladder,
+            hints: creatureHints(cr),
+          })}
           <div class="lever-row">
             <button type="button" class="lever-btn active-am" data-scan-ans="true">
               <strong>TRUE INSECT</strong>
@@ -360,6 +418,7 @@ export function mountArena4InsectDome(
   };
 
   const render = () => {
+    if (pip.ladder.setPrompt(currentPipPrompt())) closedGram = null;
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const s3 = isStage3Done();
@@ -442,7 +501,9 @@ export function mountArena4InsectDome(
   kit.on('click', '[data-gram]', (btn) => {
     const w = data.grammarWords[grammarIdx];
     if (!w || kit.beat.busy) return;
+    if (btn.dataset.gram === closedGram) return;
     if (btn.dataset.gram === w.category) {
+      pip.ladder.hideBubble();
       sfx.playCrystalForge();
       ctx.awardGems(6, `Grammar: ${w.word}`);
       grammarTone = 'good';
@@ -455,6 +516,7 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       grammarTone = 'warn';
       grammarFeedback = `Rewind Shield: ${w.hint}`;
+      pip.ladder.recordMiss();
       slipWithBeat('.ore-stage-box');
     }
   });
@@ -463,6 +525,7 @@ export function mountArena4InsectDome(
     const pair = data.wordPairs[pairIdx];
     if (!pair || kit.beat.busy) return;
     if (btn.dataset.pairAns === pair.relation) {
+      pip.ladder.hideBubble();
       sfx.playGoldenCrit();
       ctx.awardGems(8, `Pair: ${pair.left}/${pair.right}`);
       grammarTone = 'good';
@@ -489,6 +552,7 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       grammarTone = 'warn';
       grammarFeedback = `Compare "${pair.left}" and "${pair.right}" — same or opposite?`;
+      pip.ladder.recordMiss();
       slipWithBeat('.pair-stage-box');
     }
   });
@@ -511,6 +575,7 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       insectTone = 'warn';
       insectFeedback = 'Snap on the middle Thorax first.';
+      pip.ladder.recordMiss();
       slipWithBeat('.insect-parts-col');
       return;
     }
@@ -518,6 +583,7 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       insectTone = 'warn';
       insectFeedback = `Insect legs never attach to the ${target} — all 6 legs connect to the Thorax!`;
+      pip.ladder.recordMiss();
       slipWithBeat('.insect-parts-col');
       return;
     }
@@ -536,6 +602,7 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       insectTone = 'warn';
       insectFeedback = 'Snap on the Head first for the antennae.';
+      pip.ladder.recordMiss();
       slipWithBeat('.insect-parts-col');
       return;
     }
@@ -553,6 +620,7 @@ export function mountArena4InsectDome(
     if (!cr || kit.beat.busy) return;
     const guess = btn.dataset.scanAns === 'true';
     if (guess === cr.isInsect) {
+      pip.ladder.hideBubble();
       sfx.playGoldenCrit();
       ctx.awardGems(12, `Scanned ${cr.name}`);
       insectTone = 'good';
@@ -579,8 +647,44 @@ export function mountArena4InsectDome(
       sfx.playSoftBoing();
       insectTone = 'warn';
       insectFeedback = `${cr.name} has ${cr.bodyParts} body parts and ${cr.legs} legs. True insects have 3 parts and 6 legs.`;
+      pip.ladder.recordMiss();
       slipWithBeat('.creature-scan-card .lever-row');
     }
+  });
+
+  /** Hint 3 — First-Step Rescue: Pip does only the first step; Violet finishes the win. */
+  const applyPipRescue = () => {
+    if (activeStage === '1' && grammarIdx < data.grammarWords.length) {
+      const w = data.grammarWords[grammarIdx];
+      const idx = wrongChoiceToClose(GRAM_ORDER.indexOf(w.category), GRAM_ORDER.length, grammarIdx);
+      closedGram = GRAM_ORDER[idx] ?? null;
+    } else if (activeStage === '2' && !insectBuilt && insectRescueAllowed(insectState())) {
+      const next = insectNextStep(insectState());
+      if (next === 'body') {
+        const part = (['head', 'thorax', 'abdomen'] as const).find((p) => !placedParts.has(p));
+        if (part) {
+          sfx.playBlockPlace('amethyst');
+          placedParts.add(part);
+        }
+      } else if (next === 'legs') {
+        sfx.playSparkle();
+        thoraxLegs = Math.min(6, thoraxLegs + 2);
+      } else if (antennaeCount < 2) {
+        sfx.playSparkle();
+        antennaeCount++;
+      }
+      checkInsectComplete();
+    }
+  };
+
+  // Ask Pip (zero penalty: never costs Gems, never reveals the answer)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy || currentPipPrompt() === null) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3) applyPipRescue();
+    render();
   });
 
   kit.on('click', '[data-action="spin-wheel"]', () => {
@@ -665,6 +769,7 @@ export function mountArena4InsectDome(
   return {
     destroy: () => {
       stopTimer();
+      pip.destroy();
       kit.destroy();
     },
   };

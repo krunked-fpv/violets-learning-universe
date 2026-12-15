@@ -2,6 +2,9 @@ import { sfx } from '../audio/sfx';
 import { MOSAIC_PALETTE } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon, petPortrait, type IconName } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
+import type { ReadingPassage } from '../weeks/types';
+import { findClueSentence, readingHints, splitSentences, wrongChoiceToClose } from './pipHints';
 import { BEAT_MS, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -124,6 +127,35 @@ export function mountArena5CozyCabin(
 
   const onWindowPointerUp = () => {
     painting = false;
+  };
+
+  // "Ask Pip" 3-step hint ladder on the Reading Stage (resets on every new question)
+  const pip = attachPipCoach(container, () => render());
+  /** The question Pip is helping with (the one she last tried, else the first unanswered). */
+  let pipQuestionId: string | null = null;
+  /** Hint 3: one choice that does not fit, gently closed. */
+  let closedChoice: { qId: string; idx: number } | null = null;
+  const pipQuestion = (): ReadingPassage['questions'][number] | null => {
+    if (activeStage !== '1') return null;
+    const pas = data.passages[passageIdx];
+    if (!pas) return null;
+    const open = pas.questions.filter((q) => !answeredQuestions.has(q.id));
+    return open.find((q) => q.id === pipQuestionId) ?? open[0] ?? null;
+  };
+  const currentPipPrompt = (): string | null => {
+    const q = pipQuestion();
+    return q ? `read-${passageIdx}-${q.id}` : null;
+  };
+  /** Passage paragraph with the clue sentence softly lit (Hint 2). */
+  const renderParagraph = (pas: ReadingPassage, pIdx: number): string => {
+    const q = pip.ladder.level >= 2 ? pipQuestion() : null;
+    const clue = q ? findClueSentence(pas, q.id) : null;
+    const para = pas.paragraphs[pIdx];
+    if (!clue || clue.paragraph !== pIdx) return `<p>${highlightQuotes(para)}</p>`;
+    const marked = splitSentences(para)
+      .map((sentence, i) => (i === clue.sentence ? `\u0001${sentence}\u0002` : sentence))
+      .join(' ');
+    return `<p>${highlightQuotes(marked).replace('\u0001', '<mark class="pip-clue-sentence">').replace('\u0002', '</mark>')}</p>`;
   };
   window.addEventListener('pointerup', onWindowPointerUp);
   window.addEventListener('pointercancel', onWindowPointerUp);
@@ -294,7 +326,7 @@ export function mountArena5CozyCabin(
 
         <article class="passage-box glide-in" data-pk="passage-${passageIdx}">
           <h4>${p.title}</h4>
-          ${p.paragraphs.map((para) => `<p>${highlightQuotes(para)}</p>`).join('')}
+          ${p.paragraphs.map((_para, pIdx) => renderParagraph(p, pIdx)).join('')}
         </article>
         </div>
 
@@ -312,7 +344,7 @@ export function mountArena5CozyCabin(
                 ${q.choices
                   .map(
                     (c, ci) => `
-                  <button type="button" class="comp-choice-btn" data-q-id="${q.id}" data-choice="${ci}">${c}</button>
+                  <button type="button" class="comp-choice-btn ${closedChoice?.qId === q.id && closedChoice.idx === ci ? 'is-pip-closed' : ''}" data-q-id="${q.id}" data-choice="${ci}" ${closedChoice?.qId === q.id && closedChoice.idx === ci ? 'disabled' : ''}>${c}</button>
                 `,
                   )
                   .join('')}
@@ -326,7 +358,13 @@ export function mountArena5CozyCabin(
         </div>
 
         <div class="stage-footer reading-footer">
-          <div class="feedback-banner footer-feedback tone-${readingTone}" role="status">${readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.'}</div>
+          ${renderPipStrip({
+            message: readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.',
+            tone: readingTone,
+            ladder: pip.ladder,
+            hints: pipQuestion() ? readingHints() : null,
+            extraClass: 'footer-feedback',
+          })}
           <span class="tabular-num">Mastered: <strong>${answeredQuestions.size} / 4</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
@@ -485,6 +523,7 @@ export function mountArena5CozyCabin(
 
   const render = () => {
     if (destroyed) return;
+    if (pip.ladder.setPrompt(currentPipPrompt())) closedChoice = null;
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const s3 = isStage3Done();
@@ -553,7 +592,12 @@ export function mountArena5CozyCabin(
     const pas = data.passages[passageIdx];
     const q = pas?.questions.find((item) => item.id === qId);
     if (!q || answeredQuestions.has(q.id)) return;
+    if (pipQuestionId !== q.id) {
+      pipQuestionId = q.id;
+      if (pip.ladder.setPrompt(currentPipPrompt())) closedChoice = null;
+    }
     if (ci === q.correctIndex) {
+      pip.ladder.hideBubble();
       sfx.playGoldenCrit();
       answeredQuestions.add(q.id);
       ctx.awardGems(10, 'Reading Comprehension');
@@ -583,10 +627,25 @@ export function mountArena5CozyCabin(
       sfx.playSoftBoing();
       readingTone = 'warn';
       readingFeedback = `Rewind Shield: ${q.hint}`;
+      pip.ladder.recordMiss();
       kit.beat.run(BEAT_MS.slip);
       render();
       replayClass(btn.closest('.comp-q-card'), 'wobble');
     }
+  });
+
+  // Ask Pip (zero penalty: never costs Gems, never reveals the answer)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy) return;
+    const q = pipQuestion();
+    if (!q) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3) {
+      closedChoice = { qId: q.id, idx: wrongChoiceToClose(q.correctIndex, q.choices.length, passageIdx) };
+    }
+    render();
   });
 
   kit.on('change', '[data-op]', (el) => {
@@ -732,6 +791,7 @@ export function mountArena5CozyCabin(
     destroy: () => {
       destroyed = true;
       stopMic();
+      pip.destroy();
       kit.destroy();
       window.removeEventListener('pointerup', onWindowPointerUp);
       window.removeEventListener('pointercancel', onWindowPointerUp);

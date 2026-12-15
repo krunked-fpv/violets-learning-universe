@@ -3,7 +3,9 @@ import { voiceEngine } from '../audio/voiceEngine';
 import { logSpellingSlip } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import type { AwPattern, SpellingWord } from '../weeks/types';
+import { forgeHints, letterSkeleton, oreSorterHints, wrongChoiceToClose } from './pipHints';
 import { BEAT_MS, createStudio, replayClass, shuffleNoTriples } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -102,6 +104,47 @@ export function mountArena1AnvilForge(
   let forgeTone: 'neutral' | 'good' | 'warn' = 'neutral';
   let forgeSolving = false;
 
+  // "Ask Pip" 3-step hint ladder (resets on every new prompt)
+  const pip = attachPipCoach(container, () => render());
+  /** Hint 3 on the Ore Sorter: one hopper that does not fit, gently closed. */
+  let closedHopper: AwPattern | null = null;
+
+  const currentPipPrompt = (): string | null => {
+    if (activeStage === '2' && sorterQueue[0]) return `sorter-${sorterTurn}`;
+    if (activeStage === '3' && forgeQueue[0]) return `forge-${forgeTurn}`;
+    return null;
+  };
+
+  /** Hint 3 — First-Step Rescue: Pip does just the first step, then quietly re-queues the card. */
+  const applyPipRescue = () => {
+    if (activeStage === '2') {
+      const card = sorterQueue[0];
+      if (!card) return;
+      const order: AwPattern[] = ['au', 'aw', 'augh'];
+      const idx = wrongChoiceToClose(order.indexOf(card.word.pattern), order.length, sorterTurn);
+      closedHopper = order[idx] ?? null;
+      card.missedThisCard = true; // friendly 2-turn comeback for a solo try
+    } else if (activeStage === '3') {
+      const card = forgeQueue[0];
+      if (!card) return;
+      typedLetters = card.word.word.charAt(0).toLowerCase();
+      card.missedThisCard = true;
+    }
+  };
+
+  const renderSkeleton = (word: SpellingWord, typed: string, cls: string): string => {
+    const slots = letterSkeleton(word);
+    const extra = typed.length > slots.length ? Array.from(typed.slice(slots.length)) : [];
+    return `
+      <span class="letter-skeleton ${cls}" aria-label="${slots.length} letter boxes">
+        ${slots
+          .map((slot, i) => `<span class="skel-box ${slot.team ? 'is-team' : ''} ${typed[i] ? 'is-filled' : ''}">${typed[i] ?? ''}</span>`)
+          .join('')}
+        ${extra.map((ch) => `<span class="skel-box is-extra">${ch}</span>`).join('')}
+      </span>
+    `;
+  };
+
   const clearArmTimers = () => {
     armTimers.forEach((id) => window.clearTimeout(id));
     armTimers = [];
@@ -192,7 +235,9 @@ export function mountArena1AnvilForge(
     if (!card || kit.beat.busy) return;
     const elapsedMs = performance.now() - sorterCardShownAt;
 
+    if (closedHopper === choice) return;
     if (choice === card.word.pattern) {
+      pip.ladder.hideBubble();
       const goldenCrit = elapsedMs >= 800 && !card.missedThisCard;
       if (card.missedThisCard) {
         sorterTone = 'good';
@@ -234,6 +279,7 @@ export function mountArena1AnvilForge(
     // Wrong hopper -> gentle boing, zero-spoiler Rewind Shield + Coach Radar log, short calm pause
     sfx.playSoftBoing();
     card.missedThisCard = true;
+    pip.ladder.recordMiss();
     sorterTone = 'warn';
     sorterFeedback = `Rewind Shield: ${card.word.nonSpoilerHint}`;
     ctx.updateState((s) => logSpellingSlip(s, card.word.word, card.word.pattern, false));
@@ -256,6 +302,7 @@ export function mountArena1AnvilForge(
 
     const target = card.word.word.toLowerCase();
     if (attempt === target) {
+      pip.ladder.hideBubble();
       if (card.missedThisCard) {
         sfx.playAnvilStrike();
         forgeTone = 'good';
@@ -306,6 +353,7 @@ export function mountArena1AnvilForge(
     // Wrong spelling -> zero-spoiler coaching + c-vs-k detection + Coach Radar + mandatory 2-turn re-queue
     sfx.playSoftBoing();
     card.missedThisCard = true;
+    pip.ladder.recordMiss();
     forgeTone = 'warn';
 
     const cVsKSlip =
@@ -469,6 +517,7 @@ export function mountArena1AnvilForge(
               ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
               <div class="ore-crystal-block">
                 <span class="ore-word" data-role="ore-word">${card.word.word}</span>
+                ${pip.ladder.level >= 2 ? renderSkeleton(card.word, '', 'is-compact') : ''}
                 <button type="button" class="pill-btn secondary" data-action="speak-sorter">
                   ${icon('volume', 15)}
                   <span>Hear</span>
@@ -477,7 +526,12 @@ export function mountArena1AnvilForge(
               <span class="forge-sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
             </div>
           </div>
-          <div class="feedback-banner tone-${sorterTone}">${sorterFeedback || 'Pick the /aw/ crystal team for this word.'}</div>
+          ${renderPipStrip({
+            message: sorterFeedback || 'Pick the /aw/ crystal team for this word.',
+            tone: sorterTone,
+            ladder: pip.ladder,
+            hints: oreSorterHints(card.word),
+          })}
         </div>
 
         <div class="hopper-row">
@@ -490,7 +544,7 @@ export function mountArena1AnvilForge(
           )
             .map(
               ([pat, label, hint]) => `
-            <button type="button" class="hopper-btn pat-${pat} ${sorterForging === pat ? 'is-chosen' : ''}" data-hopper="${pat}" ${forging ? 'aria-disabled="true"' : ''}>
+            <button type="button" class="hopper-btn pat-${pat} ${sorterForging === pat ? 'is-chosen' : ''} ${closedHopper === pat ? 'is-pip-closed' : ''}" data-hopper="${pat}" ${forging ? 'aria-disabled="true"' : ''} ${closedHopper === pat ? 'disabled' : ''}>
               <strong>${label}</strong>
               <small>${hint}</small>
             </button>
@@ -548,16 +602,23 @@ export function mountArena1AnvilForge(
             <p class="sentence-clue">&ldquo;${card.word.sentenceClue}&rdquo;</p>
           </div>
 
-          <div class="cold-type-display" data-role="forge-typed" aria-live="polite">
+          <div class="cold-type-display ${pip.ladder.level >= 2 ? 'has-skeleton' : ''}" data-role="forge-typed" aria-live="polite">
             ${
-              letters.length === 0
-                ? `<span class="anvil-placeholder">Type on your keyboard or tap letters below</span>`
-                : letters.map((ch) => `<span class="typed-letter-tile">${ch}</span>`).join('')
+              pip.ladder.level >= 2
+                ? renderSkeleton(card.word, typedLetters, '')
+                : letters.length === 0
+                  ? `<span class="anvil-placeholder">Type on your keyboard or tap letters below</span>`
+                  : letters.map((ch) => `<span class="typed-letter-tile">${ch}</span>`).join('')
             }
             <span class="typed-caret" aria-hidden="true"></span>
           </div>
 
-          <div class="feedback-banner tone-${forgeTone}">${forgeFeedback || 'Press Enter or tap Forge Word when ready.'}</div>
+          ${renderPipStrip({
+            message: forgeFeedback || 'Press Enter or tap Forge Word when ready.',
+            tone: forgeTone,
+            ladder: pip.ladder,
+            hints: forgeHints(card.word),
+          })}
 
           <div class="touch-qwerty" role="group" aria-label="Touch Keyboard">
             ${QWERTY_ROWS.map(
@@ -592,6 +653,7 @@ export function mountArena1AnvilForge(
   };
 
   const render = () => {
+    if (pip.ladder.setPrompt(currentPipPrompt())) closedHopper = null;
     const step1Done = isStage1Done();
     const step2Done = isStage2Done();
     const step3Done = isStage3Done();
@@ -688,11 +750,22 @@ export function mountArena1AnvilForge(
   });
   kit.on('click', '[data-action="check-forge"]', () => handleForgeCheck());
 
+  // Ask Pip (zero penalty: never costs Gems, never reveals the answer)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy || currentPipPrompt() === null) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3) applyPipRescue();
+    render();
+  });
+
   render();
 
   return {
     destroy: () => {
       clearArmTimers();
+      pip.destroy();
       kit.destroy();
       window.removeEventListener('keydown', onWindowKeyDown);
       voiceEngine.stop();

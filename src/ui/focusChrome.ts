@@ -37,6 +37,7 @@ const FOCUS_KEY_ATTRS = [
   'data-build-slot',
   'data-build-tool',
   'data-build-action',
+  'data-build-plan',
 ] as const;
 
 /** Describes the focused control inside `root` (if any) as a stable selector. */

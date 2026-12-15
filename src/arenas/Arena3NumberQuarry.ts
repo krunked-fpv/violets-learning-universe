@@ -2,8 +2,10 @@ import { sfx } from '../audio/sfx';
 import { logExpandedFormSlip, logMathFactSlip } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { MathFactCard } from '../weeks/types';
+import { expandedHints, factHints, numberLineHints, ppwHints } from './pipHints';
 import { BEAT_MS, createKeypadSlot, createStudio, replayClass } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -212,6 +214,38 @@ export function mountArena3NumberQuarry(
   initExpandedProblem(0);
   initStoryProblem(0);
 
+  // "Ask Pip" 3-step hint ladder (resets on every new prompt, including each Block-Shatter micro-step)
+  const pip = attachPipCoach(container, () => render());
+  const currentPipPrompt = (): string | null => {
+    if (activeStage === '1') return factQueue[0] ? `fact-${factTurn}` : null;
+    if (activeStage === '2') return data.expandedProblems[expIdx] ? `exp-${expIdx}-${expStep}` : null;
+    if (!data.storyProblems[storyIdx]) return null;
+    return coachUnlocked ? `nl-${storyIdx}` : `ppw-${storyIdx}`;
+  };
+  /** Which part of the Block-Shatter workspace Hint 2 lights up. */
+  const pipFocusForStep = (): string => {
+    switch (expStep) {
+      case 'split-a-tens':
+      case 'split-b-tens':
+        return 'tens-digit';
+      case 'split-a-ones':
+      case 'split-b-ones':
+        return 'ones-digit';
+      case 'sum-tens':
+        return 'tens-row';
+      case 'sum-ones':
+        return 'ones-row';
+      case 'final-sum':
+        return 'totals';
+      default:
+        return 'action';
+    }
+  };
+  const digitSpans = (n: number): string =>
+    n >= 10
+      ? `<span class="digit-tens">${Math.floor(n / 10)}</span><span class="digit-ones">${n % 10}</span>`
+      : `<span class="digit-ones">${n}</span>`;
+
   const renderTenPillars = (
     tensVal: number,
     onesVal: number,
@@ -275,8 +309,13 @@ export function mountArena3NumberQuarry(
               <span class="fact-tier-badge">${card.tag}</span>
               <div class="fact-equation tabular-num">${card.a} + ${card.b} = <span class="eq-q">?</span></div>
             </div>
-            ${showTenFrame || showMakeTenBridge ? renderMakeTenBridge(card.a, card.b, showMakeTenBridge) : ''}
-            <div class="feedback-banner tone-${factTone}">${factFeedback || 'Enter the sum using 0-9 keys or the touch keypad.'}</div>
+            ${showTenFrame || showMakeTenBridge || pip.ladder.level >= 2 ? renderMakeTenBridge(card.a, card.b, showMakeTenBridge || pip.ladder.level >= 2) : ''}
+            ${renderPipStrip({
+              message: factFeedback || 'Enter the sum using 0-9 keys or the touch keypad.',
+              tone: factTone,
+              ladder: pip.ladder,
+              hints: factHints(card),
+            })}
           </div>
           <div class="fact-keypad-col" data-mount="fact-keypad"></div>
         </div>
@@ -335,7 +374,7 @@ export function mountArena3NumberQuarry(
 
         <div class="expanded-equation-banner tabular-num">${prob.a} + ${prob.b}</div>
 
-        <div class="shatter-workspace ${solved ? 'is-solved' : ''}">
+        <div class="shatter-workspace ${solved ? 'is-solved' : ''} ${pip.ladder.level >= 2 ? `pip-focus-${pipFocusForStep()}` : ''}">
           <div class="shatter-left">
             <div class="block-pair-grid">
               <div class="shatter-slot">
@@ -347,7 +386,7 @@ export function mountArena3NumberQuarry(
                 `
                     : `
                   <button type="button" class="voxel-ore-block block-a ${expStep === 'shatter-a' ? 'pulse-ready' : ''}" data-action="shatter-a" ${expStep === 'shatter-a' ? '' : 'disabled'}>
-                    <span class="ore-num tabular-num">${prob.a}</span>
+                    <span class="ore-num tabular-num ${expStep.startsWith('split-a') ? 'is-pip-subject' : ''}">${digitSpans(prob.a)}</span>
                     <small>${expStep === 'shatter-a' ? 'Tap to Shatter' : 'Split Tens & Ones First'}</small>
                   </button>
                 `
@@ -363,7 +402,7 @@ export function mountArena3NumberQuarry(
                 `
                     : `
                   <button type="button" class="voxel-ore-block block-b ${expStep === 'shatter-b' ? 'pulse-ready' : ''}" data-action="shatter-b" ${expStep === 'shatter-b' ? '' : 'disabled'}>
-                    <span class="ore-num tabular-num">${prob.b}</span>
+                    <span class="ore-num tabular-num ${expStep.startsWith('split-b') ? 'is-pip-subject' : ''}">${digitSpans(prob.b)}</span>
                     <small>${expStep === 'shatter-b' ? 'Tap to Shatter' : 'Finish Block 1 / Split'}</small>
                   </button>
                 `
@@ -375,12 +414,12 @@ export function mountArena3NumberQuarry(
               aShattered && bShattered
                 ? `
               <div class="expanded-tally-box">
-                <div class="tally-row tabular-num">
+                <div class="tally-row tally-tens tabular-num">
                   <span>Tens: ${aT} + ${bT} =</span>
                   <strong>${tensSumDone ? finalTens : '?'}</strong>
                   ${bundled ? `<span class="bundle-tag">+10 bundled</span>` : ''}
                 </div>
-                <div class="tally-row tabular-num">
+                <div class="tally-row tally-ones tabular-num">
                   <span>Ones: ${aO} + ${bO} =</span>
                   <strong>${onesSumDone ? (bundled ? `${finalOnes} (was ${rawOnes})` : rawOnes) : '?'}</strong>
                 </div>
@@ -399,7 +438,12 @@ export function mountArena3NumberQuarry(
                 : ''
             }
 
-            <div class="feedback-banner tone-${expTone}">${expFeedback || stepPromptMap[expStep]}</div>
+            ${renderPipStrip({
+              message: expFeedback || stepPromptMap[expStep],
+              tone: expTone,
+              ladder: pip.ladder,
+              hints: expandedHints(prob, expStep, bundled),
+            })}
           </div>
 
           <div class="shatter-keypad-col" data-mount="expanded-keypad"></div>
@@ -442,7 +486,7 @@ export function mountArena3NumberQuarry(
           <p class="story-problem-text">${st.story}</p>
         </div>
 
-        <section class="ppw-gate-box ${coachUnlocked ? 'unlocked' : 'locked'}">
+        <section class="ppw-gate-box ${coachUnlocked ? 'unlocked' : 'locked'} ${!coachUnlocked && pip.ladder.level >= 2 ? 'pip-glow-whole' : ''}">
           <div class="card-tag">PART-PART-WHOLE RETELL GATE</div>
           ${
             coachUnlocked
@@ -494,25 +538,36 @@ export function mountArena3NumberQuarry(
               <div class="hop-buttons-row">
                 <button type="button" class="hop-btn tabular-num" data-hop="-10">-10</button>
                 <button type="button" class="hop-btn tabular-num" data-hop="-1">-1</button>
-                <button type="button" class="hop-btn friendly tabular-num" data-hop="${st.direction === 'add' ? nextTenAdd : -prevTenSub}">
+                <button type="button" class="hop-btn friendly tabular-num ${pip.ladder.level >= 2 ? 'is-pip-target' : ''}" data-hop="${st.direction === 'add' ? nextTenAdd : -prevTenSub}">
                   Friendly-10 (${st.direction === 'add' ? `+${nextTenAdd}` : `-${prevTenSub}`})
                 </button>
                 <button type="button" class="hop-btn tabular-num" data-hop="1">+1</button>
                 <button type="button" class="hop-btn tabular-num" data-hop="10">+10</button>
                 <button type="button" class="pill-btn secondary" data-action="reset-hops">Reset</button>
               </div>
-              <div class="feedback-banner tone-${nlTone}">${nlFeedback || `At ${nlCurrent}. Make clean hops, then type your final answer.`}</div>
+              ${renderPipStrip({
+                message: nlFeedback || `At ${nlCurrent}. Make clean hops, then type your final answer.`,
+                tone: nlTone,
+                ladder: pip.ladder,
+                hints: numberLineHints(st, nlCurrent),
+              })}
             </div>
             <div class="nl-keypad-col" data-mount="nl-keypad"></div>
           </div>
         `
-            : `<div class="feedback-banner tone-${nlTone}">${nlFeedback || 'Complete the Part-Part-Whole map and explain your plan aloud.'}</div>`
+            : renderPipStrip({
+                message: nlFeedback || 'Complete the Part-Part-Whole map and explain your plan aloud.',
+                tone: nlTone,
+                ladder: pip.ladder,
+                hints: ppwHints(st),
+              })
         }
       </div>
     `;
   };
 
   const render = () => {
+    pip.ladder.setPrompt(currentPipPrompt());
     const s1 = isStage1Done();
     const s2 = isStage2Done();
     const s3 = isStage3Done();
@@ -564,6 +619,7 @@ export function mountArena3NumberQuarry(
     const entered = parseInt(val, 10);
     if (entered === item.card.answer) {
       showMakeTenBridge = false;
+      pip.ladder.hideBubble();
       if (item.missedThisCard) {
         sfx.playSparkle();
         factTone = 'good';
@@ -613,6 +669,7 @@ export function mountArena3NumberQuarry(
 
     sfx.playRewindShield();
     item.missedThisCard = true;
+    pip.ladder.recordMiss();
     factStreak = 0;
     showMakeTenBridge = true;
     factTone = 'warn';
@@ -661,6 +718,7 @@ export function mountArena3NumberQuarry(
     if (entered !== expected) {
       sfx.playRewindShield();
       expTone = 'warn';
+      pip.ladder.recordMiss();
       ctx.updateState((s) => logExpandedFormSlip(s));
       if (expStep === 'split-a-tens' || expStep === 'split-b-tens') {
         const targetNum = expStep === 'split-a-tens' ? prob.a : prob.b;
@@ -768,6 +826,7 @@ export function mountArena3NumberQuarry(
     }
     sfx.playRewindShield();
     nlTone = 'warn';
+    pip.ladder.recordMiss();
     nlFeedback = `Rewind Shield: ${st.hint}`;
     slipWithBeat('.nl-workspace');
   };
@@ -939,6 +998,7 @@ export function mountArena3NumberQuarry(
       sfx.playRewindShield();
       ppwVerified = false;
       nlTone = 'warn';
+      pip.ladder.recordMiss();
       nlFeedback =
         st.missingRole === 'whole'
           ? `Combining two groups to find the total means WHOLE is "?".`
@@ -974,6 +1034,44 @@ export function mountArena3NumberQuarry(
     render();
   });
 
+  /** Hint 3 — First-Step Rescue: Pip does only the first step; the item comes back for a solo try. */
+  const applyPipRescue = () => {
+    if (activeStage === '1') {
+      const item = factQueue[0];
+      if (item) item.missedThisCard = true; // friendly 2-turn comeback for clean solo mastery
+    } else if (activeStage === '3') {
+      const st = data.storyProblems[storyIdx];
+      if (!st) return;
+      if (!coachUnlocked) {
+        ppwSelected = { ...ppwSelected, whole: st.missingRole === 'whole' ? '?' : String(st.whole) };
+        ppwVerified = false;
+      } else {
+        const delta =
+          st.direction === 'add'
+            ? (Math.floor(nlCurrent / 10) + 1) * 10 - nlCurrent
+            : -(nlCurrent % 10 === 0 ? 10 : nlCurrent % 10);
+        const next = Math.max(0, Math.min(120, nlCurrent + delta));
+        if (next !== nlCurrent) {
+          sfx.playWoodTap(0);
+          nlHops.push({ from: nlCurrent, to: next, label: delta > 0 ? `+${delta}` : `${delta}` });
+          nlCurrent = next;
+        }
+      }
+    }
+  };
+
+  // Ask Pip (zero penalty: never costs Gems, never reveals the answer)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy) return;
+    const key = currentPipPrompt();
+    if (key === null) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3) applyPipRescue();
+    render();
+  });
+
   kit.on('click', '[data-action="reset-hops"]', () => {
     const st = data.storyProblems[storyIdx];
     if (!st || kit.beat.busy) return;
@@ -988,6 +1086,7 @@ export function mountArena3NumberQuarry(
   return {
     destroy: () => {
       keypad.destroy();
+      pip.destroy();
       kit.destroy();
     },
   };

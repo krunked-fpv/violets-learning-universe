@@ -30,6 +30,20 @@ export interface PlacedBlock {
   type: BuildBlockType;
 }
 
+/** Builder's Wing Ghost Blueprints (shapes live in world/blueprints.ts). */
+export const BLUEPRINT_IDS = ['snow_fort', 'crystal_pet_house', 'rainbow_heart_arch'] as const;
+export type BlueprintId = (typeof BLUEPRINT_IDS)[number];
+/** 'free' = Free Build sandbox (no holograms). */
+export type BuildPlanId = 'free' | BlueprintId;
+
+export function isBlueprintId(v: unknown): v is BlueprintId {
+  return typeof v === 'string' && (BLUEPRINT_IDS as readonly string[]).includes(v);
+}
+
+export function isBuildPlanId(v: unknown): v is BuildPlanId {
+  return v === 'free' || isBlueprintId(v);
+}
+
 export const BUILD_GRID_X = 12;
 export const BUILD_GRID_Y = 8;
 export const BUILD_GRID_Z = 12;
@@ -108,6 +122,10 @@ export interface UniverseState {
   unlockedDecor: string[];
   blockInventory: number;
   placedBlocks: PlacedBlock[];
+  /** Active Builder's Wing plan: Free Build or a Ghost Blueprint (permanent, never reset weekly). */
+  buildPlan: BuildPlanId;
+  /** Blueprint badges earned (each paid its one-time +15 Gem Builder Bonus). */
+  blueprintsCompleted: BlueprintId[];
   signOffs: Record<SignOffDay, boolean>;
   skyMode: SkyMode;
   qualityTier: QualityTierSetting;
@@ -201,6 +219,8 @@ export function createDefaultState(
     unlockedDecor: [],
     blockInventory: STARTER_BLOCK_INVENTORY,
     placedBlocks: [],
+    buildPlan: 'free',
+    blueprintsCompleted: [],
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
     skyMode: 'aurora',
     qualityTier: 'auto',
@@ -473,6 +493,10 @@ export function sanitizeState(raw: unknown): UniverseState {
     unlockedDecor,
     blockInventory: sanitizeBoundedInt(r.blockInventory, 0, 9999, STARTER_BLOCK_INVENTORY),
     placedBlocks: sanitizePlacedBlocks(r.placedBlocks),
+    buildPlan: isBuildPlanId(r.buildPlan) ? r.buildPlan : 'free',
+    blueprintsCompleted: Array.isArray(r.blueprintsCompleted)
+      ? Array.from(new Set(r.blueprintsCompleted.filter(isBlueprintId)))
+      : [],
     signOffs,
     skyMode,
     qualityTier,

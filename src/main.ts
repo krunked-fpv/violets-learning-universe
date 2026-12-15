@@ -28,6 +28,15 @@ import {
   type BuildUndoEntry,
 } from './world/buildTerrace';
 import { VoxelEngine, firstUnfinishedArena, type VoxelEngineQaSceneSnapshot } from './world/voxelEngine';
+import {
+  BLUEPRINT_GEM_BONUS,
+  blueprintProgress,
+  evaluateBlueprintPlacement,
+  getBlueprint,
+  resolvePlacementType,
+  type BuildPlanId,
+} from './world/blueprints';
+import { PipBridgeNudge, STATION_NAMES, shouldShowPipNudge } from './ui/PipBridgeNudge';
 import { TopHudController } from './ui/TopHud';
 import { mountSanctuaryShop } from './ui/SanctuaryShop';
 import { mountParentHub, type ParentHubTab } from './ui/ParentHub';
@@ -110,6 +119,16 @@ export interface KrunkedQaSnapshot extends VioletQaSnapshot {
     readonly expandedFormSlips: number;
   };
   readonly scene: VoxelEngineQaSceneSnapshot;
+  /** Pass 5B Builder's Wing Ghost Blueprints */
+  readonly blueprint: {
+    readonly plan: BuildPlanId;
+    readonly filled: number;
+    readonly total: number;
+    readonly completed: readonly string[];
+    readonly fuelNudge: string | null;
+  };
+  /** Pass 5B 1-line Pip Bridge-Span nudge above the Hub dock */
+  readonly pipNudge: { readonly visible: boolean; readonly text: string; readonly arenaIndex: number | null };
   readonly objectives: readonly string[];
   readonly interactiveButtons: readonly string[];
 }
@@ -187,6 +206,8 @@ function bootUniverse(): void {
   let buildTool: 'place' | 'mine' = 'place';
   let buildUndoStack: BuildUndoEntry[] = [];
   let pendingIslandBlocksToast = 0;
+  // Cabin Cutaway (the Pip nudge steps aside while the roof is open)
+  let cutawayOpen = false;
   // Arena Stars earned since the last visit to the Hub: each one plays its bridge lock-in exactly once
   let pendingStarCelebrations: number[] = [];
 
@@ -222,8 +243,32 @@ function bootUniverse(): void {
     overlayPanel.focus({ preventScroll: true });
   };
 
+  const stageEl = appEl.querySelector<HTMLElement>('.universe-stage')!;
+  // Pass 5B: calm 1-line Pip nudge above the dock, pointing at the next unfinished bridge span
+  const pipNudge = new PipBridgeNudge(stageEl, (model) => {
+    if (model.arenaIndex !== null) {
+      sfx.playTap();
+      openArena(model.arenaIndex);
+    } else {
+      sfx.playSparkle();
+      engine.triggerFireworks();
+      toast('Your Crown Vault is open. Enjoy your Free Creative Time!', 'gold');
+    }
+  });
+  const refreshPipNudge = () => {
+    pipNudge.update(
+      state.completedArenas,
+      shouldShowPipNudge({
+        buildMode,
+        focusMode: activeArena !== null,
+        overlayOpen: activeArena !== null || activeModal !== null,
+        cutawayOpen,
+      }),
+    );
+  };
+
   const setFocusUiMode = (inFocus: boolean, overlayOpen: boolean = inFocus, sheetOpen = false) => {
-    applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl], { focus: inFocus, overlayOpen });
+    applyHubChromeState(appEl, [topBarEl, dockEl, bannerEl, pipNudge.el], { focus: inFocus, overlayOpen });
     appEl.classList.toggle('sheet-open', sheetOpen);
     engine.setFocusMode(inFocus);
     // Smart render-pause: behind any glass overlay the island freezes on one clean backdrop frame
@@ -231,6 +276,21 @@ function bootUniverse(): void {
     engine.setOverlayPaused(overlayOpen);
     // 1-on-1 Focus Arenas: the OST cross-fades down to a whisper, then swells back on the Hub
     cozyOst.setDuck('focus', inFocus);
+    refreshPipNudge();
+  };
+
+  /** Current Ghost Blueprint progress (null in Free Build). */
+  const currentBlueprintProgress = () => blueprintProgress(state.buildPlan, state.placedBlocks);
+
+  /** Out of blocks with a blueprint unfinished: a warm homework-fuel nudge toward the next station. */
+  const currentFuelNudge = (): { text: string; arenaIndex: number | null } | null => {
+    const bp = getBlueprint(state.buildPlan);
+    const progress = currentBlueprintProgress();
+    if (!bp || !progress || progress.complete || state.blockInventory > 0) return null;
+    const next = firstUnfinishedArena(state.completedArenas);
+    return next === null
+      ? { text: `Need more blocks for ${bp.label}? Open the Sanctuary for a 20-Block Pack!`, arenaIndex: null }
+      : { text: `Need more blocks for ${bp.label}? Beat ${STATION_NAMES[next]} for +25 blocks!`, arenaIndex: next };
   };
 
   const toggleMasterAudio = () => {
@@ -252,7 +312,9 @@ function bootUniverse(): void {
     });
     // Bridge spans, Crown Vault lock, dormant/awakened stations, Station Pins + Golden Beacon
     engine.syncProgression(state.completedArenas, firstUnfinishedArena(state.completedArenas));
+    engine.setBuildBlueprint(getBlueprint(state.buildPlan)?.slots ?? []);
     hud.render();
+    refreshPipNudge();
   };
 
   const closeOverlay = (celebrateReturn = false) => {
@@ -293,6 +355,7 @@ function bootUniverse(): void {
     if (!buildMode) return;
     buildMode = false;
     engine.setBuildMode(false);
+    refreshPipNudge();
   };
 
   const toggleBuildMode = () => {
@@ -302,6 +365,7 @@ function bootUniverse(): void {
     buildMode = !buildMode;
     engine.setBuildMode(buildMode);
     hud.render();
+    refreshPipNudge();
   };
 
   const openArena = (arenaIndex: number) => {
@@ -579,7 +643,11 @@ function bootUniverse(): void {
         sfx.playPetChirp(petId);
         toast(`${petName} chirped happily and did a snow-hop!`, 'sparkle');
       },
-      onCabinCutaway: (open) => sfx.playCabinRoof(open),
+      onCabinCutaway: (open) => {
+        cutawayOpen = open;
+        sfx.playCabinRoof(open);
+        refreshPipNudge();
+      },
       onPlayToy: (kind) => {
         if (kind === 'fountain') sfx.playFountainSplash();
         else if (kind === 'snowmen') sfx.playSnowmanHatTip();
@@ -615,15 +683,49 @@ function bootUniverse(): void {
       },
       onBuildPlace: (pos) => {
         const spec = BUILD_BLOCK_CATALOG[selectedBuildSlot] ?? BUILD_BLOCK_CATALOG[0];
-        const res = placeBuildBlock(state, { ...pos, type: spec.id }, buildUndoStack);
+        // Ghost Blueprint snap: a block placed into a glowing slot adopts the blueprint's colour
+        const { type } = resolvePlacementType(state.buildPlan, pos, spec.id);
+        const res = placeBuildBlock(state, { ...pos, type }, buildUndoStack);
         if (!res.ok) {
           sfx.playRewindShield();
-          if (res.reason) toast(res.reason, 'warn');
+          const fuel = currentFuelNudge();
+          if (fuel) toast(fuel.text, 'sparkle');
+          else if (res.reason) toast(res.reason, 'warn');
           return;
         }
         buildUndoStack = res.undoStack;
-        sfx.playBlockPlace(spec.id);
-        commitState(res.state);
+        sfx.playBlockPlace(type);
+        const outcome = evaluateBlueprintPlacement(
+          state.buildPlan,
+          state.placedBlocks,
+          res.state.placedBlocks,
+          pos,
+          state.blueprintsCompleted,
+        );
+        let next = res.state;
+        const bp = getBlueprint(state.buildPlan);
+        if (outcome.awardBonus && bp) {
+          next = {
+            ...next,
+            gems: next.gems + BLUEPRINT_GEM_BONUS,
+            blueprintsCompleted: [...next.blueprintsCompleted, bp.id],
+          };
+        }
+        commitState(next);
+        if (outcome.snapped) {
+          const p = outcome.progress;
+          sfx.playBlueprintSnap(p ? p.filled / p.total : 0);
+          engine.celebrateBuildSnap(pos, outcome.justCompleted);
+        }
+        if (outcome.justCompleted && bp) {
+          sfx.playBlueprintComplete();
+          toast(
+            outcome.awardBonus
+              ? `${bp.label} complete! +${BLUEPRINT_GEM_BONUS} Gem Builder Bonus & a new badge!`
+              : `${bp.label} built again — beautiful!`,
+            'gold',
+          );
+        }
       },
       onBuildMine: (pos) => {
         const res = mineBuildBlock(state, pos, buildUndoStack);
@@ -664,6 +766,10 @@ function bootUniverse(): void {
         tool: buildTool,
         canUndo: buildUndoStack.length > 0,
         placedCount: state.placedBlocks.length,
+        plan: state.buildPlan,
+        planProgress: currentBlueprintProgress(),
+        completedPlans: state.blueprintsCompleted,
+        fuelNudge: currentFuelNudge(),
       }),
       onToggleSky: () => {
         const nextSky = state.skyMode === 'aurora' ? 'day' : 'aurora';
@@ -690,6 +796,21 @@ function bootUniverse(): void {
         sfx.playBlockUndo();
         commitState(res.state);
       },
+      onSelectBuildPlan: (plan) => {
+        if (plan === state.buildPlan) return;
+        commitState({ ...state, buildPlan: plan });
+        const bp = getBlueprint(plan);
+        if (bp) {
+          const p = currentBlueprintProgress();
+          toast(`${bp.label}: fill the glowing ghost blocks (${p?.filled ?? 0} / ${p?.total ?? bp.slots.length}).`, 'sparkle');
+        }
+      },
+      onFuelNudge: () => {
+        const fuel = currentFuelNudge();
+        if (!fuel) return;
+        if (fuel.arenaIndex !== null) openArena(fuel.arenaIndex);
+        else openShop();
+      },
       onClearBuild: () => {
         const res = clearAllBuildBlocks(state, buildUndoStack);
         if (!res.ok) return;
@@ -703,6 +824,9 @@ function bootUniverse(): void {
       onOpenSettings: () => openSettings('coach'),
     },
   );
+
+  engine.setBuildBlueprint(getBlueprint(state.buildPlan)?.slots ?? []);
+  refreshPipNudge();
 
   const readVioletSnapshot = (): VioletQaSnapshot => {
     const tel = engine.getTelemetry();
@@ -798,6 +922,18 @@ function bootUniverse(): void {
           expandedFormSlips: state.coachRadar.expandedFormSlips,
         }),
         scene,
+        blueprint: Object.freeze({
+          plan: state.buildPlan,
+          filled: currentBlueprintProgress()?.filled ?? 0,
+          total: currentBlueprintProgress()?.total ?? 0,
+          completed: Object.freeze([...state.blueprintsCompleted]),
+          fuelNudge: currentFuelNudge()?.text ?? null,
+        }),
+        pipNudge: Object.freeze({
+          visible: !pipNudge.el.hidden,
+          text: pipNudge.el.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+          arenaIndex: pipNudge.getModel().arenaIndex,
+        }),
         objectives: Object.freeze(
           remainingArenas.length === 0
             ? ['Frostcrystal Crown Ignited']

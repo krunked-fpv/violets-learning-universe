@@ -276,6 +276,36 @@ class SfxEngine {
     }
   }
 
+  /**
+   * ASMR Blueprint Snap: layered on top of the block's own placement voice when it lands on a
+   * glowing hologram slot — a soft magnetic click, then a sparkling harmonic fifth that rises
+   * a little with every slot filled (progress 0..1).
+   */
+  public playBlueprintSnap(progress = 0): void {
+    const lift = Math.pow(2, Math.round(Math.max(0, Math.min(1, progress)) * 5) / 12);
+    this.noise(0.018, { peak: 0.03, delay: 0.04, filter: 'bandpass', freq: 2600, q: 5, wet: 0.05 });
+    this.bell(783.99 * lift, 0.9, 0.045, 0.06, XYLO_PARTIALS, 0.42);
+    this.bell(1174.7 * lift, 0.8, 0.032, 0.1, BELL_PARTIALS, 0.48);
+    this.noise(0.28, { peak: 0.012, filter: 'highpass', freq: 5600, attack: 0.05, wet: 0.5, delay: 0.1 });
+  }
+
+  /** Blueprint Complete: a joyful sparkle fanfare (shorter + softer than an Arena Star). */
+  public playBlueprintComplete(): void {
+    const run = [783.99, 987.77, 1174.7, 1568.0, 1975.5];
+    run.forEach((n, i) => this.bell(n, 0.9, 0.05, i * 0.07, BELL_PARTIALS, 0.45));
+    for (const n of [392.0, 493.88, 587.33]) {
+      this.tone(n, 1.2, { type: 'triangle', peak: 0.03, delay: 0.32, attack: 0.08, lowpass: 1600, wet: 0.4 });
+    }
+    this.noise(0.6, { peak: 0.016, filter: 'highpass', freq: 5200, attack: 0.1, wet: 0.55, delay: 0.3 });
+  }
+
+  /** "Ask Pip": a tiny two-note kalimba whisper that climbs one step per clue rung. */
+  public playPipWhisper(level = 1): void {
+    const base = [659.25, 739.99, 830.61][Math.max(0, Math.min(2, level - 1))];
+    this.bell(base, 0.7, 0.045, 0, XYLO_PARTIALS, 0.4);
+    this.bell(base * 1.5, 0.6, 0.03, 0.09, XYLO_PARTIALS, 0.45);
+  }
+
   /** Crisp crumble-pop when a block is mined. */
   public playBlockMine(): void {
     for (let i = 0; i < 3; i++) {
