@@ -55,15 +55,19 @@ import * as THREE from 'three';
 import { VoxelEngine } from '../src/world/voxelEngine';
 
 describe('Track A — ~10x Multi-Island Archipelago Scale, Solid Bridges & Clean Silhouettes', () => {
-  it('spans >= 130u x 130u navigable ground with >= 32u pairwise station island separation and 5 solid walkable bridges', () => {
+  it('spans >= 210u x 210u navigable ground with >= 32u pairwise station island separation and 5 solid walkable bridges', () => {
     const island = buildFrostcrystalIsland('', { lod: 'ultra' });
     const bounds0 = island.walkMap.getNavigableBounds(false);
     const boundsAll = island.walkMap.getNavigableBounds(true);
 
-    expect(bounds0.spanX).toBeGreaterThanOrEqual(130);
-    expect(bounds0.spanZ).toBeGreaterThanOrEqual(130);
-    expect(boundsAll.spanX).toBeGreaterThanOrEqual(130);
-    expect(boundsAll.spanZ).toBeGreaterThanOrEqual(145);
+    // v5.0 Bridge-Gate Progression: a fresh 0/5 world is the Central Sanctuary + Pip's Yard only...
+    expect(bounds0.spanX).toBeGreaterThanOrEqual(56);
+    expect(bounds0.spanX).toBeLessThanOrEqual(70);
+    expect(bounds0.spanZ).toBeGreaterThanOrEqual(56);
+    expect(bounds0.spanZ).toBeLessThanOrEqual(70);
+    // ...and the whole 60° hex-star (was 130u x 145u in Track A) opens up as the five bridges are earned
+    expect(boundsAll.spanX).toBeGreaterThanOrEqual(210);
+    expect(boundsAll.spanZ).toBeGreaterThanOrEqual(210);
 
     const stationIslands = island.anchors.islands.filter((isl) => isl.arenaIndex !== null && isl.arenaIndex >= 1);
     expect(stationIslands).toHaveLength(5);
@@ -79,14 +83,19 @@ describe('Track A — ~10x Multi-Island Archipelago Scale, Solid Bridges & Clean
     }
     expect(minPairwise).toBeGreaterThanOrEqual(32);
 
-    // Every destination island is reachable on foot from Central Sanctuary spawn across solid bridges
+    // Every destination island is reachable on foot from Central Sanctuary spawn across its solid
+    // bridge — once that bridge's homework station is done (sealed bridges are covered in v50MegaWorld)
     expect(island.anchors.bridges).toHaveLength(5);
-    for (const br of island.anchors.bridges) {
-      const target = new THREE.Vector3(br.end.x, island.walkMap.height(br.end.x, br.end.z), br.end.z);
+    island.anchors.bridges.forEach((br, i) => {
+      const landing = new THREE.Vector3(br.end.x, island.walkMap.baseHeight(br.end.x, br.end.z), br.end.z);
+      expect(landing.y, `bridge ${br.id} landing is real ground`).toBeGreaterThan(-100);
+      expect(island.walkMap.route(island.anchors.spawn, landing).length, `${br.id} sealed at 0/5`).toBe(0);
+      island.walkMap.solid[i] = true;
+      const target = landing.clone().setY(island.walkMap.height(br.end.x, br.end.z));
       expect(target.y, `bridge ${br.id} landing walkable`).toBeGreaterThan(-100);
       const route = island.walkMap.route(island.anchors.spawn, target);
       expect(route.length, `walkable route over ${br.id}`).toBeGreaterThan(0);
-    }
+    });
 
     console.info(
       `[Track A Scale] Navigable span=${boundsAll.spanX.toFixed(1)}u x ${boundsAll.spanZ.toFixed(1)}u ` +
@@ -127,6 +136,8 @@ describe('Track A — ~10x Multi-Island Archipelago Scale, Solid Bridges & Clean
   it('launches cleanly from both Crystal-Wing glide ledges along descending bridge routes on Ultra and Cozy', () => {
     for (const lod of ['ultra', 'cozy'] as const) {
       const island = buildFrostcrystalIsland('', { lod });
+      // Both ledges stand on earned homework bridges (Stations 2 + 1): open the gates first
+      island.walkMap.solid.fill(true);
       for (const ledge of GLIDE_LEDGES) {
         const start = new THREE.Vector3(ledge.x, island.walkMap.height(ledge.x, ledge.z), ledge.z);
         expect(start.y, `${lod} ${ledge.id} ledge walkable`).toBeCloseTo(ledge.y, 2);

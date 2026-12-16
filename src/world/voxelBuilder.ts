@@ -86,6 +86,8 @@ export interface MergedVoxelBox {
   material: VoxelMaterialKind;
   detail: VoxelDetailKind;
   masonry: boolean;
+  /** Optional rotation about +Y (radians) for premerged macro boxes: diagonal ring links, bridge stubs. */
+  yaw?: number;
 }
 
 export interface IslandLandmark {
@@ -1007,7 +1009,7 @@ export class VoxelBuilder {
             }
           }
           dummy.position.set(b.cx, b.cy, b.cz);
-          dummy.rotation.set(0, 0, 0);
+          dummy.rotation.set(0, b.yaw ?? 0, 0);
           dummy.scale.set(b.sx, b.sy, b.sz);
           dummy.updateMatrix();
           inst.setMatrixAt(i, dummy.matrix);

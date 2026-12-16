@@ -1,4 +1,4 @@
-import { WalkMap } from './violetWalk';
+import { GATE_ALL, WalkMap, Walker, gateBit, type PlayZone } from './violetWalk';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
@@ -35,20 +35,26 @@ import { BUILD_GRID_X, createStarterMosaic } from '../state/storage';
 import { BLOCK_SIZE, TERRACE_CENTER } from './buildTerrace';
 
 /**
- * PURE-SCULPT MODULE #1 — FROSTCRYSTAL MULTI-ISLAND SKY-ARCHIPELAGO (TRACK A)
+ * PURE-SCULPT MODULE #1 — FROSTCRYSTAL 60° HEX-STAR MEGA-LANDMASS (v5.0 PHASE 1)
  *
- * Sweeping ~144u × 156u multi-island archipelago built from hollow-shell 1.0u terrain blocks
- * (surface + exposed cliff/keel faces only, zero hidden interior fill) paired with crisp 0.25u
- * hero voxels on landmarks, bridges, pines, geodes, furniture, and Violet + Pip.
+ * A ~220u × 244u perfectly radial world sculpted from hollow-shell 2.0u macro terrain blocks
+ * (exposed top + cliff skirts only, zero hidden interior fill) paired with crisp 0.25u hero voxels
+ * on landmarks, statues, furniture, geodes, and Violet + Pip. North is -Z; every outer biome sits
+ * on the same 92u ring at an exact 60° step around the Central Sanctuary:
  *
- *  - Central Sanctuary Island (0, 0): Arena 0 Aurora Pillar, Plaza Sky-Crate ring, Pip's Yard.
- *  - 5 Destination Islands (60u–66u out, connected by solid walkable lantern bridges & glide ledges):
- *      1. Anvil Forge Island (NE, y=4)
- *      2. Clocktower Market Island (NW, y=6 — highest overlook for long Crystal-Wing Glides)
- *      3. Number-Block Quarry Island (E, y=0 canyon floor / y=3..4 crystalline canyon rim)
- *      4. Firefly Snow-Dome Glade Island (SE, y=0 — sheltered pines, frozen pond & waterfall)
- *      5. Lakeside Cozy Cabin Island (SW, y=0 — warm cabin, easel, lakeside pond & waterfall)
- *  - Far North Crown Vault Island (0, -80, y=4): reached via the sweeping 5-Span Rainbow Bridge.
+ *      0°  N   Frostcrystal Crown Citadel     (5/5 finale, y=4)  — 5-Span Rainbow Bridge
+ *    +60°  NE  Spark-Peak Stadium             (Bridge 1, y=4)    — spark geyser + bounce parkour
+ *    -60°  NW  Rainbow Cloudsdale             (Bridge 2, y=6)    — sky-ring glide challenge
+ *   +120°  SE  Banana Lab                     (Bridge 3, y=0)    — banana bounce pads + piano speedway
+ *   -120°  SW  Firefly Spirit Forest          (Bridge 4, y=0)    — frozen-pond skating rink
+ *    180°  S   Sparkle Candy-Cat Bakery       (Bridge 5, y=0)    — cupcake trampoline + parade bell
+ *
+ * True Bridge-Gate progression: on a fresh 0/5 save only the Sanctuary + Pip's Yard are walkable.
+ * Homework Station N materialises radial Bridge N, lifts Biome N's wind barrier and opens its toys;
+ * the outer-ring traversal links join two neighbouring biomes once both are open.
+ *
+ * Clean-room: every shape here is original procedural voxel geometry in the shared colour/material
+ * buckets — no external images, logos or characters.
  */
 
 export type IslandLod = 'ultra' | 'cozy';
@@ -214,7 +220,7 @@ function tone3(base: number, light: number, dark: number, h: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// MULTI-ISLAND SKY-ARCHIPELAGO ANCHORS (SINGLE SOURCE OF TRUTH)
+// 60° HEX-STAR MEGA-LANDMASS ANCHORS (SINGLE SOURCE OF TRUTH)
 // ---------------------------------------------------------------------------
 const T_FORGE = 4;
 const T_TOWER = 6;
@@ -222,31 +228,72 @@ const T_BRIDGEHEAD = 4;
 const WATER_T0 = -0.25;
 const KEEL_MAX_DEPTH = 22;
 
+/** Every outer biome anchor sits on this ring, exactly 60° apart (North = -Z, clockwise positive). */
+export const HEX_RING_RADIUS = 92;
+/** Outer biome radius (60u-wide landmasses) and the 64u-wide Central Sanctuary meadow. */
+export const BIOME_RADIUS = 30;
+export const SANCTUARY_RADIUS = 32;
+
+/** Hex-ring anchor snapped onto the 0.25u voxel grid (<= 0.125u off the exact 60° ray). */
+function hexAnchor(deg: number): { x: number; z: number } {
+  const a = (deg * Math.PI) / 180;
+  return {
+    x: Math.round((Math.sin(a) * HEX_RING_RADIUS) / U) * U + 0,
+    z: Math.round((-Math.cos(a) * HEX_RING_RADIUS) / U) * U + 0,
+  };
+}
+
+type BiomeKey = 'sanctuary' | 'spark' | 'cloud' | 'banana' | 'forest' | 'candy' | 'crown';
+
 interface IslandBodySpec {
   readonly id: string;
   readonly arenaIndex: number | null;
   readonly name: string;
+  readonly biome: BiomeKey;
+  /** Compass bearing in degrees clockwise from North (null = the Sanctuary at the hub). */
+  readonly angle: number | null;
   readonly cx: number;
   readonly cz: number;
   readonly rx: number;
   readonly rz: number;
   readonly y: number;
   readonly keel: number;
+  /** Bridge-Gate mask: 0 = always open, one bit per homework station that must be finished. */
+  readonly gate: number;
+}
+
+function makeBody(
+  id: string,
+  arenaIndex: number | null,
+  name: string,
+  biome: BiomeKey,
+  angle: number | null,
+  y: number,
+  keel: number,
+): IslandBodySpec {
+  const c = angle === null ? { x: 0, z: 0 } : hexAnchor(angle);
+  const r = angle === null ? SANCTUARY_RADIUS : BIOME_RADIUS;
+  const gate = arenaIndex === null ? GATE_ALL : arenaIndex === 0 ? 0 : gateBit(arenaIndex);
+  return { id, arenaIndex, name, biome, angle, cx: c.x, cz: c.z, rx: r, rz: r, y, keel, gate };
 }
 
 const ISLAND_BODIES: readonly IslandBodySpec[] = [
-  { id: 'sanctuary',     arenaIndex: 0,    name: 'Central Sanctuary',        cx: 0,   cz: 0,   rx: 19, rz: 25, y: 0,            keel: 14 },
-  { id: 'anvil-forge',   arenaIndex: 1,    name: 'Anvil Forge Island',       cx: 44,  cz: -48, rx: 16, rz: 15, y: T_FORGE,      keel: 12 },
-  { id: 'frost-clock',   arenaIndex: 2,    name: 'Clocktower Market Island', cx: -44, cz: -49, rx: 16, rz: 16, y: T_TOWER,      keel: 13 },
-  { id: 'number-quarry', arenaIndex: 3,    name: 'Number-Block Quarry',      cx: 62,  cz: 2,   rx: 16, rz: 15, y: 0,            keel: 12 },
-  { id: 'insect-dome',   arenaIndex: 4,    name: 'Firefly Snow-Dome Glade',  cx: 43,  cz: 50,  rx: 16, rz: 16, y: 0,            keel: 11 },
-  { id: 'cozy-cabin',    arenaIndex: 5,    name: 'Lakeside Cozy Cabin',      cx: -48, cz: 45,  rx: 17, rz: 16, y: 0,            keel: 12 },
-  { id: 'crown-vault',   arenaIndex: null, name: 'Far North Crown Vault',    cx: 0,   cz: -80, rx: 11, rz: 11, y: T_BRIDGEHEAD, keel: 11 },
-] as const;
+  makeBody('sanctuary',     0,    'Central Sanctuary',             'sanctuary', null, 0,            16),
+  makeBody('anvil-forge',   1,    'Poké-Peak Stadium',             'spark',     60,   T_FORGE,      13),
+  makeBody('frost-clock',   2,    'Rainbow Pony Cloudsdale',       'cloud',     -60,  T_TOWER,      14),
+  makeBody('number-quarry', 3,    'Minion Banana Lab',             'banana',    120,  0,            13),
+  makeBody('insect-dome',   4,    'Ghibli Firefly Spirit Forest',  'forest',    -120, 0,            12),
+  makeBody('cozy-cabin',    5,    'Sparkle Candy-Cat Bakery',      'candy',     180,  0,            13),
+  makeBody('crown-vault',   null, 'Frostcrystal Crown Citadel',    'crown',     0,    T_BRIDGEHEAD, 12),
+];
+
+const bodyById = (id: string): IslandBodySpec => ISLAND_BODIES.find((b) => b.id === id)!;
 
 interface ArchBridgeSpec {
   readonly id: string;
   readonly toIsland: string;
+  /** Homework station (1..5) that materialises this bridge. */
+  readonly station: number;
   readonly ax: number;
   readonly az: number;
   readonly ay: number;
@@ -258,29 +305,126 @@ interface ArchBridgeSpec {
   readonly lanternColor: number;
 }
 
+/** How far each radial bridge / ring link reaches onto the land at both ends. */
+const BRIDGE_INSET = 2.5;
+
+/** One radial homework bridge: Sanctuary rim -> biome rim, straight down the biome's 60° ray. */
+function makeBridge(id: string, toIsland: string, arch: number, lanternColor: number): ArchBridgeSpec {
+  const b = bodyById(toIsland);
+  const d = Math.hypot(b.cx, b.cz);
+  const ux = b.cx / d;
+  const uz = b.cz / d;
+  const r0 = SANCTUARY_RADIUS - BRIDGE_INSET;
+  const r1 = d - (BIOME_RADIUS - BRIDGE_INSET);
+  return {
+    id,
+    toIsland,
+    station: b.arenaIndex as number,
+    ax: ux * r0,
+    az: uz * r0,
+    ay: U,
+    bx: ux * r1,
+    bz: uz * r1,
+    by: b.y + U,
+    arch,
+    width: 4.0,
+    lanternColor,
+  };
+}
+
+/** Bridge `i` is earned by homework Station `i + 1`. */
 const ARCH_BRIDGES: readonly ArchBridgeSpec[] = [
-  { id: 'bridge-forge',      toIsland: 'anvil-forge',   ax: 13,  az: -13, ay: 0, bx: 35,  bz: -39, by: T_FORGE, arch: 0.75, width: 4.0, lanternColor: PAL.emberHot },
-  { id: 'bridge-clocktower', toIsland: 'frost-clock',   ax: -13, az: -13, ay: 0, bx: -35, bz: -39, by: T_TOWER, arch: 0.75, width: 4.0, lanternColor: PAL.warmGlow },
-  { id: 'bridge-quarry',     toIsland: 'number-quarry', ax: 16,  az: 1,   ay: 0, bx: 50,  bz: 2,   by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.crystalPale },
-  { id: 'bridge-dome',       toIsland: 'insect-dome',   ax: 12,  az: 16,  ay: 0, bx: 35,  bz: 41,  by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.mint },
-  { id: 'bridge-cabin',      toIsland: 'cozy-cabin',    ax: -12, az: 15,  ay: 0, bx: -38, bz: 36,  by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.roseLight },
-] as const;
+  makeBridge('bridge-forge',      'anvil-forge',   0.75, PAL.emberHot),
+  makeBridge('bridge-clocktower', 'frost-clock',   0.75, PAL.warmGlow),
+  makeBridge('bridge-quarry',     'number-quarry', 1.25, PAL.goldPale),
+  makeBridge('bridge-dome',       'insect-dome',   1.25, PAL.mint),
+  makeBridge('bridge-cabin',      'cozy-cabin',    1.25, PAL.roseLight),
+];
+
+export type RingLinkKind = 'updraft' | 'slide' | 'bounce';
+
+export interface RingLinkSpec {
+  readonly id: string;
+  readonly kind: RingLinkKind;
+  readonly from: string;
+  readonly to: string;
+  readonly ax: number;
+  readonly az: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly by: number;
+  readonly ux: number;
+  readonly uz: number;
+  readonly len: number;
+  readonly width: number;
+  /** Both neighbouring biomes must be open before the link is walkable. */
+  readonly gate: number;
+}
+
+/** Outer-ring traversal order (clockwise from North) and the toy that rides each link. */
+const RING_ORDER = ['crown-vault', 'anvil-forge', 'number-quarry', 'cozy-cabin', 'insect-dome', 'frost-clock'] as const;
+const RING_KINDS: readonly RingLinkKind[] = ['updraft', 'slide', 'bounce', 'bounce', 'slide', 'updraft'];
+
+export const RING_LINKS: readonly RingLinkSpec[] = RING_ORDER.map((fromId, i): RingLinkSpec => {
+  const a = bodyById(fromId);
+  const b = bodyById(RING_ORDER[(i + 1) % RING_ORDER.length]);
+  const d = Math.hypot(b.cx - a.cx, b.cz - a.cz);
+  const ux = (b.cx - a.cx) / d;
+  const uz = (b.cz - a.cz) / d;
+  const inset = BIOME_RADIUS - BRIDGE_INSET;
+  return {
+    id: `link-${a.biome}-${b.biome}`,
+    kind: RING_KINDS[i],
+    from: a.id,
+    to: b.id,
+    ax: a.cx + ux * inset,
+    az: a.cz + uz * inset,
+    ay: a.y + U,
+    bx: b.cx - ux * inset,
+    bz: b.cz - uz * inset,
+    by: b.y + U,
+    ux,
+    uz,
+    len: d - 2 * inset,
+    width: 3.5,
+    gate: a.gate | b.gate,
+  };
+});
+
+const B_SPARK = bodyById('anvil-forge');
+const B_CLOUD = bodyById('frost-clock');
+const B_BANANA = bodyById('number-quarry');
+const B_FOREST = bodyById('insect-dome');
+const B_CANDY = bodyById('cozy-cabin');
+const B_CROWN = bodyById('crown-vault');
 
 const PLAZA = { x: 0, z: -3, r: 5.0 };
 const SPAWN = { x: 3.0, y: 0, z: 4.4 };
-const FORGE = { x: 44, z: -50 };
-const TOWER = { x: -47, z: -52 };
-const QUARRY = { x: 62, z: 2 };
-const DOME = { x: 46.5, z: 48.5 };
-const EASEL_POS = { x: -42.5, z: 42.5 };
+/** Spark-Forge geode sheltered inside the striped Stadium dome (Station 1). */
+const FORGE = { x: B_SPARK.cx + 2.25, z: B_SPARK.cz - 4.0 };
+const STADIUM_R = 7.5;
+/** Height of the Station 1 gem above the Spark-Peak meadow (clear of the 6.5u shell + gold finial). */
+const STADIUM_GEM_LIFT = 10.2;
+/** Rainbow Clocktower (Station 2). */
+const TOWER = { x: B_CLOUD.cx - 4.0, z: B_CLOUD.cz - 6.0 };
+/** Banana Lab terraced quarry pit (Station 3). */
+const QUARRY = { x: B_BANANA.cx, z: B_BANANA.cz };
+/** Insect Snow-Dome in the Firefly Spirit Forest (Station 4). */
+const DOME = { x: B_FOREST.cx + 4.0, z: B_FOREST.cz - 9.0 };
+/** Giant Camphor Spirit Tree + the turquoise Frozen Pond skating rink. */
+const SPIRIT_TREE = { x: B_FOREST.cx - 7.75, z: B_FOREST.cz + 6.0 };
+const RINK = { x: B_FOREST.cx + 10.0, z: B_FOREST.cz + 9.0, rx: 8.0, rz: 7.0 };
+const EASEL_POS = { x: B_CANDY.cx + 8.5, z: B_CANDY.cz - 1.5 };
 const FOUNTAIN_POS = { x: -11.0, z: 2.0 };
 const PIPS_YARD_DECK = (BUILD_GRID_X * BLOCK_SIZE) / 2; // 6.0u half-width around TERRACE_CENTER
-
-// Pond & waterfall anchors on SE Snow-Dome Glade and SW Lakeside Cozy Cabin islands
-const POND_SE = { x: 38.0, z: 53.5, rx: 4.1, rz: 3.3 };
-const POND_SW = { x: -41.0, z: 51.5, rx: 4.1, rz: 3.2 };
-const STREAM_SE: Poly = [[39.0, 56.2], [41.5, 59.5], [43.0, 66.0]];
-const STREAM_SW: Poly = [[-42.0, 54.0], [-43.5, 57.5], [-44.5, 63.0]];
+/** Strawberry-wafer forecourt centre (south of the dollhouse cafe porch). */
+const FORECOURT = { x: B_CANDY.cx + 0.5, z: B_CANDY.cz + 0.5 };
+/** Two bold plunging rim waterfalls, mirrored across the North-South axis (Banana Lab + Firefly Forest). */
+const WATERFALLS = [
+  { x: B_BANANA.cx + 8.0, z: B_BANANA.cz + 16.0, dx: 0.5, dz: 0.866 },
+  { x: B_FOREST.cx - 8.0, z: B_FOREST.cz + 16.0, dx: -0.5, dz: 0.866 },
+] as const;
 
 export interface GlideLedgeSpec {
   readonly id: string;
@@ -304,7 +448,7 @@ function makeBridgeGlideLedge(id: string, bridgeId: string, backOffset: number, 
     id,
     bridgeId,
     x: br.bx - ux * backOffset,
-    y: br.by,
+    y: br.by, // Violet's standing height on the takeoff apron: one 0.25u course above the biome's snow
     z: br.bz - uz * backOffset,
     dx: ux,
     dz: uz,
@@ -312,18 +456,54 @@ function makeBridgeGlideLedge(id: string, bridgeId: string, backOffset: number, 
   };
 }
 
-// Elevated Crystal-Wing Glide Overlook ledges aligned directly with the descending Clocktower (y=6) & Forge (y=4) bridges
+// Elevated Crystal-Wing Glide Overlook ledges aligned with the descending Cloudsdale (y=6) & Stadium (y=4) bridges
 export const GLIDE_LEDGES: readonly GlideLedgeSpec[] = [
   makeBridgeGlideLedge('glide-clocktower', 'bridge-clocktower', 2.0, PAL.gold),
   makeBridgeGlideLedge('glide-forge', 'bridge-forge', 2.0, PAL.crystalPale),
 ] as const;
+
+/** One row of the exact 60° biome anchor table (tests + closeout packet read this). */
+export interface BiomeAnchorSpec {
+  readonly id: string;
+  readonly biome: string;
+  readonly name: string;
+  /** Homework station that unlocks the biome (1..5), or null for the 5/5 Crown Citadel. */
+  readonly station: number | null;
+  /** Compass bearing in degrees clockwise from North (-Z). */
+  readonly angle: number;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly elevation: number;
+}
+
+export const BIOME_ANCHORS: readonly BiomeAnchorSpec[] = ISLAND_BODIES.filter((b) => b.angle !== null).map((b) => ({
+  id: b.id,
+  biome: b.biome,
+  name: b.name,
+  station: b.arenaIndex,
+  angle: b.angle as number,
+  x: b.cx,
+  z: b.cz,
+  radius: b.rx,
+  elevation: b.y,
+}));
+
+/** Short biome name shown on each Bridge Gate Pedestal: `Unlock Bridge #N · <name>`. */
+export const BRIDGE_GATE_NAMES: readonly string[] = [
+  'Poké-Peak',
+  'Pony Cloudsdale',
+  'Banana Lab',
+  'Firefly Forest',
+  'Candy-Cat Bakery',
+];
 
 /** Exported single source of truth for every island, bridge, hub, and harvest anchor. */
 export const ARCHIPELAGO_ANCHORS: ArchipelagoAnchors = {
   spawn: new THREE.Vector3(SPAWN.x, SPAWN.y, SPAWN.z),
   plaza: new THREE.Vector3(PLAZA.x, 0, PLAZA.z),
   pipsYard: TERRACE_CENTER.clone(),
-  vault: new THREE.Vector3(0, T_BRIDGEHEAD + U, -80),
+  vault: new THREE.Vector3(B_CROWN.cx, T_BRIDGEHEAD + U, B_CROWN.cz),
   islands: ISLAND_BODIES.map((b): ArchipelagoIslandAnchor => ({
     id: b.id,
     arenaIndex: b.arenaIndex,
@@ -348,41 +528,54 @@ export const ARCHIPELAGO_ANCHORS: ArchipelagoAnchors = {
     { x: TERRACE_CENTER.x - 8.5, z: TERRACE_CENTER.z + 4.5, kind: 'log' },
     { x: TERRACE_CENTER.x + 8.2, z: TERRACE_CENTER.z + 3.5, kind: 'geode' },
     { x: TERRACE_CENTER.x + 9.5, z: -7.0, kind: 'log' },
-    // Three glowing canyon geodes & veins lining Number-Block Quarry Island!
+    // Three glowing jelly geodes & veins inside the Banana Lab quarry pit
     { x: QUARRY.x - 6.0, z: QUARRY.z - 5.5, kind: 'geode' },
     { x: QUARRY.x + 6.5, z: QUARRY.z - 4.5, kind: 'vein' },
     { x: QUARRY.x + 5.5, z: QUARRY.z + 5.5, kind: 'geode' },
+    // Mineable Evolution-Stone crystal veins on the Spark-Peak meadow
+    { x: B_SPARK.cx - 9.0, z: B_SPARK.cz - 14.0, kind: 'vein' },
+    { x: B_SPARK.cx + 15.0, z: B_SPARK.cz + 6.0, kind: 'vein' },
+    { x: B_SPARK.cx - 2.0, z: B_SPARK.cz + 16.0, kind: 'geode' },
   ],
 };
 
+const BR = ARCH_BRIDGES;
 const PATHS: Poly[] = [
-  // Central Sanctuary spokes: Plaza -> Pip's Yard gate, Plaza -> Grand North Stairs, Plaza -> all 5 bridgeheads
-  [[0, -11.0], [0, 9.25]],
-  [[PLAZA.x, PLAZA.z], [13.0, -13.0]],
-  [[PLAZA.x, PLAZA.z], [-13.0, -13.0]],
-  [[PLAZA.x, PLAZA.z], [16.0, 1.0]],
-  [[0, 7.5], [12.0, 16.0]],
-  [[0, 7.5], [-12.0, 15.0]],
+  // Central Sanctuary: Grand North Stairs foot -> Plaza -> Pip's Yard North Gate
+  [[0, -16.0], [0, 9.25]],
+  // Radial spokes from the Plaza to the four diagonal Bridge Gate Pedestals
+  [[PLAZA.x, PLAZA.z], [BR[0].ax, BR[0].az]],
+  [[PLAZA.x, PLAZA.z], [BR[1].ax, BR[1].az]],
+  [[0, 5.0], [BR[2].ax, BR[2].az]],
+  [[0, 5.0], [BR[3].ax, BR[3].az]],
+  // Pip's Yard South Gate -> the Bakery Bridge Gate
+  [[0, 22.5], [BR[4].ax, BR[4].az]],
   [[-4.5, -1.0], [-10.0, 2.0]],
-  // Anvil Forge Island walk (passes directly across the Forge Crystal-Wing Glide Ledge)
-  [[35.0, -39.0], [GLIDE_LEDGES[1].x, GLIDE_LEDGES[1].z], [43.5, -45.5], [44.0, -49.0]],
-  // Clocktower Market Island walk (passes directly across the Clocktower Crystal-Wing Glide Ledge)
-  [[-35.0, -39.0], [GLIDE_LEDGES[0].x, GLIDE_LEDGES[0].z], [-44.5, -47.0], [-47.0, -49.5]],
-  // Number-Block Quarry canyon entry walk
-  [[50.0, 2.0], [58.5, 2.0]],
-  // Firefly Snow-Dome Glade walk (dry path north-east of pond)
-  [[35.0, 41.0], [41.0, 46.5], [43.5, 48.5]],
-  // Lakeside Cozy Cabin walk
-  [[-38.0, 36.0], [-43.5, 42.5], [-51.0, 44.5]],
+  // Spark-Peak meadow walk: bridge -> glide ledge -> Stadium south arch
+  [[BR[0].bx, BR[0].bz], [GLIDE_LEDGES[1].x, GLIDE_LEDGES[1].z], [FORGE.x - 9.0, FORGE.z + 12.0], [FORGE.x, FORGE.z + 10.0]],
+  // Cloudsdale walk: bridge -> glide ledge -> Rainbow Clocktower market
+  [[BR[1].bx, BR[1].bz], [GLIDE_LEDGES[0].x, GLIDE_LEDGES[0].z], [TOWER.x + 9.0, TOWER.z + 8.0], [TOWER.x + 3.0, TOWER.z + 5.0]],
+  // Banana Lab walk: bridge -> west quarry mouth -> pit floor
+  [[BR[2].bx, BR[2].bz], [QUARRY.x - 21.5, QUARRY.z - 6.0], [QUARRY.x - 19.0, QUARRY.z], [QUARRY.x - 8.0, QUARRY.z]],
+  // Firefly Spirit Forest walk: bridge -> Insect Snow-Dome -> Spirit Tree -> skating rink
+  [[BR[3].bx, BR[3].bz], [DOME.x + 9.0, DOME.z - 2.0], [DOME.x + 4.5, DOME.z + 1.0]],
+  [[DOME.x + 4.5, DOME.z + 1.0], [B_FOREST.cx + 2.0, B_FOREST.cz + 2.0], [RINK.x - 6.0, RINK.z - 5.0]],
+  // Candy-Cat Bakery walk: bridge -> round the dollhouse cafe -> strawberry forecourt
+  [[BR[4].bx, BR[4].bz], [B_CANDY.cx - 6.0, B_CANDY.cz - 14.0], [B_CANDY.cx - 6.5, B_CANDY.cz - 2.0], [FORECOURT.x - 3.0, FORECOURT.z + 1.0]],
+  // Crown Citadel royal walk: Rainbow Bridge landing -> Vault dais
+  [[B_CROWN.cx, B_CROWN.cz + BIOME_RADIUS], [B_CROWN.cx, B_CROWN.cz + 4.0]],
 ];
 
-/** Inside-positive outline field of island `b` (organic sculpted snow cliff edge). */
+/**
+ * Inside-positive outline field of island `b` (organic sculpted cliff edge). The rim noise is a
+ * function of |x|, so the whole landmass outline mirrors exactly across the North-South axis.
+ */
 function islandField(x: number, z: number, b: IslandBodySpec): number {
   const dx = x - b.cx;
   const dz = z - b.cz;
   if (Math.abs(dx) > b.rx + 3 || Math.abs(dz) > b.rz + 3) return -99;
   const f = ell(x, z, b.cx, b.cz, b.rx, b.rz);
-  const n = (vnoise2(x * 0.19 + b.cx * 0.13 + 11.3, z * 0.19 + b.cz * 0.17 + 7.9) - 0.5) * 1.45;
+  const n = (vnoise2(Math.abs(x) * 0.19 + Math.abs(b.cx) * 0.13 + 11.3, z * 0.19 + b.cz * 0.17 + 7.9) - 0.5) * 1.45;
   return f + n;
 }
 
@@ -405,30 +598,9 @@ function outlineField(x: number, z: number): number {
   return nearestIsland(x, z).edge;
 }
 
-interface WaterHit {
-  level: number;
-  deep: number;
-}
-
-/** Water membership on SE Snow-Dome Glade & SW Cozy Cabin frozen ponds + rim outlets. */
-function waterAt(x: number, z: number, grow: number): WaterHit | null {
-  // SE Firefly Snow-Dome Glade frozen pond & rim outlet
-  if (x > 26 && z > 36) {
-    const lf =
-      ell(x, z, POND_SE.x, POND_SE.z, POND_SE.rx, POND_SE.rz) +
-      (vnoise2(x * 0.65 + 70.2, z * 0.65 + 90.6) - 0.5) * 0.45;
-    if (lf > -grow) return { level: WATER_T0, deep: Math.min(2, Math.max(0, Math.floor(lf / 0.9))) };
-    if (polyDist(x, z, STREAM_SE) < 0.75 + grow) return { level: WATER_T0, deep: 0 };
-  }
-  // SW Lakeside Cozy Cabin frozen pond & rim outlet
-  if (x < -28 && z > 36) {
-    const lf =
-      ell(x, z, POND_SW.x, POND_SW.z, POND_SW.rx, POND_SW.rz) +
-      (vnoise2(x * 0.65 + 19.4, z * 0.65 + 43.1) - 0.5) * 0.45;
-    if (lf > -grow) return { level: WATER_T0, deep: Math.min(2, Math.max(0, Math.floor(lf / 0.9))) };
-    if (polyDist(x, z, STREAM_SW) < 0.75 + grow) return { level: WATER_T0, deep: 0 };
-  }
-  return null;
+/** Inside-positive field of the walkable turquoise Frozen Pond skating rink (Firefly Spirit Forest). */
+function rinkField(x: number, z: number): number {
+  return ell(x, z, RINK.x, RINK.z, RINK.rx, RINK.rz);
 }
 
 const K_SNOW = 0;
@@ -438,18 +610,38 @@ const K_STAIR = 3;
 const K_CURB = 4;
 const K_QUARRY = 5;
 const K_YARD = 6;
-const K_BED = 7;
-const K_BANK = 8;
+// (7 and 8 were the carved pond bed / bank: the Frozen Pond is now walkable K_ICE)
 const K_PARAPET = 9;
 const K_PAD = 10;
+// v5.0 themed biome ground covers (one per outer landmass) + walkable frozen-pond ice
+const K_GRASS = 11;
+const K_CLOUD = 12;
+const K_BANANA = 13;
+const K_MOSS = 14;
+const K_CANDY = 15;
+const K_ROYAL = 16;
+const K_ICE = 17;
+
+const GROUND_KIND: Record<BiomeKey, number> = {
+  sanctuary: K_SNOW,
+  spark: K_GRASS,
+  cloud: K_CLOUD,
+  banana: K_BANANA,
+  forest: K_MOSS,
+  candy: K_CANDY,
+  crown: K_ROYAL,
+};
+
+/** Open, plantable ground (snow or a biome's own cover) as opposed to paving, pads, ice or stone. */
+const isGroundKind = (kind: number): boolean => kind === K_SNOW || (kind >= K_GRASS && kind <= K_ROYAL);
 
 function inRect(x: number, z: number, x0: number, x1: number, z0: number, z1: number): boolean {
   return x >= x0 && x < x1 && z >= z0 && z < z1;
 }
 
-/** Semicircular cobbled forecourt in front of the Cozy Cabin porch. */
+/** Semicircular strawberry-wafer forecourt in front of the Candy-Cat Bakery porch. */
 function inForecourt(x: number, z: number): boolean {
-  return z >= 42.0 && ell(x, z, -50.5, 44.5, 7.5, 4.2) > 0;
+  return z >= FORECOURT.z - 2.5 && ell(x, z, FORECOURT.x, FORECOURT.z, 7.5, 4.2) > 0;
 }
 
 interface Surf {
@@ -459,76 +651,71 @@ interface Surf {
   deep: number;
 }
 
-/** Analytic top surface (world units, integer 1.0u terrain elevations) for any archipelago column. */
+/** Analytic top surface (world units, even 2.0u macro-terrain elevations) for any hex-star column. */
 function surfaceAt(x: number, z: number): Surf {
   const { body } = nearestIsland(x, z);
   if (!body) return { h: 0, kind: K_SNOW, water: NaN, deep: 0 };
 
   let h = body.y;
-  let kind = K_SNOW;
+  const ground = GROUND_KIND[body.biome];
+  let kind = ground;
 
-  if (body.id === 'sanctuary') {
-    // North Bridgehead plateau (y = 4) launching the 5-Span Rainbow Bridge due North
-    if (inRect(x, z, -6.5, 6.5, -25.5, -18.5)) {
-      h = T_BRIDGEHEAD;
-      kind = Math.abs(x) < 3.5 ? K_PATH : K_SNOW;
-    } else if (Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z)) <= PIPS_YARD_DECK + 0.75) {
-      h = 0;
-      kind = K_PAD;
-    } else if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r) {
-      h = 0;
-      kind = K_PLAZA;
+  switch (body.biome) {
+    case 'sanctuary': {
+      // North Bridgehead plateau (y = 4) launching the 5-Span Rainbow Bridge due North off the rim
+      if (Math.abs(x) < 6.0 && z < -24.0) {
+        h = T_BRIDGEHEAD;
+        kind = Math.abs(x) < 4.0 ? K_PATH : K_SNOW;
+      } else if (Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z)) <= PIPS_YARD_DECK + 0.75) {
+        kind = K_PAD;
+      } else if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r) {
+        kind = K_PLAZA;
+      }
+      break;
     }
-  } else if (body.id === 'anvil-forge') {
-    if (ell(x, z, FORGE.x + 0.8, FORGE.z + 2.5, 6.0, 4.5) > 0) {
-      kind = K_YARD;
+    case 'spark': {
+      // Stadium floor under the striped dome + a grassy lookout knoll (y = 6) on the far north-east rim
+      if (Math.hypot(x - FORGE.x, z - FORGE.z) < STADIUM_R + 1.0) kind = K_YARD;
+      else if (ell(x, z, body.cx + 15.0, body.cz - 15.0, 8.0, 7.0) > 0) h = T_FORGE + 2;
+      break;
     }
-  } else if (body.id === 'frost-clock') {
-    if (inRect(x, z, TOWER.x - 3.5, TOWER.x + 8.5, TOWER.z - 2.5, TOWER.z + 6.0)) {
-      kind = K_PATH;
+    case 'cloud': {
+      // Rainbow Clocktower market square + two cotton-candy cloud hills (y = 8)
+      if (inRect(x, z, TOWER.x - 3.5, TOWER.x + 8.5, TOWER.z - 2.5, TOWER.z + 6.0)) kind = K_PATH;
+      else if (ell(x, z, body.cx - 13.0, body.cz + 15.0, 8.0, 6.5) > 0 || ell(x, z, body.cx + 14.0, body.cz - 16.0, 7.0, 6.0) > 0) {
+        h = T_TOWER + 2;
+      }
+      break;
     }
-  } else if (body.id === 'number-quarry') {
-    // Crystalline quarry canyon: flat y = 0 excavation floor + open west mouth; y = 3..4 canyon rim walls on N/E/S
-    const qr = Math.hypot(x - QUARRY.x, z - QUARRY.z);
-    const inMouth = x < QUARRY.x - 4.0 && z > QUARRY.z - 4.5 && z < QUARRY.z + 4.5;
-    if (qr < 9.5 || inMouth) {
-      h = 0;
-      kind = qr < 7.5 ? K_QUARRY : K_SNOW;
-    } else {
-      const rimDepth = qr - 9.5;
-      h = rimDepth > 2.8 ? 4 : 3;
-      kind = K_QUARRY;
+    case 'banana': {
+      // Banana-yellow terraced quarry: y = 0 pit floor + open west mouth, stepping 2 -> 4 -> 2 back to the meadow
+      const qr = Math.hypot(x - QUARRY.x, z - QUARRY.z);
+      const inMouth = x < QUARRY.x - 4.0 && z > QUARRY.z - 4.5 && z < QUARRY.z + 4.5;
+      if (qr < 9.5 || inMouth) kind = qr < 7.5 ? K_QUARRY : ground;
+      else if (qr < 13.5) h = 2;
+      else if (qr < 17.5) h = 4;
+      else if (qr < 20.0) h = 2;
+      break;
     }
-  } else if (body.id === 'insect-dome') {
-    // Sheltered NE pine bluff (y = 2) overlooking the Snow-Dome & frozen pond
-    if (ell(x, z, 50.5, 42.5, 5.5, 4.5) > 0 && Math.hypot(x - DOME.x, z - DOME.z) > 4.6) {
-      h = 2;
+    case 'forest': {
+      // Walkable turquoise Frozen Pond rink + a sheltered pine ridge (y = 2) behind the Spirit Tree
+      if (rinkField(x, z) > 0) kind = K_ICE;
+      else if (ell(x, z, body.cx - 16.0, body.cz - 12.0, 8.0, 7.0) > 0) h = 2;
+      break;
     }
-  } else if (body.id === 'cozy-cabin') {
-    // Sheltered west snow-pine ridge behind the Cozy Cabin
-    if (ell(x, z, -59.5, 41.0, 5.0, 6.5) > 0 && x < -55.5) {
-      h = 2;
-    } else if (inForecourt(x, z)) {
-      kind = K_PATH;
+    case 'candy': {
+      // Strawberry-wafer forecourt + a mint-frosting sprinkle hill (y = 2) east of the cookie garden
+      if (inForecourt(x, z)) kind = K_PATH;
+      else if (ell(x, z, body.cx + 17.0, body.cz - 10.0, 7.0, 6.0) > 0) h = 2;
+      break;
     }
-  } else if (body.id === 'crown-vault') {
-    h = T_BRIDGEHEAD;
-    kind = Math.hypot(x, z + 80) < 4.5 ? K_PLAZA : K_SNOW;
+    default:
+      break;
   }
 
-  // Water bodies on SE Snow-Dome Glade & SW Cozy Cabin islands
-  const w = waterAt(x, z, 0);
-  if (w) {
-    return { h: w.level, kind: K_BED, water: w.level, deep: w.deep };
-  }
-  const near = waterAt(x, z, 0.8);
-  if (near && kind === K_SNOW && h === 0) {
-    return { h: 0, kind: K_BANK, water: NaN, deep: 0 };
-  }
-
-  if (kind === K_SNOW) {
+  if (isGroundKind(kind) && h === body.y) {
     for (let i = 0; i < PATHS.length; i++) {
-      if (polyDist(x, z, PATHS[i]) < 1.15) {
+      if (polyDist(x, z, PATHS[i]) < 1.45) {
         kind = K_PATH;
         break;
       }
@@ -643,6 +830,8 @@ interface Terrain {
   top: Int16Array;
   bot: Int16Array;
   kind: Uint8Array;
+  /** Index into ISLAND_BODIES of the landmass that owns each column. */
+  bio: Uint8Array;
   waterTop: Int16Array;
   lip: Set<number>;
   boxes: MergedVoxelBox[];
@@ -666,21 +855,76 @@ function terrainSolid(t: Terrain, gx: number, gy: number, gz: number): boolean {
   return t.lip.has(cellKey(ci, k, cj));
 }
 
-function surfaceTopColor(kind: number, gx: number, gz: number, _h: number, deep: number, ultra: boolean): number {
-  const x = (gx + 0.5) * U;
-  const z = (gz + 0.5) * U;
+/** Themed biome colours shared by the macro terrain tops, cliff skirts and prop re-skins. */
+const BIO = {
+  grass: 0x3fbf72,
+  grassLight: 0x58d68a,
+  grassDeep: 0x2fa862,
+  stadiumRed: 0xe2574c,
+  stadiumRedDeep: 0xc23f3a,
+  stadiumWhite: 0xf6f5fb,
+  clay: 0xb9643e,
+  spark: 0xffd93b,
+  sparkDeep: 0xf2b824,
+  cloud: 0xfdf7ff,
+  cloudPink: 0xffd9ec,
+  cloudBlue: 0xd6ecff,
+  cloudLilac: 0xe6dcff,
+  banana: 0xffd84a,
+  bananaLight: 0xffe680,
+  bananaDeep: 0xf2b824,
+  bananaPeel: 0xe0a21a,
+  labFloor: 0xfff3c4,
+  labFloorAlt: 0xffe9a0,
+  overall: 0x3f7fd9,
+  goggle: 0xc9d3e6,
+  jellyPink: 0xff7eb6,
+  jellyGreen: 0x7dea9a,
+  jellyPurple: 0xb98cff,
+  moss: 0x62b274,
+  mossLight: 0x86cf8f,
+  mossDeep: 0x4b9a63,
+  bark: 0x6b4a34,
+  barkDeep: 0x543726,
+  canopy: 0x3d9960,
+  canopyLight: 0x57b877,
+  canopyDeep: 0x2c7d50,
+  rink: 0x9eeaf2,
+  rinkDeep: 0x7fdcea,
+  strawberry: 0xff9fc2,
+  strawberryDeep: 0xf0749f,
+  strawberryCream: 0xffd3e2,
+  mintFrost: 0xc9f4e2,
+  mintDeep: 0x8fe3c5,
+  vanilla: 0xfff3e2,
+  wafer: 0xf2cf9a,
+  cookie: 0xd9a066,
+  choc: 0x7a4630,
+  sponge: 0x8a5236,
+  royal: 0xb9a2ee,
+  royalDeep: 0xa48be4,
+  royalGold: 0xf4d27a,
+} as const;
+
+/** Top colour of one 2.0u macro terrain block (`gx`, `gz` = its fine-cell origin). */
+function surfaceTopColor(kind: number, gx: number, gz: number, h: number, _deep: number, ultra: boolean): number {
+  const x = (gx + 4) * U;
+  const z = (gz + 4) * U;
+  const bi = gx >> 3;
+  const bj = gz >> 3;
+  const check = ((bi + bj) & 1) === 0;
   switch (kind) {
     case K_PATH: {
       if (!ultra) return PAL.cobble;
-      return tone3(PAL.cobble, PAL.cobbleLight, PAL.cobbleDark, hash2(gx >> 2, gz >> 2));
+      return tone3(PAL.cobble, PAL.cobbleLight, PAL.cobbleDark, hash2(bi, bj));
     }
     case K_PAD:
       return PAL.cream;
     case K_PLAZA: {
       const r = Math.hypot(x - PLAZA.x, z - PLAZA.z);
-      if (r > PLAZA.r - 1.1) return PAL.roseLight;
+      if (r > PLAZA.r - 1.6) return PAL.roseLight;
       if (!ultra) return PAL.cobble;
-      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.cobble : PAL.cobbleLight;
+      return check ? PAL.cobble : PAL.cobbleLight;
     }
     case K_STAIR:
       return PAL.creamLight;
@@ -688,18 +932,33 @@ function surfaceTopColor(kind: number, gx: number, gz: number, _h: number, deep:
       return PAL.creamDark;
     case K_PARAPET:
       return PAL.creamLight;
-    case K_QUARRY: {
-      if (!ultra) return PAL.slateLight;
-      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.slateLight : PAL.slate;
+    case K_QUARRY:
+      return check ? BIO.labFloor : BIO.labFloorAlt;
+    case K_YARD:
+      return check ? BIO.stadiumWhite : BIO.stadiumRed;
+    case K_GRASS: {
+      if (!ultra) return BIO.grass;
+      const n = vnoise2(x * 0.11 + 3.1, z * 0.11 + 9.7);
+      const streak = Math.sin(x * 0.35 + z * 0.22 + n * 3.2);
+      return streak > 0.55 ? BIO.grassLight : n > 0.62 ? BIO.grassDeep : BIO.grass;
     }
-    case K_YARD: {
-      if (!ultra) return PAL.yard;
-      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.yard : PAL.yardDark;
+    case K_CLOUD: {
+      const n = vnoise2(x * 0.09 + 41.3, z * 0.09 + 17.9);
+      return n > 0.62 ? BIO.cloudPink : n < 0.38 ? BIO.cloudBlue : BIO.cloud;
     }
-    case K_BED:
-      return deep >= 2 ? PAL.bedDeep : deep === 1 ? PAL.bed : PAL.ice;
-    case K_BANK:
-      return hash2(Math.floor(x) + 77, Math.floor(z) + 33) > 0.5 ? PAL.ice : PAL.snow;
+    case K_BANANA:
+      return h >= 4 ? BIO.bananaLight : h >= 2 ? BIO.banana : check ? BIO.banana : BIO.bananaDeep;
+    case K_MOSS: {
+      if (!ultra) return BIO.moss;
+      const n = vnoise2(x * 0.13 + 7.7, z * 0.13 + 23.4);
+      return n > 0.64 ? BIO.mossLight : n < 0.36 ? BIO.mossDeep : BIO.moss;
+    }
+    case K_CANDY:
+      return check ? BIO.strawberryCream : BIO.mintFrost;
+    case K_ROYAL:
+      return (bi & 3) === 0 || (bj & 3) === 0 ? BIO.royalGold : check ? BIO.royal : BIO.royalDeep;
+    case K_ICE:
+      return check ? BIO.rink : BIO.rinkDeep;
     default: {
       if (!ultra) return PAL.snow;
       const streak = Math.sin(x * 0.35 + z * 0.22 + vnoise2(x * 0.16, z * 0.16) * 3.2);
@@ -708,15 +967,42 @@ function surfaceTopColor(kind: number, gx: number, gz: number, _h: number, deep:
   }
 }
 
+/**
+ * Themed cliff courses directly under each biome's top block (cake layers, cloud billows, banana
+ * strata, mossy loam...). Returns 0 to fall back to the shared height-banded keel strata.
+ */
+function biomeSkirtColor(biome: BiomeKey, depth: number, ci: number, cj: number): number {
+  switch (biome) {
+    case 'spark':
+      return depth === 1 ? BIO.clay : depth === 2 ? BIO.stadiumWhite : depth === 3 ? BIO.stadiumRedDeep : 0;
+    case 'cloud':
+      if (depth > 3) return 0;
+      return ((ci + cj + depth) & 1) === 0 ? BIO.cloud : depth === 2 ? BIO.cloudPink : BIO.cloudBlue;
+    case 'banana':
+      return depth === 1 ? BIO.bananaDeep : depth === 2 ? BIO.bananaLight : depth === 3 ? BIO.bananaPeel : 0;
+    case 'forest':
+      return depth === 1 ? BIO.mossDeep : depth === 2 ? BIO.bark : depth === 3 ? BIO.barkDeep : 0;
+    case 'candy':
+      return depth === 1 ? BIO.vanilla : depth === 2 ? BIO.sponge : depth === 3 ? BIO.strawberry : depth === 4 ? BIO.choc : 0;
+    case 'crown':
+      return depth === 1 ? BIO.royalGold : depth === 2 ? PAL.amethLight : depth === 3 ? PAL.ameth : 0;
+    default:
+      return 0;
+  }
+}
+
 function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz: number) => boolean): Terrain {
   const ultra = lod === 'ultra';
-  // True 1.0u hollow-shell terrain blocks (4x fine 0.25u voxel pitch) across the ~148u archipelago
-  const s = 4;
-  const cu = s * U; // 1.0 world unit per terrain block
-  const minI = -69;
-  const maxI = 82;
-  const minJ = -94;
-  const maxJ = 70;
+  // True 2.0u hollow-shell macro terrain blocks (8x the fine 0.25u voxel pitch) across the ~220u x 244u hex-star.
+  // The lattice is centred on x = 0, so the sculpted landmass mirrors exactly across the North-South axis.
+  const s = 8;
+  const cu = s * U; // 2.0 world units per macro terrain block
+  const reachX = Math.ceil((Math.max(...ISLAND_BODIES.map((b) => Math.abs(b.cx) + b.rx)) + 4) / cu);
+  const reachZ = Math.ceil((Math.max(...ISLAND_BODIES.map((b) => Math.abs(b.cz) + b.rz)) + 4) / cu);
+  const minI = -reachX;
+  const maxI = reachX - 1;
+  const minJ = -reachZ;
+  const maxJ = reachZ - 1;
   const w = maxI - minI + 1;
   const d = maxJ - minJ + 1;
   const t: Terrain = {
@@ -730,6 +1016,7 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     top: new Int16Array(w * d),
     bot: new Int16Array(w * d),
     kind: new Uint8Array(w * d),
+    bio: new Uint8Array(w * d),
     waterTop: new Int16Array(w * d).fill(NO_WATER),
     lip: new Set<number>(),
     boxes: [],
@@ -745,17 +1032,13 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
       if (!hit.body || hit.edge <= 0) continue;
       const idx = terrainIndex(t, ci, cj);
       const sf = surfaceAt(x, z);
-      let topC = Math.round(sf.h / cu);
-      if (!Number.isNaN(sf.water)) {
-        // Carve 1.0u pond basin; crisp 0.25u turquoise water slabs are sculpted directly in vb
-        t.waterTop[idx] = 0;
-        topC = -1;
-      }
+      const topC = Math.round(sf.h / cu);
       const botC = Math.min(topC - 2, Math.floor((hit.body.y - keelDepth(x, z, hit.edge, hit.body, ultra)) / cu));
       t.exists[idx] = 1;
       t.top[idx] = topC;
       t.bot[idx] = botC;
       t.kind[idx] = sf.kind;
+      t.bio[idx] = ISLAND_BODIES.indexOf(hit.body);
       deepArr[idx] = sf.deep;
       surfH[idx] = sf.h;
     }
@@ -845,25 +1128,33 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
       const upperLow = Math.max(B, Math.min(T - 1, minNT));
       const lowerHigh = Math.min(upperLow - 1, Math.max(B, maxNB - 1));
 
+      const biome = ISLAND_BODIES[t.bio[idx]].biome;
       const emitCell = (k: number): void => {
         const depth = T - 1 - k;
         const gyF = k * s;
         if (depth === 0) {
           const col = surfaceTopColor(kind, gxF, gzF, surfH[idx], deepArr[idx], ultra);
+          if (kind === K_ICE) {
+            emit(ci, k, cj, col, CRM, false); // glossy turquoise frozen-pond ice
+            return;
+          }
           const hero = kind === K_PATH || kind === K_PLAZA || kind === K_STAIR || kind === K_CURB || kind === K_YARD;
           emit(ci, k, cj, col, hero ? MH : MI, true);
           return;
         }
-        if (kind === K_QUARRY && k >= 0) {
-          if (k === 1) {
-            emit(ci, k, cj, (ci + cj) % 2 === 0 ? PAL.crystal : PAL.crystalPale, CRM, false);
-          } else {
-            emit(ci, k, cj, k % 2 === 0 ? PAL.slate : PAL.slateDark, MI, true);
-          }
+        // Glowing jelly geodes studding the Banana Lab terraces / Evolution-Stone seams in the Spark-Peak cliffs
+        if (depth === 1 && biome === 'banana' && ((ci * 3 + cj * 5) & 3) === 0) {
+          const pick = (ci + cj * 2) % 3;
+          emit(ci, k, cj, pick === 0 ? BIO.jellyPink : pick === 1 ? BIO.jellyGreen : BIO.jellyPurple, CRM, false);
           return;
         }
-        if (kind === K_BED && depth <= 1) {
-          emit(ci, k, cj, PAL.bed, MI, true);
+        if (depth === 2 && biome === 'spark' && ((ci * 5 + cj * 3) % 7) === 0) {
+          emit(ci, k, cj, (ci + cj) % 2 === 0 ? PAL.mint : PAL.iceCrystal, CRM, false);
+          return;
+        }
+        const skirt = biomeSkirtColor(biome, depth, ci, cj);
+        if (skirt !== 0) {
+          emit(ci, k, cj, skirt, MI, true);
           return;
         }
         if (ultra) {
@@ -919,6 +1210,122 @@ function terrainBottomAt(t: Terrain, x: number, z: number): number {
 interface SculptCtx {
   vb: VoxelBuilder;
   ultra: boolean;
+  /** Walk-over floor decals (pads, piano keys, capture-orb tiles): cells Violet stands ON, never bumps into. */
+  inlay: Set<number>;
+  /** Extra walk blockers for macro-lattice shapes that are not fine cells in `vb` (domes, trunks, arch feet). */
+  blockers: ((x: number, z: number) => boolean)[];
+  /** Macro boxes appended straight into the instanced buckets (0.5u-2.0u lattices, yawed ring-link slabs). */
+  macro: MergedVoxelBox[];
+}
+
+function makeCtx(vb: VoxelBuilder, ultra: boolean): SculptCtx {
+  return { vb, ultra, inlay: new Set<number>(), blockers: [], macro: [] };
+}
+
+/** One flat walk-over decal cell resting on the terrain top (`gy` = first cell above the ground). */
+function inlayCell(ctx: SculptCtx, gx: number, gy: number, gz: number, color: number, opts: VoxelAddOptions = MH): void {
+  ctx.vb.setCell(gx, gy, gz, color, opts);
+  ctx.inlay.add(cellKey(gx, gy, gz));
+}
+
+/** Round walk-over decal disc centred on a cell-corner coordinate. */
+function inlayDisc(
+  ctx: SculptCtx,
+  cx: number,
+  cz: number,
+  gy: number,
+  rMax: number,
+  color: (dx: number, dz: number, r: number) => number | null,
+  opts: VoxelAddOptions = MH,
+): void {
+  for (let gx = Math.floor(cx - rMax); gx <= Math.ceil(cx + rMax); gx++) {
+    for (let gz = Math.floor(cz - rMax); gz <= Math.ceil(cz + rMax); gz++) {
+      const dx = gx + 0.5 - cx;
+      const dz = gz + 0.5 - cz;
+      const r = Math.hypot(dx, dz);
+      if (r >= rMax) continue;
+      const c = color(dx, dz, r);
+      if (c !== null) inlayCell(ctx, gx, gy, gz, c, opts);
+    }
+  }
+}
+
+/** Runs `fn` with every colour written to `vb` re-skinned through `map` (themed re-dress of a legacy sculpt). */
+function withPalette(vb: VoxelBuilder, map: ReadonlyMap<number, number>, fn: () => void): void {
+  const base = VoxelBuilder.prototype.setCell;
+  vb.setCell = function (this: VoxelBuilder, gx, gy, gz, color, opts) {
+    base.call(this, gx, gy, gz, map.get(color) ?? color, opts);
+  };
+  try {
+    fn();
+  } finally {
+    delete (vb as { setCell?: unknown }).setCell;
+  }
+}
+
+/**
+ * Coarse macro-lattice sculptor: authors big shapes (domes, canopies, castle walls, the giant rainbow)
+ * on an `s`-cell lattice (s = 2 -> 0.5u blocks, s = 4 -> 1.0u blocks) so they cost a handful of
+ * instances inside the shared material pools. `flush` greedy-merges and appends them to `ctx.macro`.
+ */
+class MacroSculpt {
+  readonly mb = new VoxelBuilder();
+  constructor(
+    readonly s: number,
+    /** Fine-cell origin of macro cell (0, 0, 0). */
+    readonly ox: number,
+    readonly oy: number,
+    readonly oz: number,
+  ) {}
+
+  set(mx: number, my: number, mz: number, color: number, opts: VoxelAddOptions = MI): void {
+    this.mb.setCell(mx, my, mz, color, opts);
+  }
+
+  flush(ctx: SculptCtx): void {
+    this.mb.finishDetail({ ao: ctx.ultra, cull: true });
+    const boxes = this.mb.computeMergedBoxes();
+    this.mb.reset();
+    const s = this.s;
+    const shift = ((s - 1) * U) / 2;
+    for (const b of boxes) {
+      b.cx = b.cx * s + shift + this.ox * U;
+      b.cy = b.cy * s + shift + this.oy * U;
+      b.cz = b.cz * s + shift + this.oz * U;
+      b.sx *= s;
+      b.sy *= s;
+      b.sz *= s;
+      ctx.macro.push(b);
+    }
+  }
+}
+
+/** Appends one free macro box in world units (centre + size), optionally yawed about +Y. */
+function macroBox(
+  ctx: SculptCtx,
+  x: number,
+  y: number,
+  z: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  color: number,
+  opts: VoxelAddOptions = MI,
+  yaw = 0,
+): void {
+  ctx.macro.push({
+    cx: x - U / 2,
+    cy: y - U / 2,
+    cz: z - U / 2,
+    sx,
+    sy,
+    sz,
+    color,
+    material: opts.material ?? 'matte',
+    detail: opts.detail ?? 'micro',
+    masonry: false,
+    ...(yaw !== 0 ? { yaw } : {}),
+  });
 }
 
 /** Octagonal disc of cells centred on a cell-corner coordinate. */
@@ -1628,7 +2035,14 @@ function sculptDome(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 5 — COZY CABIN (static shell + dollhouse interior) & SLIDING ROOF
 // ---------------------------------------------------------------------------
-const CABIN = { x0: -215, x1: -193, z0: 151, z1: 169, wallTop: 13 };
+// Candy-Cat Bakery dollhouse cafe: 5.5u x 4.5u shell centred 4u north of the biome anchor, porch facing South (+z)
+const CABIN = {
+  x0: G(B_CANDY.cx) - 11,
+  x1: G(B_CANDY.cx) + 11,
+  z0: G(B_CANDY.cz - 4.0) - 9,
+  z1: G(B_CANDY.cz - 4.0) + 9,
+  wallTop: 13,
+};
 
 function sculptCabin(ctx: SculptCtx): void {
   const { vb } = ctx;
@@ -1853,7 +2267,7 @@ interface WalkPatch {
   height: (x: number, z: number) => number;
 }
 
-const GRAND_STAIRS = { x0: -2.5, x1: 2.5, walkX0: -2.0, walkX1: 2.0, z0: -19.0, z1: -11.0 };
+const GRAND_STAIRS = { x0: -2.5, x1: 2.5, walkX0: -2.0, walkX1: 2.0, z0: -24.0, z1: -16.0 };
 
 /** Analytic walkable height along the smooth 0.25u Grand North Stairs (Sanctuary Plaza -> North Bridgehead). */
 function grandStairsHeightAt(x: number, z: number): number {
@@ -1892,124 +2306,199 @@ function sculptGrandStairs(ctx: SculptCtx): void {
   crystalLantern(vb, gx1 - 1, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
 }
 
-/** Exact analytic deck height of any of the 5 permanent archipelago bridges (matches sculpted voxels to 0.00u). */
-function archBridgeHeightAt(x: number, z: number): number {
-  let best = -999;
+/** Deck-top height of radial bridge `b` at fine row `k` (0 = Sanctuary end), shared by sculpt + walk map. */
+function archBridgeRowY(b: ArchBridgeSpec, len: number, k: number): number {
+  const t = clamp(((k + 0.5) * U) / len, 0, 1);
+  return Math.round((b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI)) / U) * U;
+}
+
+/** Index of the radial homework bridge whose 3.5u walkable deck covers (x, z), or -1. */
+function archBridgeIndexAt(x: number, z: number): number {
   for (let i = 0; i < ARCH_BRIDGES.length; i++) {
     const b = ARCH_BRIDGES[i];
     const dx = b.bx - b.ax;
     const dz = b.bz - b.az;
     const len = Math.hypot(dx, dz);
-    const ux = dx / len;
-    const uz = dz / len;
     const rx = x - b.ax;
     const rz = z - b.az;
-    const proj = rx * ux + rz * uz;
-    if (proj < -0.5 || proj > len + 0.5) continue;
-    const perp = Math.abs(-rx * uz + rz * ux);
-    const halfDeck = b.width * 0.5 - U; // 1.75u walkable half-width (3.5u clear interior!)
-    if (perp > halfDeck) continue;
-    const t = clamp(proj / len, 0, 1);
-    const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
-    const h = Math.round(rawY / U) * U;
-    if (h > best) best = h;
+    const proj = (rx * dx + rz * dz) / len;
+    if (proj < 0 || proj >= len) continue;
+    const perp = Math.abs((-rx * dz + rz * dx) / len);
+    if (perp > b.width * 0.5 - U) continue; // 1.75u walkable half-width (3.5u clear interior!)
+    return i;
   }
-  return best;
+  return -1;
 }
 
-/**
- * Sculpts one solid, walkable lantern-lined stone-and-timber sky bridge between two islands.
- * Iterates every 0.25u fine cell in the bridge's AABB so diagonal spans have zero holes.
- */
-function sculptArchipelagoBridge(ctx: SculptCtx, b: ArchBridgeSpec): void {
-  const { vb } = ctx;
+/** Exact analytic deck height of radial bridge `i` (matches the sculpted deck rows to 0.00u). */
+function archBridgeHeightAt(i: number, x: number, z: number): number {
+  const b = ARCH_BRIDGES[i];
   const dx = b.bx - b.ax;
   const dz = b.bz - b.az;
   const len = Math.hypot(dx, dz);
-  const ux = dx / len;
-  const uz = dz / len;
-  const pad = b.width * 0.5 + 1.0;
-  const minGx = Math.floor((Math.min(b.ax, b.bx) - pad) / U);
-  const maxGx = Math.ceil((Math.max(b.ax, b.bx) + pad) / U);
-  const minGz = Math.floor((Math.min(b.az, b.bz) - pad) / U);
-  const maxGz = Math.ceil((Math.max(b.az, b.bz) + pad) / U);
-  const halfTotal = b.width * 0.5;
-  const halfDeck = halfTotal - U;
+  const proj = ((x - b.ax) * dx + (z - b.az) * dz) / len;
+  return archBridgeRowY(b, len, Math.floor(proj / U));
+}
 
-  for (let gz = minGz; gz <= maxGz; gz++) {
-    const wz = (gz + 0.5) * U;
-    for (let gx = minGx; gx <= maxGx; gx++) {
-      const wx = (gx + 0.5) * U;
-      const rx = wx - b.ax;
-      const rz = wz - b.az;
-      const proj = rx * ux + rz * uz;
-      if (proj < -0.5 || proj > len + 0.5) continue;
-      const perp = Math.abs(-rx * uz + rz * ux);
-      if (perp > halfTotal) continue;
-      const t = clamp(proj / len, 0, 1);
-      const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
-      const topCell = Math.round(rawY / U) - 1;
-      const edge = perp > halfDeck;
-      const plankBand = Math.floor(proj / 0.5) & 1;
+/** Deck-top height of outer-ring link slab `k` (1.0u slabs, 0 = the `from` biome end). */
+function ringLinkSlabY(link: RingLinkSpec, k: number): number {
+  const t = clamp((k + 0.5) / link.len, 0, 1);
+  return Math.round((link.ay + (link.by - link.ay) * t) / U) * U;
+}
 
+/** Index of the outer-ring link whose walkable deck covers (x, z), or -1. */
+function ringLinkIndexAt(x: number, z: number): number {
+  for (let i = 0; i < RING_LINKS.length; i++) {
+    const l = RING_LINKS[i];
+    const rx = x - l.ax;
+    const rz = z - l.az;
+    const proj = rx * l.ux + rz * l.uz;
+    if (proj < 0 || proj >= Math.ceil(l.len)) continue;
+    if (Math.abs(-rx * l.uz + rz * l.ux) > l.width * 0.5 - U) continue;
+    return i;
+  }
+  return -1;
+}
+
+function ringLinkHeightAt(i: number, x: number, z: number): number {
+  const l = RING_LINKS[i];
+  return ringLinkSlabY(l, Math.floor((x - l.ax) * l.ux + (z - l.az) * l.uz));
+}
+
+/** World yaw that turns a box's local +X onto the (ux, uz) heading. */
+const headingYaw = (ux: number, uz: number): number => Math.atan2(-uz, ux);
+
+/**
+ * Sculpts one lantern-lined stone-and-timber homework bridge on a clean local frame (+X runs down
+ * the span from the Sanctuary, Z across the 4.0u deck). The progression builder turns the merged
+ * boxes onto the bridge's exact 60° ray, so every plank stays square to the deck and the whole
+ * bridge can pop into existence the moment its Station is finished.
+ */
+function sculptLocalBridge(pb: VoxelBuilder, b: ArchBridgeSpec): void {
+  const len = Math.hypot(b.bx - b.ax, b.bz - b.az);
+  const rows = Math.floor(len / U);
+  const half = Math.round((b.width * 0.5) / U);
+  for (let k = 0; k < rows; k++) {
+    const t = clamp(((k + 0.5) * U) / len, 0, 1);
+    const topCell = Math.round(archBridgeRowY(b, len, k) / U) - 1;
+    const plankBand = (k >> 1) & 1;
+    const endT = Math.min(t, 1 - t);
+    const soffit = endT < 0.14 ? 3 : endT < 0.28 ? 2 : 1;
+    for (let j = -half; j < half; j++) {
+      const edge = j === -half || j === half - 1;
       // Deck course (top face at (topCell + 1) * U == archBridgeHeightAt)
       if (edge) {
-        vb.setCell(gx, topCell, gz, PAL.creamDark, MS);
-        vb.setCell(gx, topCell + 1, gz, plankBand === 0 ? PAL.creamLight : PAL.cream, MS);
+        pb.setCell(k, topCell, j, PAL.creamDark, MI);
+        pb.setCell(k, topCell + 1, j, plankBand === 0 ? PAL.creamLight : PAL.cream, MI);
       } else {
-        const centerGuide = perp < 0.28;
-        const deckCol = centerGuide
-          ? PAL.crystalPale
-          : plankBand === 0
-            ? PAL.plank
-            : PAL.timberLight;
-        vb.setCell(gx, topCell, gz, deckCol, centerGuide ? CRM : MH);
+        const centerGuide = j === -1 || j === 0;
+        pb.setCell(k, topCell, j, centerGuide ? PAL.crystalPale : plankBand === 0 ? PAL.plank : PAL.timberLight, centerGuide ? CRM : MH);
       }
-
       // Stone soffit arch underneath (deeper near bridgeheads, light mid-span)
-      const endT = Math.min(t, 1 - t);
-      const soffit = endT < 0.14 ? 3 : endT < 0.28 ? 2 : 1;
       for (let d = 1; d <= soffit; d++) {
-        if (d > 1 && !edge && perp < halfDeck - 0.5) continue;
-        vb.setCell(gx, topCell - d, gz, d === 1 ? PAL.slateLight : PAL.slateDark, MS);
+        if (d > 1 && !edge && j > -half + 2 && j < half - 3) continue;
+        pb.setCell(k, topCell - d, j, d === 1 ? PAL.slateLight : PAL.slateDark, MI);
       }
     }
   }
-
-  // Warm frost-stone lantern posts spaced evenly along both outer kerbs (clear of walkable interior)
+  // Warm frost-stone lantern posts spaced evenly along both outer kerbs (clear of the walkable interior)
   const postCount = Math.max(3, Math.round(len / 7.5));
   for (let p = 1; p < postCount; p++) {
-    const t = p / postCount;
-    const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
-    const baseY = Math.round(rawY / U);
-    const cx = b.ax + dx * t;
-    const cz = b.az + dz * t;
+    const k = Math.round((p / postCount) * rows);
+    const baseY = Math.round(archBridgeRowY(b, len, k) / U);
+    for (const j of [-half - 1, half]) crystalLantern(pb, k, baseY, j, 3, b.lanternColor);
+  }
+}
+
+/** Themed deck palettes of the outer-ring traversal links. */
+const LINK_STYLE: Record<RingLinkKind, { a: number; b: number; rail: number; opts: VoxelAddOptions }> = {
+  slide: { a: BIO.rink, b: 0xdff7fb, rail: PAL.iceCrystal, opts: CRM },
+  bounce: { a: 0x4a388a, b: 0x5a46a6, rail: PAL.gold, opts: MI },
+  updraft: { a: BIO.cloud, b: BIO.cloudBlue, rail: BIO.cloudPink, opts: MI },
+};
+
+/** Where each outer-ring link's traversal toys sit (distance `d` along the deck from its `from` end). */
+function ringLinkToySpots(l: RingLinkSpec): { kind: 'ice' | 'bounce' | 'geyser'; d: number }[] {
+  const out: { kind: 'ice' | 'bounce' | 'geyser'; d: number }[] = [];
+  if (l.kind === 'slide') {
+    // Frosted Ice-Slide Path: overlapping skate discs down the whole deck
+    for (let d = 2.5; d < l.len - 1.5; d += 2.5) out.push({ kind: 'ice', d });
+  } else if (l.kind === 'bounce') {
+    // Star-Bounce Launch Chain: four star pads that pass Violet down the link
+    for (const f of [0.2, 0.4, 0.6, 0.8]) out.push({ kind: 'bounce', d: l.len * f });
+  } else {
+    // Updraft Wind Geysers at both ends (the Glide Boost Rings hang between them)
+    out.push({ kind: 'geyser', d: 5 }, { kind: 'geyser', d: l.len - 5 });
+  }
+  return out;
+}
+
+/** Seconds into the scripted overlook glide at which each of the five Cloudsdale Sky-Rings hangs. */
+const SKY_RING_TIMES: readonly number[] = [0.55, 1.2, 1.85, 2.5, 3.15];
+
+/**
+ * One outer-ring traversal link between two neighbouring biomes: 1.0u deck slabs + kerb rails laid
+ * as yawed macro boxes (3 instances per metre), stepping gently down any elevation change.
+ */
+function sculptRingLink(ctx: SculptCtx, link: RingLinkSpec): void {
+  const yaw = headingYaw(link.ux, link.uz);
+  const style = LINK_STYLE[link.kind];
+  const px = -link.uz;
+  const pz = link.ux;
+  const n = Math.ceil(link.len);
+  const edge = link.width * 0.5 - U / 2;
+  // Traversal toy markers flush on the deck: gold star pads / glowing mint updraft vents
+  for (const spot of ringLinkToySpots(link)) {
+    if (spot.kind === 'ice') continue;
+    const x = link.ax + link.ux * spot.d;
+    const z = link.az + link.uz * spot.d;
+    const h = ringLinkSlabY(link, Math.floor(spot.d));
+    if (spot.kind === 'bounce') {
+      macroBox(ctx, x, h + 0.03, z, 1.7, 0.06, 1.7, PAL.gold, GDM, yaw + Math.PI / 4);
+      macroBox(ctx, x, h + 0.05, z, 1.7, 0.06, 1.7, PAL.goldPale, EMH, yaw);
+    } else {
+      macroBox(ctx, x, h + 0.03, z, 2.2, 0.06, 2.2, 0xffffff, MI, yaw);
+      macroBox(ctx, x, h + 0.05, z, 1.4, 0.06, 1.4, PAL.mint, EMH, yaw + Math.PI / 4);
+    }
+  }
+  for (let k = 0; k < n; k++) {
+    const h = ringLinkSlabY(link, k);
+    const x = link.ax + link.ux * (k + 0.5);
+    const z = link.az + link.uz * (k + 0.5);
+    macroBox(ctx, x, h - 0.25, z, 1.0, 0.5, link.width - 2 * U, (k & 1) === 0 ? style.a : style.b, style.opts, yaw);
+    if (!ctx.ultra && (k & 1) === 1) continue; // Cozy keeps every other kerb stone
     for (const side of [-1, 1]) {
-      const lx = cx - uz * (halfTotal + 0.1) * side;
-      const lz = cz + ux * (halfTotal + 0.1) * side;
-      crystalLantern(vb, G(lx), baseY, G(lz), 3, b.lanternColor);
+      macroBox(ctx, x + px * edge * side, h, z + pz * edge * side, 1.0, 0.5, U, style.rail, link.kind === 'bounce' ? GDM : style.opts, yaw);
+    }
+  }
+  // Glowing gateway posts at both ends
+  for (const [ex, ez, ey] of [[link.ax, link.az, link.ay], [link.bx, link.bz, link.by]] as [number, number, number][]) {
+    for (const side of [-1, 1]) {
+      const x = ex + px * (link.width * 0.5 + 0.4) * side;
+      const z = ez + pz * (link.width * 0.5 + 0.4) * side;
+      macroBox(ctx, x, ey + 0.75, z, 0.5, 2.0, 0.5, PAL.creamLight, MI, yaw);
+      macroBox(ctx, x, ey + 2.05, z, 0.6, 0.6, 0.6, style.rail, EMH, yaw + Math.PI / 4);
     }
   }
 }
 
-/** Elevated Crystal-Wing Glide Overlook platforms on Clocktower (y=6) & Forge (y=4) rims. */
+/** Elevated Crystal-Wing Glide Overlook platforms on the Cloudsdale (y=6) & Stadium (y=4) rims. */
 function sculptGlideLedges(ctx: SculptCtx): void {
   const { vb } = ctx;
   for (const ledge of GLIDE_LEDGES) {
     const cx = G(ledge.x);
-    const cy = G(ledge.y);
+    const cy = G(ledge.y) - 1; // the apron's own course, resting on the biome's snow
     const cz = G(ledge.z);
-    // Frosted stone takeoff apron with glowing crystal runway chevrons
-    octDisc(vb, cx, cz, cy - 1, 7, (dx, dz) => {
-      const r = Math.hypot(dx, dz);
+    // Frosted stone takeoff apron (a walk-over decal resting on the macro terrain)
+    inlayDisc(ctx, cx, cz, cy, 7, (dx, dz, r) => {
       if (r > 5.5) return PAL.creamDark;
       return (Math.floor(dx + dz) & 1) === 0 ? PAL.creamLight : PAL.cobbleLight;
-    }, MH);
+    });
     // Glowing takeoff chevron line pointing out across the sky bridge
     for (let k = -2; k <= 3; k++) {
       const gx = cx + Math.round(ledge.dx * k * 1.4);
       const gz = cz + Math.round(ledge.dz * k * 1.4);
-      vb.setCell(gx, cy - 1, gz, ledge.color, EMH);
+      inlayCell(ctx, gx, cy, gz, ledge.color, EMH);
     }
     // Twin wind-pennant poles flanking the takeoff edge (set outside the 4.0u bridge kerb for unobstructed glides)
     const px = -ledge.dz;
@@ -2025,33 +2514,499 @@ function sculptGlideLedges(ctx: SculptCtx): void {
   }
 }
 
-/** Crisp 0.25u turquoise frozen pond surfaces & short crystalline cascades on SE & SW islands. */
-function sculptPonds(ctx: SculptCtx): void {
+// ---------------------------------------------------------------------------
+// v5.0 THEMED BIOME SCULPTS (100% original procedural voxel geometry, shared colour/material buckets)
+// ---------------------------------------------------------------------------
+const CLOUD_SKIN: ReadonlyMap<number, number> = new Map([
+  [PAL.timberDark, 0x8fb2ee],
+  [PAL.timber, 0xbcd7ff],
+  [PAL.timberLight, 0xe2efff],
+  [PAL.shingle, 0xff9fcf],
+  [PAL.shingleDark, 0xf47fb9],
+  [PAL.shingleLight, 0xffc4e3],
+  [PAL.cream, BIO.cloud],
+  [PAL.creamLight, 0xffffff],
+  [PAL.creamDark, BIO.cloudLilac],
+  [PAL.plaster, 0xffffff],
+]);
+const BANANA_SKIN: ReadonlyMap<number, number> = new Map([
+  [PAL.slateDark, BIO.bananaPeel],
+  [PAL.slate, BIO.bananaDeep],
+  [PAL.slateLight, BIO.banana],
+]);
+const CANDY_SKIN: ReadonlyMap<number, number> = new Map([
+  [PAL.timberDark, BIO.strawberryDeep],
+  [PAL.timber, BIO.strawberry],
+  [PAL.timberLight, 0xffc4dc],
+  [PAL.plank, BIO.wafer],
+  [PAL.plaster, BIO.vanilla],
+  [PAL.shingle, BIO.mintDeep],
+  [PAL.shingleDark, 0x6fd1b0],
+  [PAL.shingleLight, BIO.mintFrost],
+  [PAL.cobbleDark, 0xe9c9a0],
+  [0x8f5a3a, BIO.choc],
+]);
+
+/** Station hue of each Bridge Gate (pedestal gem, glow ring, sealed-bridge ghost). */
+const GATE_HUES: readonly number[] = [BIO.stadiumRed, 0xffa8dc, BIO.banana, PAL.mint, BIO.strawberry];
+
+const snap = (v: number): number => Math.round(v / U) * U;
+const polar = (b: IslandBodySpec, r: number, deg: number): { x: number; z: number } => ({
+  x: snap(b.cx + r * Math.cos((deg * Math.PI) / 180)),
+  z: snap(b.cz + r * Math.sin((deg * Math.PI) / 180)),
+});
+
+// ----- Playground toy anchors (world units) -----
+const SPARK_GEYSER = { x: B_SPARK.cx - 6.0, z: B_SPARK.cz + 17.0 };
+const SPARK_PADS = [78, 56, 34, 12].map((deg) => polar(B_SPARK, 19.0, deg));
+const BANANA_KEYS = [115, 107, 99, 91, 83, 75, 67, 59].map((deg) => polar(B_BANANA, 24.5, deg));
+const BANANA_PADS = [290, 320, 350].map((deg) => polar(B_BANANA, 24.5, deg));
+const CUPCAKE = { x: B_CANDY.cx - 13.0, z: B_CANDY.cz + 9.0 };
+const PARADE_BELL = { x: B_CANDY.cx + 12.5, z: B_CANDY.cz + 8.0 };
+const AURORA_SPIRE = { x: B_CROWN.cx, z: B_CROWN.cz - 14.0 };
+const AURORA_GEYSER = { x: B_CROWN.cx, z: B_CROWN.cz - 9.5 };
+const RAINBOW = { x: B_CLOUD.cx, z: B_CLOUD.cz + 4.0, r0: 19.0, band: 1.0, thick: 1.5 };
+const RAINBOW_HUES = [0xb197fc, 0x74c0fc, 0x7be495, 0xffe066, 0xffa94d, 0xff6b81];
+const FIREFLY_SWARMS: readonly [number, number][] = [
+  [DOME.x - 5.0, DOME.z + 5.5],
+  [SPIRIT_TREE.x + 7.5, SPIRIT_TREE.z - 5.0],
+  [SPIRIT_TREE.x + 2.0, SPIRIT_TREE.z + 9.5],
+  [RINK.x - 2.0, RINK.z - 9.5],
+];
+const BANANA_BUDDIES: readonly [number, number][] = [
+  [BANANA_PADS[0].x - 2.6, BANANA_PADS[0].z + 1.6],
+  [BANANA_PADS[1].x - 2.4, BANANA_PADS[1].z + 2.2],
+  [BANANA_PADS[2].x - 2.8, BANANA_PADS[2].z + 0.6],
+  [BANANA_KEYS[0].x + 0.4, BANANA_KEYS[0].z - 2.8],
+  [BANANA_KEYS[7].x - 1.2, BANANA_KEYS[7].z - 2.8],
+];
+
+/** Glowing launch-pad decal: `rim` ring, `fill` body, emissive star core. */
+function padDecal(ctx: SculptCtx, x: number, y: number, z: number, r: number, rim: number, fill: number, core: number): void {
+  inlayDisc(ctx, G(x), G(z), G(y), r, (dx, dz, rr) => {
+    if (rr > r - 1.2) return rim;
+    if (rr < 1.6 || (Math.abs(dx) < 0.8 && rr < r - 2.4) || (Math.abs(dz) < 0.8 && rr < r - 2.4)) return null;
+    return fill;
+  });
+  inlayDisc(ctx, G(x), G(z), G(y), r - 1.2, (dx, dz, rr) =>
+    rr < 1.6 || (Math.abs(dx) < 0.8 && rr < r - 2.4) || (Math.abs(dz) < 0.8 && rr < r - 2.4) ? core : null,
+  EMH);
+}
+
+/** Original "Sparkbun" buddy statue: a round yellow critter with glowing teal cheeks and a zigzag lightning tail. */
+function sculptSparkBuddy(vb: VoxelBuilder, x: number, y: number, z: number): void {
+  vb.fillGrid(x - 1, y, z - 1, x + 6, y + 1, z + 5, PAL.creamDark, MS);
+  vb.fillGrid(x, y + 1, z, x + 5, y + 5, z + 4, BIO.spark, MI);
+  vb.fillGrid(x, y + 1, z, x + 5, y + 2, z + 4, BIO.sparkDeep, MI);
+  vb.fillGrid(x + 1, y + 2, z + 4, x + 4, y + 4, z + 5, 0xfff3b0, MI);
+  vb.fillGrid(x, y + 5, z, x + 5, y + 9, z + 4, BIO.spark, MI);
+  vb.setCell(x + 1, y + 7, z + 4, PAL.indigoDark, MI);
+  vb.setCell(x + 3, y + 7, z + 4, PAL.indigoDark, MI);
+  vb.setCell(x, y + 6, z + 4, PAL.iceCrystal, EM);
+  vb.setCell(x + 4, y + 6, z + 4, PAL.iceCrystal, EM);
+  vb.setCell(x + 2, y + 6, z + 4, BIO.sparkDeep, MI);
+  for (const ex of [x, x + 4]) {
+    vb.fillGrid(ex, y + 9, z + 1, ex + 1, y + 12, z + 2, BIO.spark, MI);
+    vb.setCell(ex, y + 12, z + 1, PAL.iceCrystalDeep, MI);
+  }
+  const tail: [number, number, number][] = [[2, 2, -1], [2, 3, -2], [3, 4, -2], [3, 5, -3], [2, 6, -3], [2, 7, -4], [3, 8, -4]];
+  for (const [tx, ty, tz] of tail) {
+    vb.setCell(x + tx, y + ty, z + tz, ty >= 6 ? 0xfff3b0 : BIO.sparkDeep, ty >= 6 ? EM : MI);
+  }
+}
+
+/** NE biome: striped band-shell Stadium over the Spark-Forge, capture-orb plaza tiles, buddy statues, geyser + bounce parkour. */
+function sculptSparkPeak(ctx: SculptCtx): void {
+  const { vb, ultra } = ctx;
+  const y0 = G(T_FORGE);
+
+  // Red-and-white striped band shell (0.5u macro lattice): open to the South so Violet is never hidden inside
+  const R = Math.round(STADIUM_R * 2);
+  const H = Math.round(R * 0.86);
+  const ms = new MacroSculpt(2, G(FORGE.x), y0, G(FORGE.z));
+  for (let mx = -R; mx < R; mx++) {
+    for (let mz = -R; mz < 3; mz++) {
+      for (let my = 0; my < H; my++) {
+        const dx = mx + 0.5;
+        const dy = my + 0.5;
+        const dz = mz + 0.5;
+        const d = Math.hypot(dx / R, dy / H, dz / R);
+        if (d > 1 || d < 1 - 1.3 / R) continue;
+        if (Math.abs(dz + 4) < 3 && dy < 7 - 0.5 * (dz + 4) * (dz + 4)) continue; // east + west player arches
+        const gore = Math.floor(((Math.atan2(dz, dx) + Math.PI) / (Math.PI * 2)) * 16);
+        const trim = mz >= 1 || my === 0 || dy > H - 1.5;
+        ms.set(mx, my, mz, trim ? PAL.gold : (gore & 1) === 0 ? BIO.stadiumRed : BIO.stadiumWhite, trim ? GDM : MI);
+      }
+    }
+  }
+  for (let my = H; my < H + 4; my++) {
+    for (const mx of [-1, 0]) for (const mz of [-1, 0]) ms.set(mx, my, mz, my >= H + 2 ? BIO.spark : PAL.gold, my >= H + 2 ? EM : GDM);
+  }
+  ms.flush(ctx);
+  ctx.blockers.push((x, z) => {
+    const dx = x - FORGE.x;
+    const dz = z - FORGE.z;
+    if (dz > 1.4) return false;
+    const r = Math.hypot(dx, dz);
+    if (r < STADIUM_R - 1.3 || r > STADIUM_R + 0.3) return false;
+    return Math.abs(dz + 2.0) > 1.0;
+  });
+
+  // Glowing capture-orb plaza tiles on the south apron (ring + band + glowing core; an original roundel)
+  for (const [ox, oz] of [[-5.5, 9.25], [0, 11.0], [5.5, 9.25]] as [number, number][]) {
+    const cx = G(FORGE.x + ox);
+    const cz = G(FORGE.z + oz);
+    inlayDisc(ctx, cx, cz, y0, 5.6, (_dx, _dz, r) => (r > 4.4 ? BIO.stadiumRed : r > 2.6 ? BIO.stadiumWhite : null));
+    inlayDisc(ctx, cx, cz, y0, 2.6, (_dx, _dz, r) => (r > 1.5 ? PAL.gold : PAL.iceCrystal), EMH);
+  }
+
+  // Two lightning-tail buddy statues guarding the stadium apron
+  sculptSparkBuddy(vb, G(FORGE.x - 8.0), y0, G(FORGE.z + 6.0));
+  sculptSparkBuddy(vb, G(FORGE.x + 7.0), y0, G(FORGE.z + 6.0));
+
+  // Spark Geyser + four Bounce-Pad parkour discs arcing round the meadow
+  padDecal(ctx, SPARK_GEYSER.x, T_FORGE, SPARK_GEYSER.z, 6.5, PAL.gold, BIO.stadiumWhite, PAL.iceCrystal);
+  SPARK_PADS.forEach((p, i) => padDecal(ctx, p.x, T_FORGE, p.z, 5.5, i % 2 === 0 ? BIO.stadiumRed : PAL.gold, BIO.stadiumWhite, BIO.spark));
+
+  // Evolution-Stone crystal outcrops beside the mineable veins
+  if (ultra) {
+    crystalCluster(ctx, G(B_SPARK.cx - 11.5), y0, G(B_SPARK.cz - 15.5), 2, 1, [PAL.mint, PAL.iceCrystal, PAL.goldPale], 2101);
+    crystalCluster(ctx, G(B_SPARK.cx + 17.5), y0, G(B_SPARK.cz + 7.5), 2, 1, [PAL.iceCrystal, PAL.goldPale, PAL.mint], 2102);
+  }
+}
+
+/** Pastel storybook cottage (2.5u x 2u), door facing South. */
+function sculptCottage(vb: VoxelBuilder, x: number, y: number, z: number, wall: number, roof: number): void {
+  vb.fillGrid(x, y, z, x + 10, y + 6, z + 8, wall, MI);
+  vb.fillGrid(x + 4, y, z + 7, x + 6, y + 4, z + 8, BIO.cloudLilac, MI);
+  vb.fillGrid(x + 1, y + 2, z + 7, x + 3, y + 4, z + 8, PAL.warmGlow, EM);
+  vb.fillGrid(x + 7, y + 2, z + 7, x + 9, y + 4, z + 8, PAL.warmGlow, EM);
+  for (let i = 0; i < 5; i++) {
+    vb.fillGrid(x - 1 + i, y + 6 + i, z - 1, x + 11 - i, y + 7 + i, z + 9, i === 4 ? BIO.cloud : roof, MI);
+  }
+}
+
+/** Winged crystal-pony statue on a cloud plinth, facing +x (an original pastel pegasus silhouette). */
+function sculptCrystalPony(vb: VoxelBuilder, x: number, y: number, z: number, body: number, mane: number): void {
+  vb.fillGrid(x - 1, y, z - 1, x + 11, y + 1, z + 5, BIO.cloud, MS);
+  for (const lx of [x + 1, x + 6]) for (const lz of [z, z + 3]) vb.fillGrid(lx, y + 1, lz, lx + 1, y + 4, lz + 1, body, CR);
+  vb.fillGrid(x + 1, y + 4, z, x + 7, y + 7, z + 4, body, CR);
+  vb.fillGrid(x + 6, y + 6, z + 1, x + 8, y + 10, z + 3, body, CR);
+  vb.fillGrid(x + 7, y + 9, z + 1, x + 10, y + 11, z + 3, body, CR);
+  vb.fillGrid(x + 5, y + 7, z + 1, x + 6, y + 11, z + 3, mane, CR);
+  vb.fillGrid(x + 6, y + 10, z + 1, x + 7, y + 12, z + 3, mane, CR);
+  vb.fillGrid(x, y + 3, z + 1, x + 1, y + 7, z + 3, mane, CR);
+  for (let i = 0; i < 4; i++) {
+    const col = i === 3 ? PAL.goldPale : 0xfff6cf;
+    vb.fillGrid(x + 4 - i, y + 6 + i, z - 1 - i, x + 6 - i, y + 8 + i, z - i, col, CR);
+    vb.fillGrid(x + 4 - i, y + 6 + i, z + 4 + i, x + 6 - i, y + 8 + i, z + 5 + i, col, CR);
+  }
+}
+
+/** NW biome: the giant arching voxel rainbow, pastel cottages and winged crystal-pony statues. */
+function sculptCloudsdale(ctx: SculptCtx): void {
   const { vb } = ctx;
-  const wy = G(WATER_T0) - 1; // top face at -0.25u
-  const fillPondZone = (minX: number, maxX: number, minZ: number, maxZ: number) => {
-    for (let gz = G(minZ); gz <= G(maxZ); gz++) {
-      const z = (gz + 0.5) * U;
-      for (let gx = G(minX); gx <= G(maxX); gx++) {
-        const x = (gx + 0.5) * U;
-        if (outlineField(x, z) <= 0) continue;
-        const w = waterAt(x, z, 0);
-        if (!w) continue;
-        const col = w.deep >= 2 ? PAL.waterDeep : w.deep === 1 ? PAL.water : PAL.water;
-        vb.setCell(gx, wy, gz, col, WT);
+  const y0 = G(T_TOWER);
+
+  // Giant rainbow spanning the whole island: 1.0u courses with exact circular run-lengths (two boxes per band per course)
+  const bands = RAINBOW_HUES.length;
+  const rows = Math.ceil(RAINBOW.r0 + bands * RAINBOW.band);
+  for (let row = 0; row < rows; row++) {
+    const y = row + 0.5;
+    for (let k = 0; k < bands; k++) {
+      const ri = RAINBOW.r0 + k * RAINBOW.band;
+      const ro = ri + RAINBOW.band;
+      if (y >= ro) continue;
+      const xo = Math.sqrt(ro * ro - y * y);
+      const xi = y < ri ? Math.sqrt(ri * ri - y * y) : 0;
+      if (xi > 0) {
+        for (const side of [-1, 1]) {
+          macroBox(ctx, RAINBOW.x + (side * (xi + xo)) / 2, T_TOWER + y, RAINBOW.z, xo - xi, 1.0, RAINBOW.thick, RAINBOW_HUES[k], MI);
+        }
+      } else {
+        macroBox(ctx, RAINBOW.x, T_TOWER + y, RAINBOW.z, xo * 2, 1.0, RAINBOW.thick, RAINBOW_HUES[k], MI);
+      }
+    }
+  }
+  // Cloud cushions hugging both rainbow feet
+  const footR = RAINBOW.r0 + (bands * RAINBOW.band) / 2;
+  for (const side of [-1, 1]) {
+    const fx = RAINBOW.x + side * footR;
+    macroBox(ctx, fx, T_TOWER + 0.75, RAINBOW.z, 8.0, 1.5, 4.0, BIO.cloud, MI);
+    macroBox(ctx, fx - side * 1.5, T_TOWER + 1.75, RAINBOW.z + 0.5, 4.0, 1.5, 3.0, 0xffffff, MI);
+    macroBox(ctx, fx + side * 2.0, T_TOWER + 1.5, RAINBOW.z - 0.5, 3.0, 1.0, 2.5, BIO.cloudPink, MI);
+  }
+  ctx.blockers.push((x, z) => Math.abs(z - RAINBOW.z) < 2.4 && Math.abs(Math.abs(x - RAINBOW.x) - footR) < 4.4);
+
+  // Pastel cottages + winged crystal-pony statues flanking the Rainbow Clocktower market
+  sculptCottage(vb, G(B_CLOUD.cx - 15.25), y0, G(B_CLOUD.cz - 4.0), 0xffe1f0, 0xff9fcf);
+  sculptCottage(vb, G(B_CLOUD.cx + 10.75), y0, G(B_CLOUD.cz - 6.0), 0xe1f0ff, 0x8fc4ff);
+  sculptCottage(vb, G(B_CLOUD.cx + 17.75), y0, G(B_CLOUD.cz + 1.5), 0xfff3cf, 0xb197fc);
+  sculptCrystalPony(vb, G(B_CLOUD.cx + 3.0), y0, G(B_CLOUD.cz + 2.5), 0xbfe3ff, 0xff9fcf);
+  sculptCrystalPony(vb, G(B_CLOUD.cx - 13.0), y0, G(B_CLOUD.cz + 3.0), 0xffd0ea, 0xb197fc);
+}
+
+/** Giant curved banana sculpture (3.5u long, curling up at both tips). */
+function sculptGiantBanana(vb: VoxelBuilder, x: number, y: number, z: number, alongX: boolean): void {
+  for (let i = 0; i < 14; i++) {
+    const lift = Math.round(((i - 6.5) / 6.5) ** 2 * 4);
+    const tip = i === 0 || i === 13;
+    const col = tip ? BIO.choc : i % 5 === 2 ? BIO.bananaLight : BIO.banana;
+    const w = tip ? 1 : 2;
+    if (alongX) vb.fillGrid(x + i, y + lift, z, x + i + 1, y + lift + w + 1, z + w, col, MI);
+    else vb.fillGrid(x, y + lift, z + i, x + w, y + lift + w + 1, z + i + 1, col, MI);
+  }
+}
+
+/** SE biome: giant banana bounce pads, the musical Banana-Piano Speedway and jelly geodes round the terraced quarry. */
+function sculptBananaLab(ctx: SculptCtx): void {
+  const { vb, ultra } = ctx;
+  // Banana-Piano Speedway: eight rainbow xylophone keys laid along the south meadow arc
+  const keyHues = [0xff6b81, 0xffa94d, 0xffe066, 0x7be495, 0x63d6c8, 0x74c0fc, 0xb197fc, 0xff9fcf];
+  BANANA_KEYS.forEach((p, i) => {
+    const cx = G(p.x);
+    const cz = G(p.z);
+    for (let gx = cx - 4; gx < cx + 4; gx++) {
+      for (let gz = cz - 4; gz < cz + 4; gz++) {
+        const rim = gx === cx - 4 || gx === cx + 3 || gz === cz - 4 || gz === cz + 3;
+        inlayCell(ctx, gx, 0, gz, rim ? 0xffffff : keyHues[i], rim ? MH : EMH);
+      }
+    }
+  });
+  // Giant Banana Bounce Pads with a curved banana sculpture arching beside each one
+  BANANA_PADS.forEach((p, i) => {
+    padDecal(ctx, p.x, 0, p.z, 6.0, BIO.bananaPeel, BIO.bananaLight, 0xffffff);
+    const out = polar(B_BANANA, 27.6, [290, 320, 350][i]);
+    sculptGiantBanana(vb, G(out.x) - (i === 0 ? 7 : 0), 0, G(out.z) - (i === 0 ? 0 : 7), i === 0);
+  });
+  // Glowing jelly geodes
+  const jelly: [number, number, number[]][] = [
+    [165, 23.5, [BIO.jellyPink, 0xffb3d4, BIO.jellyPurple]],
+    [238, 24.0, [BIO.jellyGreen, 0xc4f7d0, PAL.mint]],
+    [25, 23.0, [BIO.jellyPurple, 0xdcc8ff, BIO.jellyPink]],
+    [140, 26.0, [BIO.jellyGreen, BIO.jellyPink, 0xffffff]],
+  ];
+  jelly.forEach(([deg, r, cols], i) => {
+    if (!ultra && i > 1) return;
+    const p = polar(B_BANANA, r, deg);
+    crystalCluster(ctx, G(p.x), 0, G(p.z), 2, 1, cols, 2300 + i);
+  });
+}
+
+/** SW biome: the giant ancient mossy Camphor Spirit Tree with glowing lantern roots + frozen-pond rink lanterns. */
+function sculptFireflyForest(ctx: SculptCtx): void {
+  const { vb, ultra } = ctx;
+  const ms = new MacroSculpt(4, G(SPIRIT_TREE.x), 0, G(SPIRIT_TREE.z));
+  // Flared, mossy trunk (1.0u macro lattice)
+  for (let my = 0; my < 15; my++) {
+    const flare = my < 2 ? 3.7 - my * 0.6 : 2.5 - Math.min(0.5, (my - 2) * 0.04);
+    for (let mx = -4; mx < 4; mx++) {
+      for (let mz = -4; mz < 4; mz++) {
+        const r = Math.hypot(mx + 0.5, mz + 0.5) + (hash3(mx, my >> 1, mz) - 0.5) * 0.5;
+        if (r > flare) continue;
+        const mossy = hash3(mx + 31, my, mz + 17) > (my < 3 ? 0.45 : 0.74);
+        ms.set(mx, my, mz, mossy ? BIO.mossDeep : (my & 1) === 0 ? BIO.bark : BIO.barkDeep, MI);
+      }
+    }
+  }
+  // Six great roots snaking out across the moss
+  const roots: [number, number][] = [];
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2 + 0.45;
+    roots.push([Math.cos(a), Math.sin(a)]);
+    for (let i = 3; i < 7; i++) {
+      const mx = Math.round(Math.cos(a) * i - 0.5);
+      const mz = Math.round(Math.sin(a) * i - 0.5);
+      ms.set(mx, 0, mz, i === 6 ? BIO.mossDeep : BIO.bark, MI);
+      if (i < 5) ms.set(mx, 1, mz, BIO.barkDeep, MI);
+    }
+  }
+  // Four overlapping leaf clouds make the broad camphor canopy
+  const blobs: [number, number, number, number, number, number][] = [
+    [0, 16, 0, 9, 5, 9],
+    [-6, 14, 3, 6, 4, 6],
+    [6, 14, -2, 6, 4, 6],
+    [1, 19, -1, 6, 3.5, 6],
+  ];
+  for (const [bx, by, bz, rx, ry, rz] of blobs) {
+    for (let mx = Math.floor(bx - rx); mx <= Math.ceil(bx + rx); mx++) {
+      for (let my = Math.floor(by - ry); my <= Math.ceil(by + ry); my++) {
+        for (let mz = Math.floor(bz - rz); mz <= Math.ceil(bz + rz); mz++) {
+          const d = Math.hypot((mx + 0.5 - bx) / rx, (my + 0.5 - by) / ry, (mz + 0.5 - bz) / rz);
+          if (d + (hash3(mx, my, mz) - 0.5) * 0.14 > 1) continue;
+          const n = ultra ? vnoise2(mx * 0.45 + my * 0.3, mz * 0.45 - my * 0.2) : 0.5;
+          ms.set(mx, my, mz, my + 0.5 < by - ry * 0.35 ? BIO.canopyDeep : n > 0.6 ? BIO.canopyLight : BIO.canopy, MI);
+        }
+      }
+    }
+  }
+  ms.flush(ctx);
+  ctx.blockers.push((x, z) => {
+    const dx = x - SPIRIT_TREE.x;
+    const dz = z - SPIRIT_TREE.z;
+    const r = Math.hypot(dx, dz);
+    if (r < 3.9) return true;
+    if (r > 7.6) return false;
+    return roots.some(([rx, rz]) => segDist(dx, dz, rx * 3, rz * 3, rx * 7, rz * 7) < 0.85);
+  });
+  // Glowing lantern roots: a warm lantern at every root tip
+  for (const [rx, rz] of roots) {
+    crystalLantern(vb, G(SPIRIT_TREE.x + rx * 8.0), 0, G(SPIRIT_TREE.z + rz * 8.0), 3, PAL.warmGlow);
+  }
+  // Turquoise lanterns ringing the Frozen Pond skating rink
+  for (let k = 0; k < (ultra ? 8 : 4); k++) {
+    const a = (k / (ultra ? 8 : 4)) * Math.PI * 2 + 0.3;
+    crystalLantern(vb, G(RINK.x + Math.cos(a) * (RINK.rx + 1.6)), 0, G(RINK.z + Math.sin(a) * (RINK.rz + 1.6)), 3, PAL.iceCrystal);
+  }
+}
+
+/** Lollipop tree: white stick + a two-tone swirl disc facing South. */
+function sculptLollipop(vb: VoxelBuilder, x: number, y: number, z: number, a: number, b: number): void {
+  vb.fillGrid(x, y, z, x + 1, y + 8, z + 1, 0xffffff, MI);
+  for (let dx = -3; dx <= 3; dx++) {
+    for (let dy = -3; dy <= 3; dy++) {
+      const r = Math.hypot(dx, dy);
+      if (r > 3.4) continue;
+      const swirl = Math.floor((Math.atan2(dy, dx) / Math.PI + 1) * 3 + r * 0.9) & 1;
+      vb.setCell(x + dx, y + 11 + dy, z, swirl === 0 ? a : b, MI);
+    }
+  }
+}
+
+/** S biome: frosted cookie garden, lollipop trees, the giant Cupcake Trampoline and the Pet Zoomie Parade Bell. */
+function sculptCandyBakery(ctx: SculptCtx): void {
+  const { vb, ultra } = ctx;
+  // Frosted cookie garden: giant walk-over cookies stepping west of the dollhouse cafe
+  const cookies: [number, number, number, boolean][] = [
+    [-11.5, -7.0, 6.5, false],
+    [-15.0, -2.5, 5.5, true],
+    [-11.0, 1.5, 6.0, false],
+    [-16.5, 3.5, 5.0, true],
+    [-19.0, -6.5, 5.5, false],
+    [10.5, 2.5, 5.5, true],
+  ];
+  cookies.forEach(([ox, oz, r, frosted], i) => {
+    if (!ultra && i > 3) return;
+    const sprinkles = [BIO.mintDeep, 0xffe066, 0x74c0fc, 0xffffff];
+    inlayDisc(ctx, G(B_CANDY.cx + ox), G(B_CANDY.cz + oz), 0, r, (dx, dz, rr) => {
+      const h = hash3(Math.floor(dx) + i * 17, 41, Math.floor(dz));
+      if (rr > r - 1.1) return 0xc48a52;
+      if (frosted) return h > 0.84 ? sprinkles[Math.floor(h * 97) % 4] : i % 2 === 1 ? BIO.strawberry : BIO.mintFrost;
+      return h > 0.83 ? BIO.choc : BIO.cookie;
+    });
+  });
+  // Lollipop trees + candy-cane gate posts
+  const pops: [number, number, number, number][] = [
+    [-8.0, 5.5, BIO.strawberry, 0xffffff],
+    [-20.0, 0.5, BIO.mintDeep, 0xffffff],
+    [15.5, -1.5, 0xffe066, BIO.strawberry],
+    [6.5, 7.5, 0xb197fc, 0xffffff],
+  ];
+  for (const [ox, oz, a, b] of pops) sculptLollipop(vb, G(B_CANDY.cx + ox), 0, G(B_CANDY.cz + oz), a, b);
+
+  // Giant Cupcake Trampoline: pleated wrapper ring, frosting swirl, cherry on top
+  const cx = G(CUPCAKE.x);
+  const cz = G(CUPCAKE.z);
+  inlayDisc(ctx, cx, cz, 0, 10.5, (dx, dz, r) => {
+    if (r > 9.0) return (Math.floor((Math.atan2(dz, dx) / Math.PI + 1) * 12) & 1) === 0 ? BIO.mintDeep : 0xffffff;
+    const swirl = Math.floor((Math.atan2(dz, dx) / Math.PI + 1) * 2.5 + r * 0.55) & 1;
+    return swirl === 0 ? BIO.strawberry : 0xfff0f6;
+  });
+  vb.fillGrid(cx, 1, cz, cx + 2, 3, cz + 2, 0xe03131, MI);
+  vb.setCell(cx, 3, cz, BIO.canopy, MI);
+
+  // Pet Zoomie Parade Bell: candy-cane arch carrying a golden bell high above the path
+  const bx = G(PARADE_BELL.x);
+  const bz = G(PARADE_BELL.z);
+  for (const px of [bx - 5, bx + 4]) {
+    for (let gy = 0; gy < 12; gy++) vb.setCell(px, gy, bz, (gy & 1) === 0 ? 0xe03131 : 0xffffff, MI);
+  }
+  vb.fillGrid(bx - 5, 12, bz, bx + 5, 13, bz + 1, 0xe03131, MI);
+  vb.fillGrid(bx - 1, 9, bz - 1, bx + 2, 12, bz + 2, PAL.gold, GD);
+  vb.fillGrid(bx - 2, 8, bz - 2, bx + 3, 9, bz + 3, PAL.goldWarm, GD);
+  vb.setCell(bx, 12, bz, PAL.goldPale, GD);
+  inlayDisc(ctx, bx + 0.5, bz + 0.5, 0, 7.0, (_dx, _dz, r) => (r > 5.6 ? PAL.gold : r > 4.6 ? BIO.strawberry : null));
+}
+
+/** N biome: the royal amethyst-and-gold Crown Citadel curtain wall, towers and the Aurora Glide Spire. */
+function sculptCrownCitadel(ctx: SculptCtx): void {
+  const ms = new MacroSculpt(4, G(B_CROWN.cx), G(T_BRIDGEHEAD), G(B_CROWN.cz));
+  // Crenellated curtain wall: a 14u ring left open to the South where the Rainbow Bridge lands
+  for (let mx = -16; mx < 16; mx++) {
+    for (let mz = -16; mz < 8; mz++) {
+      const r = Math.hypot(mx + 0.5, mz + 0.5);
+      if (r < 13.5 || r >= 14.5) continue;
+      for (let my = 0; my < 3; my++) ms.set(mx, my, mz, my === 2 ? PAL.amethLight : (mx + mz + my) % 2 === 0 ? PAL.ameth : PAL.amethDark, MI);
+      if (((mx + mz) & 1) === 0) ms.set(mx, 3, mz, PAL.gold, GDM);
+    }
+  }
+  const tower = (tx: number, tz: number, h: number, roof: number): void => {
+    for (let mx = tx - 2; mx <= tx + 2; mx++) {
+      for (let mz = tz - 2; mz <= tz + 2; mz++) {
+        const r = Math.hypot(mx - tx, mz - tz);
+        if (r > 2.3) continue;
+        for (let my = 0; my < h; my++) {
+          const glow = r > 1.9 && my === h - 2 && (mx === tx || mz === tz);
+          ms.set(mx, my, mz, glow ? PAL.warmGlow : my === h - 1 ? PAL.gold : (my & 1) === 0 ? PAL.ameth : PAL.amethLight, glow ? EM : my === h - 1 ? GDM : MI);
+        }
+        for (let c = 0; c < 3; c++) if (r <= 2.3 - c * 0.9) ms.set(mx, h + c, mz, roof, MI);
       }
     }
   };
-  fillPondZone(32, 46, 48, 66);
-  fillPondZone(-47, -35, 47, 63);
+  const towers: [number, number][] = [[-12, 7], [11, 7], [-14, -2], [13, -2], [-9, -11], [8, -11]];
+  for (const [tx, tz] of towers) tower(tx, tz, 7, PAL.crystalDeep);
+  // Aurora Glide Spire: a tall slender keep crowned with glowing aurora crystal
+  const sx = Math.round((AURORA_SPIRE.x - B_CROWN.cx));
+  const sz = Math.round((AURORA_SPIRE.z - B_CROWN.cz));
+  tower(sx, sz, 14, PAL.gold);
+  const aurora = [PAL.mint, PAL.iceCrystal, PAL.crystalPale, PAL.rose, PAL.goldPale];
+  for (let my = 17; my < 22; my++) ms.set(sx, my, sz, aurora[my - 17], EM);
+  ms.flush(ctx);
+  ctx.blockers.push((x, z) => {
+    const dx = x - B_CROWN.cx;
+    const dz = z - B_CROWN.cz;
+    const r = Math.hypot(dx, dz);
+    if (r >= 13.0 && r < 15.0 && dz < 8.4) return true;
+    if (Math.hypot(dx - sx - 0.5, dz - sz - 0.5) < 3.0) return true;
+    return towers.some(([tx, tz]) => Math.hypot(dx - tx - 0.5, dz - tz - 0.5) < 3.0);
+  });
+  // Aurora updraft launch pad at the foot of the Spire
+  padDecal(ctx, AURORA_GEYSER.x, T_BRIDGEHEAD, AURORA_GEYSER.z, 6.5, PAL.gold, PAL.crystalPale, PAL.mint);
+}
 
-  // Short stepped crystal cascades tumbling from the sheltered NE glade bluff into the SE pond
-  for (let step = 0; step < 8; step++) {
-    const sx = G(44.5 - step * 0.45);
-    const sz = G(46.0 + step * 0.55);
-    const sy = Math.max(wy, G(2.0 - step * 0.28));
-    vb.fillGrid(sx - 1, sy, sz - 1, sx + 2, sy + 1, sz + 2, step % 2 === 0 ? PAL.foam : PAL.water, WT);
+/**
+ * Bridge Gate at the Sanctuary rim: twin broken stone piers flanking the sealed bridge mouth and a
+ * glowing Pedestal (stepped plinth, gold cap, hovering station gem) just beside it.
+ */
+function sculptBridgeGate(ctx: SculptCtx, b: ArchBridgeSpec, index: number): { x: number; z: number } {
+  const { vb } = ctx;
+  const len = Math.hypot(b.bx - b.ax, b.bz - b.az);
+  const ux = (b.bx - b.ax) / len;
+  const uz = (b.bz - b.az) / len;
+  const px = -uz;
+  const pz = ux;
+  const yaw = headingYaw(ux, uz);
+  const hue = GATE_HUES[index];
+  for (const side of [-1, 1]) {
+    const x = b.ax + ux * 0.4 + px * (b.width * 0.5 + 0.7) * side;
+    const z = b.az + uz * 0.4 + pz * (b.width * 0.5 + 0.7) * side;
+    macroBox(ctx, x, 1.0, z, 1.0, 2.5, 1.0, PAL.cream, MI, yaw);
+    macroBox(ctx, x + ux * 0.9, 0.5, z + uz * 0.9, 0.8, 1.4, 0.8, PAL.creamDark, MI, yaw + 0.3 * side);
+    macroBox(ctx, x, 2.55, z, 0.55, 0.6, 0.55, hue, EMH, yaw + Math.PI / 4);
+    ctx.blockers.push((wx, wz) => Math.hypot(wx - x - ux * 0.4, wz - z - uz * 0.4) < 1.05);
   }
+  // Pedestal: 3.4u to the side of the bridge mouth, 2u back from the rim
+  const cx = G(b.ax - ux * 2.0 + px * 3.4);
+  const cz = G(b.az - uz * 2.0 + pz * 3.4);
+  inlayDisc(ctx, cx + 0.5, cz + 0.5, 0, 7.5, (_dx, _dz, r) => (r > 6.2 ? hue : r > 5.2 ? PAL.goldPale : null), EMH);
+  octDisc(vb, cx + 0.5, cz + 0.5, 0, 3.6, PAL.creamDark, MS);
+  octDisc(vb, cx + 0.5, cz + 0.5, 1, 2.6, PAL.cream, MS);
+  vb.fillGrid(cx - 1, 2, cz - 1, cx + 2, 6, cz + 2, PAL.creamLight, MI);
+  vb.fillGrid(cx - 2, 6, cz - 2, cx + 3, 7, cz + 3, PAL.gold, GD);
+  vb.fillGrid(cx - 1, 8, cz - 1, cx + 2, 11, cz + 2, hue, EMH);
+  vb.setCell(cx, 11, cz, PAL.goldPale, CR);
+  vb.setCell(cx, 7, cz, PAL.crystalPale, CR);
+  return { x: (cx + 0.5) * U, z: (cz + 0.5) * U };
 }
 
 /** Warm frosted-stone garden promenade connecting Central Sanctuary Plaza straight to Pip's Yard North Gate. */
@@ -2070,8 +3025,8 @@ function sculptSanctuaryPaths(ctx: SculptCtx): void {
   }
 }
 
-const COCOA = { x: G(-56.25), z: G(45.25) }; // grid centre of Hot Cocoa Cart on Cozy Cabin Island
-const MAILBOX = { x: G(-49.0), z: G(47.0) }; // Star Mailbox on Cozy Cabin forecourt
+const COCOA = { x: G(B_CANDY.cx - 5.25), z: G(B_CANDY.cz + 1.25) }; // grid centre of the Hot Cocoa Cart on the bakery forecourt
+const MAILBOX = { x: G(B_CANDY.cx + 2.0), z: G(B_CANDY.cz + 3.0) }; // Star Mailbox on the bakery forecourt
 const FOUNTAIN = { x: G(FOUNTAIN_POS.x), z: G(FOUNTAIN_POS.z), y: 2 };
 
 /** Slim frost-stone lantern: a slender post carrying a tall glowing crystal under an amethyst-and-snow cap. */
@@ -2165,12 +3120,13 @@ interface ShardSpec {
 
 /** Static rock fragments drifting in the cloud-sea around the multi-island archipelago. */
 const SHARDS: ShardSpec[] = [
-  { x: -30, y: -12, z: 18,  r: 3.6, depth: 9.0, topper: 'pine' },
-  { x: 32,  y: -14, z: -18, r: 3.4, depth: 8.5, topper: 'pine' },
-  { x: 24,  y: -16, z: 28,  r: 3.0, depth: 7.5, topper: 'crystal' },
-  { x: -28, y: -10, z: -32, r: 2.8, depth: 7.0, topper: 'crystal' },
-  { x: 46,  y: -15, z: -18, r: 3.0, depth: 7.5, topper: 'pine' },
-  { x: -24, y: -14, z: -64, r: 2.8, depth: 7.0, topper: 'crystal' },
+  // One drifting shard low in each 60° chasm between the radial bridges
+  { x: -46, y: -12, z: 14,  r: 3.6, depth: 9.0, topper: 'pine' },
+  { x: 46,  y: -14, z: -14, r: 3.4, depth: 8.5, topper: 'pine' },
+  { x: 27,  y: -16, z: 52,  r: 3.0, depth: 7.5, topper: 'crystal' },
+  { x: -27, y: -10, z: -52, r: 2.8, depth: 7.0, topper: 'crystal' },
+  { x: 30,  y: -15, z: -54, r: 3.0, depth: 7.5, topper: 'pine' },
+  { x: -30, y: -14, z: 54,  r: 2.8, depth: 7.0, topper: 'crystal' },
 ];
 
 function floatingShard(ctx: SculptCtx, sh: ShardSpec, seed: number): void {
@@ -2216,37 +3172,61 @@ function floatingShard(ctx: SculptCtx, sh: ShardSpec, seed: number): void {
   crystalCluster(ctx, gx0, lowest - 1, gz0, 1, -1, [PAL.rose, PAL.roseLight, PAL.crystalPale], seed + 3);
 }
 
+/** Flat, open biome ground (snow, grass, moss...) with matching neighbours: safe footing for a tree or boulder. */
 function isCalmSnow(x: number, z: number, radius: number): boolean {
   const c = surfaceAt(x, z);
-  if (c.kind !== K_SNOW || !Number.isNaN(c.water)) return false;
+  if (!isGroundKind(c.kind)) return false;
   if (outlineField(x, z) < 1.8) return false;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
     const n = surfaceAt(x + dx * radius, z + dz * radius);
-    if (Math.abs(n.h - c.h) > 0.25 || n.kind !== K_SNOW || !Number.isNaN(n.water)) return false;
+    if (Math.abs(n.h - c.h) > 0.25 || n.kind !== c.kind) return false;
   }
-  return waterAt(x, z, 1.4) === null;
+  return rinkField(x, z) < -1.6;
 }
 
+/** Snow-pine density per biome (0 = no pines: clouds, banana terraces, the bakery and the Citadel stay open). */
+const PINE_DENSITY: Record<BiomeKey, number> = {
+  sanctuary: 0.5,
+  spark: 0.2,
+  cloud: 0,
+  banana: 0,
+  forest: 0.8,
+  candy: 0,
+  crown: 0,
+};
+
 function treeAllowed(x: number, z: number): boolean {
-  // Keep Pip's Yard, Plaza, Spawn, Grand North Stairs, Vault Island & every landmark clear of trees
-  if (z < -68) return false; // Far North Crown Vault Island stays open to the sky
+  // Keep Pip's Yard, Plaza, Spawn, Grand North Stairs, Bridge Gates, toys & every landmark clear of trees
   if (Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z)) < PIPS_YARD_DECK + 3.2) return false;
   if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 3.0) return false;
   if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 4.5) return false;
-  if (inRect(x, z, -7.5, 7.5, -25.5, -9.5)) return false; // Grand North Stairs + North Bridgehead + Aurora Arch
+  if (inRect(x, z, -8.0, 8.0, -34.0, -14.0)) return false; // Grand North Stairs + North Bridgehead + Aurora Arch
   if (Math.hypot(x - FOUNTAIN_POS.x, z - FOUNTAIN_POS.z) < 3.4) return false;
   if (Math.hypot(x + 11.0, z + 7.0) < 3.6) return false; // Snowman Trio glade
-  if (Math.hypot(x - FORGE.x, z - FORGE.z) < 7.2) return false;
-  if (inRect(x, z, TOWER.x - 4.0, TOWER.x + 10.0, TOWER.z - 4.0, TOWER.z + 6.5)) return false;
-  if (Math.hypot(x - QUARRY.x, z - QUARRY.z) < 9.5) return false;
+  if (Math.hypot(x - FORGE.x, z - FORGE.z) < STADIUM_R + 3.2) return false;
   if (Math.hypot(x - DOME.x, z - DOME.z) < 5.5) return false;
-  if (inRect(x, z, -58.5, -39.0, 35.0, 49.0)) return false; // Cozy Cabin, forecourt, Easel, Cocoa, Mailbox
-  for (const ledge of GLIDE_LEDGES) if (Math.hypot(x - ledge.x, z - ledge.z) < 4.2) return false;
+  if (Math.hypot(x - SPIRIT_TREE.x, z - SPIRIT_TREE.z) < 10.5) return false;
+  if (Math.hypot(x - SPARK_GEYSER.x, z - SPARK_GEYSER.z) < 3.2) return false;
+  for (const pad of SPARK_PADS) if (Math.hypot(x - pad.x, z - pad.z) < 3.0) return false;
+  for (const [fx, fz] of FIREFLY_SWARMS) if (Math.hypot(x - fx, z - fz) < 2.6) return false;
+  for (const ledge of GLIDE_LEDGES) {
+    if (Math.hypot(x - ledge.x, z - ledge.z) < 4.2) return false;
+    // Open landing lawn inside the Sanctuary gate of each glide bridge (the touchdown of a ledge glide)
+    const br = ARCH_BRIDGES.find((b) => b.id === ledge.bridgeId);
+    if (br && segDist(x, z, br.ax, br.az, br.ax + ledge.dx * 13.0, br.az + ledge.dz * 13.0) < 3.4) return false;
+  }
   for (const b of ARCH_BRIDGES) {
-    if (Math.hypot(x - b.ax, z - b.az) < 4.2 || Math.hypot(x - b.bx, z - b.bz) < 4.2) return false;
+    if (Math.hypot(x - b.ax, z - b.az) < 7.5 || Math.hypot(x - b.bx, z - b.bz) < 4.5) return false;
+  }
+  for (const l of RING_LINKS) {
+    if (Math.hypot(x - l.ax, z - l.az) < 4.5 || Math.hypot(x - l.bx, z - l.bz) < 4.5) return false;
   }
   for (const hs of ARCHIPELAGO_ANCHORS.harvestSites) {
     if (Math.hypot(x - hs.x, z - hs.z) < 2.6) return false;
+  }
+  // The pets' patrol loop and its lawn spurs stay clear
+  for (const [a, b] of PATROL_EDGES) {
+    if (segDist(x, z, PATROL_NODES[a][0], PATROL_NODES[a][1], PATROL_NODES[b][0], PATROL_NODES[b][1]) < 2.4) return false;
   }
   for (const p of PATHS) if (polyDist(x, z, p) < 2.2) return false;
   return true;
@@ -2255,11 +3235,12 @@ function treeAllowed(x: number, z: number): boolean {
 function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
   const { vb, ultra } = ctx;
 
-  // --- Snow-laden pine groves across all 6 main islands ---
+  // --- Snow-laden pine groves: Sanctuary meadow, the dense Firefly Spirit Forest, a few on Spark-Peak ---
   const cell = 3.8;
   const planted: [number, number][] = [];
   for (const body of ISLAND_BODIES) {
-    if (body.id === 'crown-vault') continue;
+    const density = PINE_DENSITY[body.biome];
+    if (density <= 0) continue;
     const minIx = Math.floor((body.cx - body.rx) / cell);
     const maxIx = Math.ceil((body.cx + body.rx) / cell);
     const minIz = Math.floor((body.cz - body.rz) / cell);
@@ -2272,7 +3253,6 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
         const z = iz * cell + (jz - 0.5) * 2.2;
         if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.9)) continue;
         const pick = hash3(ix, 17, iz);
-        const density = body.id === 'sanctuary' ? 0.52 : body.id === 'insect-dome' || body.id === 'cozy-cabin' ? 0.72 : 0.58;
         if (pick > density) continue;
         if (!ultra && pick > density * 0.48) continue;
         if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 2.6)) continue;
@@ -2287,15 +3267,17 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
 
   // --- Upward crystal outcrops at deliberate focal spots across the archipelago ---
   const outcrops: [number, number, number, number[]][] = [
-    [QUARRY.x - 10.5, QUARRY.z - 5.5, 2, [PAL.crystal, PAL.crystalPale, PAL.rose]],
-    [QUARRY.x + 11.0, QUARRY.z + 2.0, 2, [PAL.iceCrystal, PAL.ice, PAL.crystalPale]],
-    [QUARRY.x + 2.0, QUARRY.z - 11.5, 2, [PAL.rose, PAL.roseLight, PAL.crystal]],
-    [FORGE.x + 9.0, FORGE.z - 4.0, 2, [PAL.crystal, PAL.rose, PAL.goldPale]],
+    [QUARRY.x - 11.5, QUARRY.z - 5.5, 2, [BIO.jellyPink, 0xffb3d4, BIO.jellyPurple]],
+    [QUARRY.x + 11.5, QUARRY.z + 2.0, 2, [BIO.jellyGreen, 0xc4f7d0, PAL.mint]],
+    [QUARRY.x + 2.0, QUARRY.z - 11.5, 2, [BIO.jellyPurple, 0xdcc8ff, BIO.jellyPink]],
+    [FORGE.x + 11.0, FORGE.z - 6.0, 2, [PAL.mint, PAL.iceCrystal, PAL.goldPale]],
     [TOWER.x - 8.0, TOWER.z + 6.0, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.ice]],
     [DOME.x + 7.0, DOME.z + 6.0, 1, [PAL.rose, PAL.roseLight, PAL.crystalPale]],
-    [-58.0, 50.0, 1, [PAL.crystalPale, PAL.iceCrystal, PAL.roseLight]],
-    [-16.5, -11.5, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
-    [16.5, -11.5, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.rose]],
+    [B_CANDY.cx + 19.0, B_CANDY.cz + 6.0, 1, [BIO.strawberry, 0xffffff, BIO.mintDeep]],
+    [B_CROWN.cx - 19.5, B_CROWN.cz + 9.0, 2, [PAL.crystal, PAL.crystalPale, PAL.goldPale]],
+    [B_CROWN.cx + 19.5, B_CROWN.cz + 9.0, 2, [PAL.crystal, PAL.crystalPale, PAL.goldPale]],
+    [-18.5, -15.5, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
+    [18.5, -15.5, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.rose]],
   ];
   outcrops.forEach(([x, z, size, cols], i) => {
     const top = terrainTopAt(t, x, z);
@@ -2305,19 +3287,13 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
   // --- Glowing geode clusters hanging from the deep keels of all 7 islands ---
   const hangers: [number, number, number][] = [
     [0, 0, 3],
-    [-8, 12, 2],
-    [8, -10, 2],
-    [44, -48, 3],
-    [-44, -49, 3],
-    [62, 2, 3],
-    [43, 50, 2],
-    [-48, 45, 2],
-    [0, -80, 2],
-    [38, -42, 1],
-    [-38, -44, 1],
-    [56, 8, 1],
-    [48, 54, 1],
-    [-54, 42, 1],
+    [-10, 14, 2],
+    [10, -12, 2],
+    ...ISLAND_BODIES.filter((b) => b.angle !== null).flatMap((b): [number, number, number][] => [
+      [b.cx, b.cz, 3],
+      [b.cx - 9, b.cz + 7, 1],
+      [b.cx + 8, b.cz - 9, 1],
+    ]),
   ];
   hangers.forEach(([x, z, size], i) => {
     const bottom = terrainBottomAt(t, x, z);
@@ -2333,7 +3309,7 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
   // --- Snow-capped boulder clusters resting on wild snow drifts (Ultra LOD) ---
   if (ultra) {
     for (const body of ISLAND_BODIES) {
-      if (body.id === 'crown-vault') continue;
+      if (PINE_DENSITY[body.biome] <= 0) continue;
       for (let b = 0; b < 5; b++) {
         const ang = (b / 5) * Math.PI * 2 + body.cx * 0.13;
         const rad = Math.min(body.rx, body.rz) * (0.62 + 0.16 * hash3(b, 61, Math.round(body.cx)));
@@ -2428,8 +3404,74 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
       color: PAL.foam,
     });
   };
-  makeFall('wf-se', 41.5, 59.5, 0.22, 0.975);
-  makeFall('wf-sw', -43.5, 57.5, -0.18, 0.984);
+  makeFall('wf-se', WATERFALLS[0].x, WATERFALLS[0].z, WATERFALLS[0].dx, WATERFALLS[0].dz);
+  makeFall('wf-sw', WATERFALLS[1].x, WATERFALLS[1].z, WATERFALLS[1].dx, WATERFALLS[1].dz);
+
+  // --- Themed ground scatter on the biome covers. Every piece is a single column on EVEN fine cells,
+  //     which the 0.5u walk map never samples, so Violet wades straight through tall grass & cloud wisps ---
+  const scatterLimit = ultra ? 0.5 : 0.84;
+  for (let cj = t.minJ; cj < t.minJ + t.d; cj++) {
+    for (let ci = t.minI; ci < t.minI + t.w; ci++) {
+      const idx = terrainIndex(t, ci, cj);
+      if (idx < 0 || !t.exists[idx]) continue;
+      const kind = t.kind[idx];
+      // Ultra hero jewels: crisp bevelled 0.25u gem sprouts that give each biome its own treasure
+      // (Evolution-Stone shards, star crystals, jelly geode nubs, lantern buds, wrapped sweets, royal gems)
+      if (ultra && kind >= K_GRASS && kind <= K_ROYAL && hash2(ci * 7 + 3, cj * 11 + 5) > 0.74) {
+        const jx = ci * t.s + 2 * Math.floor(hash2(ci + 201, cj + 5) * 4);
+        const jz = cj * t.s + 2 * Math.floor(hash2(ci + 17, cj + 143) * 4);
+        const jy = t.top[idx] * t.s;
+        if (!vb.hasCell(jx, jy, jz) && !vb.hasCell(jx + 1, jy, jz + 1) && !vb.hasCell(jx - 1, jy, jz - 1)) {
+          const p = hash2(ci + 71, cj + 37);
+          const n = Math.floor(p * 4) % 4;
+          if (kind === K_GRASS) {
+            const stone = [0x7ee787, 0xffd43b, 0x74c0fc, 0xff8787][n];
+            vb.setCell(jx, jy, jz, PAL.creamDark, MI);
+            vb.setCell(jx, jy + 1, jz, stone, CR);
+            if (p > 0.5) vb.setCell(jx, jy + 2, jz, 0xffffff, CR);
+          } else if (kind === K_CLOUD) {
+            vb.setCell(jx, jy + 1, jz, [BIO.cloudPink, 0xb197fc, 0xfff3bf, 0x99e9f2][n], CR);
+            vb.setCell(jx, jy + 2, jz, 0xffffff, CR);
+          } else if (kind === K_BANANA) {
+            vb.setCell(jx, jy, jz, n % 2 === 0 ? BIO.jellyPink : BIO.jellyGreen, CR);
+            if (p > 0.45) vb.setCell(jx, jy + 1, jz, 0xfff3bf, EMH);
+          } else if (kind === K_MOSS) {
+            vb.setCell(jx, jy, jz, BIO.grassDeep, MI);
+            vb.setCell(jx, jy + 1, jz, n % 2 === 0 ? PAL.warmGlow : PAL.mint, EMH);
+          } else if (kind === K_CANDY) {
+            vb.setCell(jx, jy, jz, 0xffffff, MI);
+            vb.setCell(jx, jy + 1, jz, [BIO.strawberry, BIO.mintDeep, 0xffe066, 0xb197fc][n], CR);
+            if (p > 0.6) vb.setCell(jx, jy + 2, jz, PAL.gold, GD);
+          } else {
+            vb.setCell(jx, jy, jz, PAL.gold, GD);
+            vb.setCell(jx, jy + 1, jz, n % 2 === 0 ? PAL.ameth : PAL.amethLight, CR);
+          }
+        }
+      }
+      if (kind < K_GRASS || kind > K_CANDY || kind === K_BANANA) continue;
+      const h = hash2(ci * 3 + 7, cj * 5 + 11);
+      if (h < scatterLimit) continue;
+      const gx = ci * t.s + 2 * Math.floor(hash2(ci + 91, cj) * 4);
+      const gz = cj * t.s + 2 * Math.floor(hash2(ci, cj + 57) * 4);
+      const gy = t.top[idx] * t.s;
+      if (vb.hasCell(gx, gy, gz) || vb.hasCell(gx + 1, gy, gz + 1) || vb.hasCell(gx - 1, gy, gz - 1)) continue;
+      const pick = hash2(ci + 13, cj + 29);
+      if (kind === K_GRASS) {
+        const tall = 2 + Math.floor(pick * 2.2);
+        for (let q = 0; q < tall; q++) vb.setCell(gx, gy + q, gz, q === tall - 1 ? BIO.grassLight : BIO.grassDeep, MI);
+        if (pick > 0.86) vb.setCell(gx, gy + tall, gz, pick > 0.93 ? 0xffe066 : 0xff8fb1, MI); // meadow flower
+      } else if (kind === K_CLOUD) {
+        const x = (gx + 0.5) * U;
+        const z = (gz + 0.5) * U;
+        macroBox(ctx, x, gy * U + 0.3, z, 1.2 + pick, 0.6, 0.9 + pick * 0.6, pick > 0.6 ? BIO.cloudPink : 0xffffff, MI);
+      } else if (kind === K_MOSS) {
+        vb.setCell(gx, gy, gz, BIO.vanilla, MI); // glow-cap mushroom
+        vb.setCell(gx, gy + 1, gz, pick > 0.5 ? PAL.mint : PAL.roseLight, EM);
+      } else {
+        vb.setCell(gx, gy, gz, pick > 0.66 ? BIO.jellyPink : pick > 0.33 ? BIO.jellyGreen : 0xffe066, CRM); // gumdrop
+      }
+    }
+  }
   return falls;
 }
 
@@ -2617,9 +3659,12 @@ function sculptLanternGarlands(vb: VoxelBuilder): void {
   }
 }
 
+/** The Aurora Arch decor frames the crest of the Grand North Stairs on the Bridgehead plateau. */
+const AURORA_ARCH_Z = -24.5;
+
 function sculptAuroraArch(vb: VoxelBuilder): void {
   const cx = G(0);
-  const cz = G(-19.5);
+  const cz = G(AURORA_ARCH_Z);
   const y0 = G(T_BRIDGEHEAD);
   const prism = [PAL.rose, 0xf9a8d4, PAL.crystalPale, PAL.crystal, PAL.iceCrystal, 0xa5f3fc, PAL.mint, 0xbbf7d0, PAL.goldPale];
   for (let gx = -13; gx < 13; gx++) {
@@ -2779,15 +3824,16 @@ function sculptEasel(vb: VoxelBuilder): void {
 // ---------------------------------------------------------------------------
 /**
  * The 5-Span Rainbow Bridge leaves Central Sanctuary's North Bridgehead due NORTH (-Z),
- * arching 45u over the sky-sea to the Far North Crown Vault Island at (0, 4, -80).
- * Everything is authored on the 0.25u voxel grid; span `i` is earned by Arena Star `i + 1`.
+ * arching 30u over the sky-sea to the Frostcrystal Crown Citadel at (0, 4, -92).
+ * Everything is authored on the 0.25u voxel grid; span `i` is earned by Arena Star `i + 1`,
+ * so the Citadel only opens once all five homework Bridge Gates are done.
  */
 const CV = {
   spanCount: 5,
-  /** South face of span 0 (cells): lip of the Central Sanctuary North Bridgehead at z = -23.5u. */
-  z0: -94,
-  /** 36 fine cells = 9.0u per span -> 45.0u total bridge length (-23.5u to -68.5u). */
-  spanLen: 36,
+  /** South face of span 0 (cells): the Sanctuary's North Bridgehead rim at z = -32.0u. */
+  z0: -G(SANCTUARY_RADIUS),
+  /** 24 fine cells = 6.0u per span -> 30.0u total bridge length (-32.0u to the Citadel rim at -62.0u). */
+  spanLen: G((HEX_RING_RADIUS - BIOME_RADIUS - SANCTUARY_RADIUS) / 5),
   /** Centre cell column of the 11-voxel deck (x = 0.0u). */
   xc: 0,
   halfW: 5,
@@ -2795,8 +3841,8 @@ const CV = {
   topY: G(T_BRIDGEHEAD) - 1,
   /** Symmetric rainbow arch cresting at span 2 (y = 6.0u) and landing flush at y = 4.0u on Vault Island. */
   rise: [5, 3, 0, -3, -5],
-  /** Fine-cell distance from north end of span 4 (-274) to Vault center (-320 = -80.0u). */
-  isletR: 46,
+  /** Fine-cell distance from the north end of span 4 (the Citadel rim) to the Vault centre (0, -92.0u). */
+  isletR: G(BIOME_RADIUS),
 } as const;
 const CV_TOTAL_RISE = CV.rise.reduce((a: number, b: number) => a + b, 0);
 /** Ghost-outline dash pattern along a span. */
@@ -2973,6 +4019,8 @@ export interface ProgressionWorldSpec {
   };
   /** Deck-top centre of each span (Star Shard target + sparkle origin). */
   spanAnchors: THREE.Vector3[];
+  /** Deck-top centre of each radial homework bridge (bridge `i` pops in with Station `i + 1`). */
+  bridgeAnchors: THREE.Vector3[];
   spanColors: number[];
   stations: ProgressionStationSpec[];
   /** Height of each Golden Sky-Beacon column above its landmark gem. */
@@ -2993,10 +4041,41 @@ export interface ProgressionWorldSpec {
   cameraTarget: THREE.Vector3;
 }
 
+/** One glowing Bridge Gate Pedestal at the Sanctuary rim: interacting with it opens Station N's arena. */
+export interface BridgePedestalSpec {
+  /** Homework station (1..5) this gate opens. */
+  arenaIndex: number;
+  /** `Unlock Bridge #N · <biome>` while sealed. */
+  label: string;
+  /** Shown once the bridge is built: the pedestal stays usable to replay the homework. */
+  replayLabel: string;
+  biomeName: string;
+  position: THREE.Vector3;
+  gem: THREE.Vector3;
+  color: number;
+  hitCollider: THREE.Object3D;
+  bridgeStart: THREE.Vector3;
+  bridgeEnd: THREE.Vector3;
+}
+
+/** v5.0 Phase 1 playground layer: Bridge Gates, walk-through toy zones and animated-prop anchors. */
+export interface PlaygroundSpec {
+  pedestals: BridgePedestalSpec[];
+  zones: readonly PlayZone[];
+  /** Hopping goggle-buddy spots on the Banana Lab (drawn from the engine's zero-batch voxel pool). */
+  buddies: THREE.Vector3[];
+  /** Homes of the chaseable firefly / soot-sprite swarms in the Spirit Forest. */
+  swarms: THREE.Vector3[];
+  /** The Pet Zoomie Parade Bell on the Candy-Cat Bakery lawn. */
+  bell: THREE.Vector3;
+  biomes: readonly BiomeAnchorSpec[];
+}
+
 export interface FrostcrystalIslandSpec extends IslandSpec {
   progression: ProgressionWorldSpec;
   walkMap: WalkMap;
   chunkController: ChunkedMeshController;
+  playground: PlaygroundSpec;
 }
 
 const PROGRESSION_FX_VERTEX = /* glsl */ `
@@ -3138,6 +4217,17 @@ function buildProgressionWorld(args: {
     pushFx(g, part, style);
   };
 
+  /** Per-vertex pop centre: every piece of the merged mesh scales about its own middle. */
+  const popCentre = (count: number, c: THREE.Vector3): THREE.BufferAttribute => {
+    const arr = new Float32Array(count * 3);
+    for (let v = 0; v < count; v++) {
+      arr[v * 3] = c.x;
+      arr[v * 3 + 1] = c.y;
+      arr[v * 3 + 2] = c.z;
+    }
+    return new THREE.BufferAttribute(arr, 3);
+  };
+
   // ----- Solid spans (one merged mesh) + their frosted ghost twins -----
   const spanGeos: THREE.BufferGeometry[] = [];
   const spanCenters: THREE.Vector3[] = [];
@@ -3159,6 +4249,7 @@ function buildProgressionWorld(args: {
     spanGeos.push(geo);
     const bb = geo.boundingBox as THREE.Box3;
     spanCenters.push(bb.getCenter(new THREE.Vector3()));
+    geo.setAttribute('aCenter', popCentre(pos.count, spanCenters[i]));
     const midTop = (cvDeckTop(i, CV.spanLen >> 1) + 1) * U;
     spanAnchors.push(new THREE.Vector3((CV.xc + 0.5) * U, midTop + 0.1, (CV.z0 - (i + 0.5) * CV.spanLen) * U));
 
@@ -3193,12 +4284,57 @@ function buildProgressionWorld(args: {
       );
     }
   }
+  // ----- v5.0: the five radial homework bridges ride the SAME merged mesh (0 extra batches). Bridge N
+  //       shares Station N's pop slot with Rainbow span N - 1, so finishing the homework materialises
+  //       both at once; until then it is only a dashed astral outline behind a shimmering gate veil -----
+  const bridgeAnchors: THREE.Vector3[] = [];
+  ARCH_BRIDGES.forEach((br, i) => {
+    sculptLocalBridge(pb, br);
+    pb.finishDetail({ ao: ultra, cull: true });
+    const boxes = pb.computeMergedBoxes();
+    pb.reset();
+    const len = Math.hypot(br.bx - br.ax, br.bz - br.az);
+    const ux = (br.bx - br.ax) / len;
+    const uz = (br.bz - br.az) / len;
+    const yaw = headingYaw(ux, uz);
+    const geo = buildPropGeometry(boxes);
+    const local = geo.getAttribute('position');
+    const aAlong = new Float32Array(local.count);
+    for (let v = 0; v < local.count; v++) aAlong[v] = clamp(local.getX(v) / len, 0, 1);
+    geo.rotateY(yaw);
+    geo.translate(br.ax, 0, br.az);
+    const mid = new THREE.Vector3(
+      (br.ax + br.bx) / 2,
+      archBridgeRowY(br, len, Math.floor(len / U / 2)),
+      (br.az + br.bz) / 2,
+    );
+    geo.setAttribute('aSpan', new THREE.BufferAttribute(new Float32Array(local.count).fill(i), 1));
+    geo.setAttribute('aAlong', new THREE.BufferAttribute(aAlong, 1));
+    geo.setAttribute('aCenter', popCentre(local.count, mid));
+    spanGeos.push(geo);
+    bridgeAnchors.push(new THREE.Vector3(mid.x, mid.y + 0.1, mid.z));
+
+    const ghost = ghostParts[i];
+    for (let k = 0; k < Math.floor(len); k++) {
+      const y = archBridgeRowY(br, len, Math.floor((k + 0.5) / U));
+      const cxk = br.ax + ux * (k + 0.5);
+      const czk = br.az + uz * (k + 0.5);
+      if (k % 2 === 0) {
+        for (const side of [-1, 1]) {
+          fxBox(cxk - uz * 1.9 * side, y + 0.35, czk + ux * 1.9 * side, 0.6, 0.7, U, ghost, { alpha: 0.9, add: 0.12 }, yaw);
+        }
+      }
+      if (k % 3 === 0) fxBox(cxk, y - 0.1, czk, 1.0, U, 3.5, ghost, { alpha: 0.2, add: 0.1 }, yaw);
+    }
+    // Shimmering astral seal across the bridge mouth
+    fxBox(br.ax + ux * 0.3, br.ay + 1.6, br.az + uz * 0.3, 0.12, 3.2, 3.9, ghost, { alpha: 0.38, add: 0.5 }, yaw);
+  });
+
   const spanGeo = mergeGeometries(spanGeos, false) as THREE.BufferGeometry;
   for (const g of spanGeos) g.dispose();
   spanGeo.computeBoundingSphere();
   const spanUniforms = {
     spanPop: { value: new Array<number>(CV.spanCount).fill(0) },
-    spanCenter: { value: spanCenters },
     bridgeGlow: { value: 0 },
   };
   const spanMat = createPropMaterial({ roughness: 0.34, metalness: 0.16 });
@@ -3206,7 +4342,6 @@ function buildProgressionWorld(args: {
   spanMat.onBeforeCompile = (shader, renderer) => {
     baseCompile.call(spanMat, shader, renderer);
     shader.uniforms.uSpanPop = spanUniforms.spanPop;
-    shader.uniforms.uSpanCenter = spanUniforms.spanCenter;
     shader.uniforms.uBridgeGlow = spanUniforms.bridgeGlow;
     shader.uniforms.uTime = voxelSharedUniforms.uTime;
     shader.vertexShader = shader.vertexShader
@@ -3215,8 +4350,8 @@ function buildProgressionWorld(args: {
         `#include <common>
         attribute float aSpan;
         attribute float aAlong;
+        attribute vec3 aCenter;
         uniform float uSpanPop[${CV.spanCount}];
-        uniform vec3 uSpanCenter[${CV.spanCount}];
         varying float vAlong;`,
       )
       .replace(
@@ -3224,7 +4359,7 @@ function buildProgressionWorld(args: {
         `#include <begin_vertex>
         {
           int si = int(aSpan + 0.5);
-          transformed = uSpanCenter[si] + (transformed - uSpanCenter[si]) * uSpanPop[si];
+          transformed = aCenter + (transformed - aCenter) * uSpanPop[si];
         }
         vAlong = aAlong;`,
       );
@@ -3395,6 +4530,7 @@ function buildProgressionWorld(args: {
       vaultKeyhole: keyhole,
     },
     spanAnchors,
+    bridgeAnchors,
     spanColors: CV_SPAN_HUES.map(([hue]) => hue),
     stations,
     beaconHeight: BEACON_HEIGHT,
@@ -3460,7 +4596,7 @@ export function buildFrostcrystalIsland(
   const ultra = lod === 'ultra';
   const vb = new VoxelBuilder();
   vb.reset(); // mandatory palette/buffer reset at the top of every build
-  const ctx: SculptCtx = { vb, ultra };
+  const ctx = makeCtx(vb, ultra);
   const disposables: { dispose: () => void }[] = [];
 
   const rootGroup = new THREE.Group();
@@ -3476,30 +4612,43 @@ export function buildFrostcrystalIsland(
     return mesh;
   };
 
-  // ===== 1) Fixed landmark, bridge & street sculpts (authored before terrain so AO can see them) =====
+  // ===== 1) Fixed landmark, biome & street sculpts (authored before terrain so AO can see them) =====
   sculptBeacon(ctx);
+  // NE · Spark-Peak: Spark-Forge geode under the striped Stadium band shell
   sculptForge(ctx);
-  sculptClockTower(ctx);
-  sculptQuarry(ctx);
+  sculptSparkPeak(ctx);
+  // NW · Cloudsdale: pastel Rainbow Clocktower under the giant arching rainbow
+  withPalette(vb, CLOUD_SKIN, () => sculptClockTower(ctx));
+  sculptCloudsdale(ctx);
+  // SE · Banana Lab: banana-yellow terraced quarry, bounce pads & piano speedway
+  withPalette(vb, BANANA_SKIN, () => sculptQuarry(ctx));
+  sculptBananaLab(ctx);
+  // SW · Firefly Spirit Forest: Insect Snow-Dome, Camphor Spirit Tree & skating rink
   sculptDome(ctx);
-  sculptCabin(ctx);
+  sculptFireflyForest(ctx);
+  // S · Candy-Cat Bakery: strawberry-and-mint dollhouse cafe (Peek Inside cutaway preserved)
+  withPalette(vb, CANDY_SKIN, () => sculptCabin(ctx));
+  sculptCandyBakery(ctx);
   sculptGrandStairs(ctx);
-  for (const bridge of ARCH_BRIDGES) sculptArchipelagoBridge(ctx, bridge);
+  // Five Bridge Gates at the Sanctuary rim + the six outer-ring traversal links
+  const pedestalSites = ARCH_BRIDGES.map((bridge, i) => sculptBridgeGate(ctx, bridge, i));
+  for (const link of RING_LINKS) sculptRingLink(ctx, link);
   sculptGlideLedges(ctx);
   sculptSanctuaryPaths(ctx);
   sculptToys(ctx);
+  // N · Crown Citadel: Vault dais inside the amethyst-and-gold curtain wall + Aurora Glide Spire
   sculptCrownVault(ctx);
+  sculptCrownCitadel(ctx);
 
-  // ===== 2) Hollow-shell 1.0u multi-island terrain =====
+  // ===== 2) Hollow-shell 2.0u macro terrain across the whole hex-star =====
   const terrain = generateTerrain(lod, (gx, gy, gz) => vb.isOpaqueAt(gx, gy, gz));
   const solidExt = (gx: number, gy: number, gz: number): boolean => terrainSolid(terrain, gx, gy, gz);
 
-  // ===== 3) Frozen ponds + terrain-aware dressing =====
-  sculptPonds(ctx);
+  // ===== 3) Terrain-aware dressing =====
   const waterfalls = dressTerrain(ctx, terrain);
   vb.removeCellsWhere(solidExt);
 
-  // ===== 4) Walkable surfaces + verified pet patrol graph =====
+  // ===== 4) Walkable surfaces, Bridge Gates + verified pet patrol graph =====
   const { x0: cx0, x1: cx1, z1: cz1 } = CABIN;
   const walkPatches: WalkPatch[] = [
     { x0: cx0 * U, x1: cx1 * U, z0: cz1 * U, z1: (cz1 + 4) * U, height: () => U },
@@ -3507,8 +4656,10 @@ export function buildFrostcrystalIsland(
   const walkHeightAt = (x: number, z: number): number => {
     const stairH = grandStairsHeightAt(x, z);
     if (stairH > -100) return stairH;
-    const bridgeH = archBridgeHeightAt(x, z);
-    if (bridgeH > -100) return bridgeH;
+    const bridge = archBridgeIndexAt(x, z);
+    if (bridge >= 0) return archBridgeHeightAt(bridge, x, z);
+    const link = ringLinkIndexAt(x, z);
+    if (link >= 0) return ringLinkHeightAt(link, x, z);
     for (const p of walkPatches) {
       if (x >= p.x0 && x < p.x1 && z >= p.z0 && z < p.z1) return p.height(x, z);
     }
@@ -3523,15 +4674,43 @@ export function buildFrostcrystalIsland(
     return k >= 0 && k < CV.spanLen * CV.spanCount && Math.abs(x / U - (CV.xc + 0.5)) < CV.halfW - 0.5
       ? 1 + Math.floor(k / CV.spanLen) : 0;
   };
+  /**
+   * Bridge-Gate mask of every walk cell. Sanctuary + Pip's Yard = 0 (always open); Rainbow span /
+   * radial Bridge / Biome N = Station N's bit; the Crown Citadel = all five; an outer-ring link =
+   * both neighbouring biomes. The WalkMap refuses walking AND gliding onto any cell whose stations
+   * are unfinished, which is the invisible wind barrier around each sealed biome.
+   */
+  const gateAt = (x: number, z: number): number => {
+    const span = spanAt(x, z);
+    if (span) return 1 << (span - 1);
+    const bridge = archBridgeIndexAt(x, z);
+    if (bridge >= 0) return gateBit(ARCH_BRIDGES[bridge].station);
+    const link = ringLinkIndexAt(x, z);
+    if (link >= 0) return RING_LINKS[link].gate;
+    // 2.0u macro blocks overhang the organic outline by up to a block, so a rim cell belongs to
+    // whichever landmass it is nearest to (never "nobody": that would leave an unsealed fringe).
+    let gate = 0;
+    let best = Infinity;
+    for (const b of ISLAND_BODIES) {
+      const d = Math.hypot(x - b.cx, z - b.cz) - b.rx;
+      if (d < best) {
+        best = d;
+        gate = b.gate;
+      }
+    }
+    return gate;
+  };
   const walkMap = new WalkMap((x, z) => {
     const gx = Math.floor(x / U);
     const gz = Math.floor(z / U);
     const span = spanAt(x, z);
     if (span) return (cvDeckTop(span - 1, (CV.z0 - 1 - gz) % CV.spanLen) + 1) * U;
 
-    // Permanent walkable bridges & Grand North Stairs stay cleanly unobstructed by adjacent kerb lanterns
-    const bridgeH = archBridgeHeightAt(x, z);
-    if (bridgeH > -100) return bridgeH;
+    // Homework bridges, ring links & Grand North Stairs stay cleanly unobstructed by adjacent kerb lanterns
+    const bridge = archBridgeIndexAt(x, z);
+    if (bridge >= 0) return archBridgeHeightAt(bridge, x, z);
+    const link = ringLinkIndexAt(x, z);
+    if (link >= 0) return ringLinkHeightAt(link, x, z);
     const stairH = grandStairsHeightAt(x, z);
     if (stairH > -100) return stairH;
 
@@ -3557,12 +4736,96 @@ export function buildFrostcrystalIsland(
     }
 
     if (y < -100 || decorKeepOut.some(([a, b, r]) => Math.hypot(x - a, z - b) < r)) return -999;
-    // Keep shoulders clear of tall landmark walls without narrowing bridges or Pip's Yard
+    // Macro-lattice shapes (stadium shell, rainbow feet, Spirit Tree, Citadel walls, gate piers)
+    for (let i = 0; i < ctx.blockers.length; i++) if (ctx.blockers[i](x, z)) return -999;
+    // Keep shoulders clear of tall landmark walls without narrowing bridges or Pip's Yard.
+    // Floor decals (launch pads, piano keys, cookies...) are stood ON, one 0.25u course up.
     const base = G(y);
-    for (let dy = 0; dy < 8; dy++) if (vb.hasCell(gx, base + dy, gz)) return -999;
+    const lift = ctx.inlay.has(cellKey(gx, base, gz)) ? 1 : 0;
+    for (let dy = lift; dy < 8; dy++) if (vb.hasCell(gx, base + dy, gz)) return -999;
     for (const [dx, dz] of NB4) if (vb.hasCell(gx + dx, base + 5, gz + dz)) return -999;
-    return y;
-  }, spanAt);
+    return y + lift * U;
+  }, gateAt);
+
+  // ===== 4b) v5.0 playground toys (walk-through zones; every visual is a decal, statue or pooled voxel) =====
+  const zones: PlayZone[] = [];
+  const addZone = (
+    id: string,
+    kind: PlayZone['kind'],
+    biome: number,
+    x: number,
+    y: number,
+    z: number,
+    r: number,
+    power: number,
+    note = 0,
+  ): void => {
+    zones.push({ id, kind, biome, x, y, z, r, power, note });
+  };
+  addZone('spark-geyser', 'geyser', 1, SPARK_GEYSER.x, T_FORGE + U, SPARK_GEYSER.z, 1.35, 12.5);
+  SPARK_PADS.forEach((p, i) => addZone(`spark-pad-${i}`, 'bounce', 1, p.x, T_FORGE + U, p.z, 1.2, 9.0, i));
+  BANANA_KEYS.forEach((p, i) => addZone(`banana-key-${i}`, 'piano', 3, p.x, U, p.z, 1.0, 1, i));
+  BANANA_PADS.forEach((p, i) => addZone(`banana-pad-${i}`, 'bounce', 3, p.x, U, p.z, 1.3, 9.5, i));
+  addZone('frozen-pond', 'ice', 4, RINK.x, 0, RINK.z, Math.min(RINK.rx, RINK.rz) - 0.4, 1.6);
+  addZone('cupcake-trampoline', 'bounce', 5, CUPCAKE.x, U, CUPCAKE.z, 2.0, 11.5);
+  addZone('parade-bell', 'bell', 5, PARADE_BELL.x, U, PARADE_BELL.z, 1.6, 1);
+  addZone('aurora-geyser', 'geyser', 6, AURORA_GEYSER.x, T_BRIDGEHEAD + U, AURORA_GEYSER.z, 1.35, 13.5);
+  for (const link of RING_LINKS) {
+    ringLinkToySpots(link).forEach((spot, n) => {
+      const x = link.ax + link.ux * spot.d;
+      const z = link.az + link.uz * spot.d;
+      const y = ringLinkSlabY(link, Math.floor(spot.d));
+      if (spot.kind === 'ice') addZone(`${link.id}-ice-${n}`, 'ice', 7, x, y, z, 2.0, 1.85, n);
+      else if (spot.kind === 'bounce') addZone(`${link.id}-star-${n}`, 'bounce', 7, x, y, z, 1.15, 9.5, n);
+      else addZone(`${link.id}-updraft-${n}`, 'geyser', 7, x, y, z, 1.25, 12.0, n);
+    });
+  }
+
+  /**
+   * Flies one scripted Crystal-Wing glide through the real WalkMap and hangs a hoop on Violet's chest
+   * line at each sample time, re-flying after every hoop so its lift + boost shape the next one.
+   * The rings therefore always trace a line she can actually fly.
+   */
+  const hangRings = (
+    prefix: string,
+    biome: number,
+    x: number,
+    z: number,
+    dx: number,
+    dz: number,
+    times: readonly number[],
+    jump: boolean,
+    power: number,
+  ): void => {
+    for (let n = 0; n < times.length; n++) {
+      walkMap.setZones(zones);
+      const sim = new Walker(walkMap, new THREE.Vector3(x, walkMap.height(x, z), z));
+      if (jump) sim.jump();
+      for (let t = 0; t < times[n]; t += 1 / 60) sim.step(1 / 60, dx, dz, true);
+      if (sim.lift < 0.3) break; // already back on the ground: no more hoops on this line
+      const p = sim.position;
+      zones.push({ id: `${prefix}-${n}`, kind: 'ring', biome, x: p.x, y: p.y + sim.lift + 0.95, z: p.z, r: 1.55, power, note: n });
+    }
+  };
+  const sealed = walkMap.solid.slice();
+  walkMap.solid.fill(true);
+  // Cloudsdale Sky-Ring Glide Challenge: five golden hoops arcing down the sky off the y = 6 overlook
+  const overlook = GLIDE_LEDGES[0];
+  // (a 1.25x boost keeps her skimming just above the descending bridge, so she touches down on the
+  //  open landing lawn inside the Sanctuary gate instead of sailing on into the plaza)
+  hangRings('sky-ring', 2, overlook.x, overlook.z, overlook.dx, overlook.dz, SKY_RING_TIMES, true, 1.25);
+  // Spark-Peak glide: three Glide Boost Rings carry the Stadium overlook flight well down its bridge
+  const sparkLedge = GLIDE_LEDGES[1];
+  hangRings('spark-ring', 1, sparkLedge.x, sparkLedge.z, sparkLedge.dx, sparkLedge.dz, [0.6, 1.35, 2.1], true, 1.3);
+  // Glide Boost Rings over the two Crown-side updraft links (launched by the link's own wind geyser)
+  for (const link of RING_LINKS) {
+    if (link.kind !== 'updraft') continue;
+    hangRings(`${link.id}-boost`, 7, link.ax + link.ux * 5, link.az + link.uz * 5, link.ux, link.uz, [0.9, 1.7, 2.5], false, 1.4);
+  }
+  sealed.forEach((open, i) => {
+    walkMap.solid[i] = open;
+  });
+  walkMap.setZones(zones);
   const issues: string[] = [];
   const checkPoint = (x: number, z: number, label: string): number => {
     const h = walkHeightAt(x, z);
@@ -3601,13 +4864,14 @@ export function buildFrostcrystalIsland(
   if (ultra) vb.finishDetail({ ao: true, cull: true, isSolidExternal: solidExt });
   else vb.finishDetail({ cull: true, isSolidExternal: solidExt });
   vb.addPremergedBoxes(terrain.boxes);
+  vb.addPremergedBoxes(ctx.macro); // stadium shell, rainbow, Spirit Tree, Citadel, ring links, gate piers
   const built = vb.build('frostcrystal-island', { chunkSize: WORLD_CHUNK_SIZE });
   built.group.position.setScalar(U / 2); // cell g spans [g, g + 1] * U
   rootGroup.add(built.group);
 
   // ===== 6) Sliding dollhouse roof =====
   const pb = new VoxelBuilder();
-  sculptCabinRoof(pb, ultra);
+  withPalette(pb, CANDY_SKIN, () => sculptCabinRoof(pb, ultra));
   const roofGroup = new THREE.Group();
   roofGroup.name = 'cabin-roof';
   roofGroup.add(propFrom(pb, { name: 'cabin-roof-mesh' }));
@@ -3854,16 +5118,17 @@ export function buildFrostcrystalIsland(
     g.name = `islet-${id}`;
     g.position.set(pos[0], pos[1], pos[2]);
     const ib = new VoxelBuilder();
-    sculpt({ vb: ib, ultra });
+    sculpt(makeCtx(ib, ultra));
     g.add(propFrom(ib, { name: `islet-${id}-mesh` }));
     rootGroup.add(g);
     satellites.push({ id, group: g, basePos: g.position.clone(), bobAmp, bobSpeed, phase });
     return g;
   };
-  const shrine = makeIslet('lantern-shrine', [-34, 6.0, 4.0], sculptIsletLanternShrine, 0.34, 0.62, 0);
-  makeIslet('twin-spire', [36, 12.0, -20.0], sculptIsletTwinSpire, 0.42, 0.5, 1.7);
-  makeIslet('telescope', [30, 14.0, -64.0], sculptIsletTelescope, 0.3, 0.56, 3.1);
-  makeIslet('stepping-arch', [16, 4.0, 34.0], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
+  // One islet floats in each of the four diagonal chasms, clear of every radial bridge and ring link
+  const shrine = makeIslet('lantern-shrine', [-50, 6.0, -2.0], sculptIsletLanternShrine, 0.34, 0.62, 0);
+  makeIslet('twin-spire', [50, 12.0, 2.0], sculptIsletTwinSpire, 0.42, 0.5, 1.7);
+  makeIslet('telescope', [27, 14.0, -50.0], sculptIsletTelescope, 0.3, 0.56, 3.1);
+  makeIslet('stepping-arch', [-27, 4.0, 50.0], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
 
   // ===== 12) Purposeful point lights (9 here + the engine's beacon light = 10) =====
   addLight(rootGroup, cabinX, 2.8, CABIN.z1 * U + 1.4, 0xffb060, 6, 32, 16, 0.2, true); // cabin hearth & windows
@@ -3920,11 +5185,12 @@ export function buildFrostcrystalIsland(
       icon: '⚒️',
       color: '#c084fc',
       hex: PAL.crystal,
-      pos: [FORGE.x, T_FORGE + 6.0, FORGE.z + 0.2],
+      // The station gem hovers over the crown of the Stadium band shell that shelters the Spark-Forge
+      pos: [FORGE.x, T_FORGE + STADIUM_GEM_LIFT, FORGE.z + 0.2],
       box: [FORGE.x + 0.4, T_FORGE + 2.4, FORGE.z, 8, 5, 6.4],
-      look: [FORGE.x + 0.5, T_FORGE + 1.6, FORGE.z - 0.4],
+      look: [FORGE.x + 0.5, T_FORGE + 2.6, FORGE.z - 0.4],
       az: 0.3,
-      dist: 20,
+      dist: 26,
     },
     {
       id: 'frost-clock',
@@ -4043,31 +5309,48 @@ export function buildFrostcrystalIsland(
     facingY: [0.28, -0.45, 0.5, -0.3, 0.2, 0.0][i] ?? 0,
   }));
 
-  // ===== 15) Cascade + splash anchors for engine FX (SE Snow-Dome Glade & SW Cozy Cabin ponds) =====
-  const cascades: WaterfallSpec[] = [
-    {
-      id: 'cascade-se-glade',
-      topPos: new THREE.Vector3(44.5, 2.0, 46.0),
-      bottomPos: new THREE.Vector3(41.2, WATER_T0, 50.0),
-      width: 0.9,
-      color: PAL.foam,
-    },
-    {
-      id: 'cascade-sw-lakeside',
-      topPos: new THREE.Vector3(-42.0, WATER_T0 + 0.1, 54.0),
-      bottomPos: new THREE.Vector3(-43.8, WATER_T0, 58.5),
-      width: 0.9,
-      color: PAL.foam,
-    },
-  ];
-  const splashRings: THREE.Vector3[] = [
-    new THREE.Vector3(43.0, 1.0, 47.6),
-    new THREE.Vector3(41.2, WATER_T0 + 0.06, 50.2),
-    new THREE.Vector3(38.0, WATER_T0 + 0.06, 53.5),
-    new THREE.Vector3(41.5, WATER_T0 + 0.06, 59.5),
-    new THREE.Vector3(-41.0, WATER_T0 + 0.06, 51.5),
-    new THREE.Vector3(-43.5, WATER_T0 + 0.06, 57.5),
-  ];
+  // ===== 15) Cascade + splash anchors for engine FX (the two mirrored rim spouts: Banana Lab & Firefly Forest) =====
+  const cascades: WaterfallSpec[] = waterfalls.map((wf, i): WaterfallSpec => ({
+    id: i === 0 ? 'cascade-se-lab' : 'cascade-sw-forest',
+    topPos: new THREE.Vector3(wf.topPos.x - WATERFALLS[i].dx * 1.4, WATER_T0 + 0.1, wf.topPos.z - WATERFALLS[i].dz * 1.4),
+    bottomPos: wf.topPos.clone(),
+    width: 0.9,
+    color: PAL.foam,
+  }));
+  const splashRings: THREE.Vector3[] = waterfalls.flatMap((wf, i) => [
+    new THREE.Vector3(wf.topPos.x - WATERFALLS[i].dx * 1.2, WATER_T0 + 0.06, wf.topPos.z - WATERFALLS[i].dz * 1.2),
+    new THREE.Vector3(wf.topPos.x - WATERFALLS[i].dx * 0.5, WATER_T0 + 0.06, wf.topPos.z - WATERFALLS[i].dz * 0.5),
+    new THREE.Vector3(wf.topPos.x, WATER_T0 + 0.06, wf.topPos.z),
+  ]);
+
+  // ===== 15b) Bridge Gate Pedestals: one glowing homework gate per radial bridge at the Sanctuary rim =====
+  const pedestals: BridgePedestalSpec[] = ARCH_BRIDGES.map((br, i): BridgePedestalSpec => {
+    const site = pedestalSites[i];
+    const collider = invisibleBox(2.4, 3.4, 2.4);
+    collider.position.set(site.x, 1.7, site.z);
+    collider.userData = { bridgePedestal: br.station, arenaIndex: br.station };
+    rootGroup.add(collider);
+    return {
+      arenaIndex: br.station,
+      label: `Unlock Bridge #${br.station} · ${BRIDGE_GATE_NAMES[i]}`,
+      replayLabel: `Replay Bridge #${br.station} · ${BRIDGE_GATE_NAMES[i]}`,
+      biomeName: bodyById(br.toIsland).name,
+      position: new THREE.Vector3(site.x, 0, site.z),
+      gem: new THREE.Vector3(site.x, 2.4, site.z),
+      color: GATE_HUES[i],
+      hitCollider: collider,
+      bridgeStart: new THREE.Vector3(br.ax, br.ay, br.az),
+      bridgeEnd: new THREE.Vector3(br.bx, br.by, br.bz),
+    };
+  });
+  const playground: PlaygroundSpec = {
+    pedestals,
+    zones,
+    buddies: BANANA_BUDDIES.map(([x, z]) => new THREE.Vector3(x, 0, z)),
+    swarms: FIREFLY_SWARMS.map(([x, z]) => new THREE.Vector3(x, 1.3, z)),
+    bell: new THREE.Vector3(PARADE_BELL.x, 2.4, PARADE_BELL.z),
+    biomes: BIOME_ANCHORS,
+  };
 
   // ===== 16) PASS 5A — Northward 5-Span Rainbow Bridge, Crown Vault lock, compact gem frost-sheaths & sky-beacons =====
   const progression = buildProgressionWorld({
@@ -4076,7 +5359,7 @@ export function buildFrostcrystalIsland(
     rootGroup,
     landmarks,
     stationVeils: [
-      { arenaIndex: 1, base: [FORGE.x, T_FORGE + 6.0, FORGE.z + 0.2], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 1, base: [FORGE.x, T_FORGE + STADIUM_GEM_LIFT, FORGE.z + 0.2], extent: [0.85, 1.25, 0.85] },
       { arenaIndex: 2, base: [TOWER.x + 4.6, T_TOWER + 5.6, TOWER.z + 2.8], extent: [0.85, 1.25, 0.85] },
       { arenaIndex: 3, base: [QUARRY.x, 5.7, QUARRY.z - 0.6], extent: [0.85, 1.25, 0.85] },
       { arenaIndex: 4, base: [DOME.x, 6.9, DOME.z], extent: [0.85, 1.25, 0.85] },
@@ -4100,7 +5383,7 @@ export function buildFrostcrystalIsland(
       radius: 5.0,
     })),
     { object: lanterns, x: PLAZA.x, z: PLAZA.z + 4, radius: 14.0, respectUnlock: 'lanterns' },
-    { object: auroraArch, x: 0, z: -19.5, radius: 7.0, respectUnlock: 'aurora_arch' },
+    { object: auroraArch, x: 0, z: AURORA_ARCH_Z, radius: 7.0, respectUnlock: 'aurora_arch' },
     { object: fountain, x: FOUNTAIN.x * U, z: FOUNTAIN.z * U, radius: 4.0, respectUnlock: 'wishing_fountain' },
     { object: snowmen, x: -10.8, z: -6.6, radius: 5.0, respectUnlock: 'snowman_trio' },
   ];
@@ -4175,13 +5458,14 @@ export function buildFrostcrystalIsland(
     },
     lights,
     voxelMaterials: built.materialsByKind,
-    // Sky-Map (M) bird's-eye overview cleanly framing all 6 islands + Far North Crown Vault with zero overlapping pins
-    heroCameraPos: new THREE.Vector3(10, 126, 136),
-    heroCameraTarget: new THREE.Vector3(2, 0, -2),
+    // Sky-Map (M) bird's-eye overview cleanly framing the whole 60° hex-star with zero overlapping pins
+    heroCameraPos: new THREE.Vector3(12, 214, 206),
+    heroCameraTarget: new THREE.Vector3(0, 0, 2),
     closeupCameraPos,
     closeupCameraTarget,
     anchors: ARCHIPELAGO_ANCHORS,
     distanceCullProps,
     progression,
+    playground,
   };
 }

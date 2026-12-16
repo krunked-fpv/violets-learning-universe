@@ -263,7 +263,8 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
     step(90);
     const meadow = () => engine.getQaSceneSnapshot().meadow!;
     const standard = meadow();
-    expect(standard.nodes).toHaveLength(8);
+    // v5.0: the original 8 Sanctuary + quarry nodes, plus 3 mineable Evolution-Stone veins on Poké-Peak
+    expect(standard.nodes).toHaveLength(11);
     for (const {base:[x,y,z]} of standard.nodes) {
       expect(y).toBeGreaterThan(-100);
       expect(Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z))).toBeGreaterThan(6.6);

@@ -640,6 +640,70 @@ class SfxEngine {
     this.tone(240, 0.09, { type: 'triangle', peak: 0.05, endFreq: 165, attack: 0.005, lowpass: 800, wet: 0.12 });
     this.bell(880, 0.35, 0.02, 0.02, XYLO_PARTIALS, 0.3);
   }
+
+  // =========================================================================
+  // v5.0 Phase 1 — hex-star playground toys + Bridge Gates
+  // =========================================================================
+
+  /** Pegasus Sky-Ring: a harp pluck one step higher for every hoop threaded in a row. */
+  public playSkyRingHarp(step = 0): void {
+    const hz = playgroundPitch(step);
+    this.bell(hz, 1.1, 0.055, 0, XYLO_PARTIALS, 0.5);
+    this.bell(hz * 2, 0.7, 0.022, 0.05, XYLO_PARTIALS, 0.55);
+    this.noise(0.22, { peak: 0.014, filter: 'bandpass', freq: 1800, endFreq: 3600, q: 1, attack: 0.04, wet: 0.45 });
+  }
+
+  /** Banana-Piano Speedway key: a warm, round piano-ish note that climbs along the eight keys. */
+  public playBananaPiano(step = 0): void {
+    const hz = playgroundPitch(step) / 2;
+    this.tone(hz, 0.55, { type: 'triangle', peak: 0.075, attack: 0.004, lowpass: 2400, wet: 0.25 });
+    this.bell(hz * 2, 0.6, 0.03, 0.004, XYLO_PARTIALS, 0.35);
+  }
+
+  /** Spark Geyser / Updraft Wind Geyser: a rising whoosh with a bright crackle on top. */
+  public playGeyserWhoosh(spark = false): void {
+    this.noise(0.55, { peak: 0.05, filter: 'bandpass', freq: 500, endFreq: 3200, q: 0.8, attack: 0.05, wet: 0.3 });
+    this.tone(220, 0.4, { peak: 0.05, endFreq: 880, attack: 0.03, lowpass: 1800, wet: 0.2 });
+    if (spark) [1568, 2093, 2637].forEach((f, i) => this.bell(f, 0.3, 0.03, 0.05 + i * 0.05));
+  }
+
+  /** Star-Bounce launch pad / Cupcake Trampoline: a springy boing that steps up along a chain. */
+  public playBouncePad(step = 0): void {
+    const hz = 262 * Math.pow(1.122, Math.max(0, Math.min(7, step)));
+    this.tone(hz, 0.34, { peak: 0.065, endFreq: hz * 1.9, attack: 0.012, vibrato: { depth: 16, rate: 9 }, lowpass: 1600, wet: 0.18 });
+    this.bell(hz * 4, 0.4, 0.022, 0.06, XYLO_PARTIALS, 0.4);
+  }
+
+  /** Gliding onto the Frozen Pond or an Ice-Slide: a glassy blade shimmer. */
+  public playIceSkate(): void {
+    this.noise(0.4, { peak: 0.03, filter: 'highpass', freq: 4200, attack: 0.03, wet: 0.4 });
+    [1760, 2349.32].forEach((f, i) => this.bell(f, 0.5, 0.022, i * 0.07, BELL_PARTIALS, 0.5));
+  }
+
+  /** Pet Zoomie Parade Bell: a bright ding-dong and a tumbling parade flourish. */
+  public playParadeBell(): void {
+    this.bell(1046.5, 1.4, 0.08, 0, BELL_PARTIALS, 0.45);
+    this.bell(783.99, 1.5, 0.07, 0.22, BELL_PARTIALS, 0.45);
+    [1318.51, 1568, 1760, 2093].forEach((f, i) => this.bell(f, 0.5, 0.032, 0.5 + i * 0.07, XYLO_PARTIALS, 0.45));
+  }
+
+  /** A sealed Bridge Gate's wind barrier: a soft pillow of air, never a harsh buzzer. */
+  public playWindBarrier(): void {
+    this.noise(0.42, { peak: 0.04, filter: 'bandpass', freq: 900, endFreq: 380, q: 0.7, attack: 0.05, wet: 0.35 });
+    this.tone(196, 0.3, { peak: 0.04, endFreq: 147, attack: 0.03, lowpass: 700, wet: 0.2 });
+  }
+
+  /** A firefly / soot-sprite swarm caught in the Spirit Forest: a tiny twinkling scatter. */
+  public playFireflyCatch(): void {
+    [1568, 1975.53, 2349.32, 2793.83].forEach((f, i) => this.bell(f, 0.4, 0.026, i * 0.05, XYLO_PARTIALS, 0.5));
+  }
+}
+
+/** Rising major-pentatonic steps shared by the Sky-Rings and the Banana-Piano (step 0 = C5). */
+export const PLAYGROUND_SCALE: readonly number[] = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51];
+export function playgroundPitch(step: number): number {
+  const i = Math.max(0, Math.floor(step));
+  return PLAYGROUND_SCALE[i % PLAYGROUND_SCALE.length] * Math.pow(2, Math.floor(i / PLAYGROUND_SCALE.length));
 }
 
 export const sfx = new SfxEngine();

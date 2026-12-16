@@ -7,10 +7,37 @@ const RADIUS = 0.18;
 const EPS = 0.001;
 const top = (b: PlacedBlock) => TERRACE_CENTER.y + (b.y + 1) * BLOCK_SIZE;
 const STEP = 0.5;
-const HALF = 208;
-const WIDTH = HALF * 2; // 416 cells * 0.5u = 208u x 208u navigable envelope ([-104, +104])
+const HALF = 264;
+const WIDTH = HALF * 2; // 528 cells * 0.5u = 264u x 264u navigable envelope ([-132, +132]) for the v5.0 mega-landmass
 const COUNT = WIDTH * WIDTH;
 const VOID = -999;
+const ZONE_CELL = 8;
+
+/** Bit `n` of a gate mask = "needs homework Station n + 1" (bits 0..4). `GATE_ALL` = all five (Crown Citadel). */
+export const GATE_ALL = 31;
+export const gateBit = (station: number): number => 1 << (station - 1);
+
+/**
+ * v5.0 walk-through playground toys. Ground toys fire while Violet stands inside the disc; `ring`
+ * is a floating hoop she has to glide through (sphere test around `y`).
+ */
+export type PlayZoneKind = 'geyser' | 'bounce' | 'piano' | 'ice' | 'bell' | 'ring';
+
+export interface PlayZone {
+  readonly id: string;
+  readonly kind: PlayZoneKind;
+  /** Biome the toy lives on: 0 = Sanctuary, 1..5 = homework biome, 6 = Crown Citadel, 7 = outer ring. */
+  readonly biome: number;
+  readonly x: number;
+  /** Ground height for floor toys, hoop centre for `ring`. */
+  readonly y: number;
+  readonly z: number;
+  readonly r: number;
+  /** Launch velocity (geyser / bounce) or speed multiplier (ice / ring). */
+  readonly power: number;
+  /** Rising chime step (piano keys, sky rings, bounce chains). */
+  readonly note: number;
+}
 const index = (x: number, z: number) =>
   Math.abs(x) >= HALF * STEP || Math.abs(z) >= HALF * STEP ? -1 :
     Math.floor(x / STEP) + HALF + WIDTH * (Math.floor(z / STEP) + HALF);
@@ -33,14 +60,21 @@ export class WalkMap {
   private floor = new Float32Array(COUNT);
   private span = new Uint8Array(COUNT);
   private deck = new Map<number, PlacedBlock[]>();
+  private zoneGrid = new Map<number, PlayZone[]>();
+  zones: readonly PlayZone[] = [];
   revision = 0;
+  /** `solid[n]` = homework Station n + 1 is done: its bridge is built and its biome's wind barrier is down. */
   solid = [false, false, false, false, false];
 
-  constructor(sample: (x: number, z: number) => number, spanAt?: (x: number, z: number) => number) {
+  /**
+   * `gateAt` returns the Bridge-Gate mask of a cell: 0 = always open (Sanctuary + Pip's Yard),
+   * otherwise one bit per homework station that must be finished before the cell is walkable.
+   */
+  constructor(sample: (x: number, z: number) => number, gateAt?: (x: number, z: number) => number) {
     const raw = new Float32Array(COUNT);
     for (let i = 0; i < COUNT; i++) {
       raw[i] = sample(xAt(i), zAt(i));
-      this.span[i] = spanAt?.(xAt(i), zAt(i)) ?? 0;
+      this.span[i] = gateAt?.(xAt(i), zAt(i)) ?? 0;
     }
     // Reserve a body radius at walls, water and the exposed edge.
     this.floor.fill(VOID);
@@ -75,19 +109,71 @@ export class WalkMap {
     return this.column(x,z)?.find(b => top(b) <= maxTop + EPS);
   }
 
+  /** Mask of the homework stations still unfinished (bit n = Station n + 1). */
+  private lockedBits(): number {
+    const s = this.solid;
+    return (s[0] ? 0 : 1) | (s[1] ? 0 : 2) | (s[2] ? 0 : 4) | (s[3] ? 0 : 8) | (s[4] ? 0 : 16);
+  }
+
   terrainHeight(x: number, z: number): number {
     const i = index(x, z);
-    if (i < 0 || (this.span[i] && !this.solid[this.span[i] - 1])) return VOID;
+    if (i < 0 || (this.span[i] && (this.span[i] & this.lockedBits()))) return VOID;
     return this.floor[i];
   }
 
-  /** Bounding envelope of all currently walkable cells (respects active Rainbow Bridge spans). */
+  /** Floor height ignoring every Bridge Gate (seats props on biomes that are still sealed). */
+  baseHeight(x: number, z: number): number {
+    const i = index(x, z);
+    return i < 0 ? VOID : this.floor[i];
+  }
+
+  /**
+   * Wind-barrier probe: the lowest unfinished station (1..5) sealing real ground at (x, z),
+   * or 0 when the cell is open or simply empty sky.
+   */
+  lockedGateAt(x: number, z: number): number {
+    const i = index(x, z);
+    if (i < 0 || this.floor[i] === VOID) return 0;
+    const locked = this.span[i] & this.lockedBits();
+    if (!locked) return 0;
+    for (let n = 0; n < 5; n++) if (locked & (1 << n)) return n + 1;
+    return 0;
+  }
+
+  /** Raw gate mask of a cell (0 = always open). */
+  gateMaskAt(x: number, z: number): number {
+    const i = index(x, z);
+    return i < 0 ? 0 : this.span[i];
+  }
+
+  setZones(zones: readonly PlayZone[]): void {
+    this.zones = zones;
+    this.zoneGrid.clear();
+    for (const zone of zones) {
+      const x0 = Math.floor((zone.x - zone.r) / ZONE_CELL), x1 = Math.floor((zone.x + zone.r) / ZONE_CELL);
+      const z0 = Math.floor((zone.z - zone.r) / ZONE_CELL), z1 = Math.floor((zone.z + zone.r) / ZONE_CELL);
+      for (let cx = x0; cx <= x1; cx++) for (let cz = z0; cz <= z1; cz++) {
+        const key = (cx + 512) * 1024 + cz + 512;
+        const list = this.zoneGrid.get(key);
+        if (list) list.push(zone);
+        else this.zoneGrid.set(key, [zone]);
+      }
+    }
+  }
+
+  zonesNear(x: number, z: number): readonly PlayZone[] | undefined {
+    if (!this.zoneGrid.size) return;
+    return this.zoneGrid.get((Math.floor(x / ZONE_CELL) + 512) * 1024 + Math.floor(z / ZONE_CELL) + 512);
+  }
+
+  /** Bounding envelope of all currently walkable cells (respects sealed Bridge Gates). */
   getNavigableBounds(includeLockedSpans = false): NavigableBounds {
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     let walkableCells = 0;
+    const locked = this.lockedBits();
     for (let i = 0; i < COUNT; i++) {
       if (this.floor[i] === VOID) continue;
-      if (!includeLockedSpans && this.span[i] && !this.solid[this.span[i] - 1]) continue;
+      if (!includeLockedSpans && this.span[i] && (this.span[i] & locked)) continue;
       const x = xAt(i);
       const z = zAt(i);
       if (x < minX) minX = x;
@@ -138,7 +224,7 @@ export class WalkMap {
 
   pick(ray: Ray): Vector3 | null {
     const p = new Vector3();
-    for (let d = 0; d < 120; d += 0.08) {
+    for (let d = 0; d < 150; d += 0.08) {
       ray.at(d, p);
       const y = this.height(p.x, p.z, p.y + 0.1);
       if (p.y < -2) break;
@@ -251,6 +337,10 @@ export function companionTravel(distance: number, dt: number): number {
 export const GLIDE_GRAVITY = 3.2;
 export const NORMAL_GRAVITY = 17;
 export const GLIDE_MAX_DESCENT = -1.35;
+/** Seconds of glide speed boost a Sky-Ring / Glide Boost Ring grants. */
+export const RING_BOOST_SECONDS = 1.3;
+/** Threading a ring eases her sink rate to this for a moment (a gentle float, never a climb). */
+export const RING_FLOAT = -0.6;
 
 export class Walker {
   readonly position: Vector3;
@@ -265,10 +355,32 @@ export class Walker {
   justLanded = false;
   /** True when the touch-down came out of a Crystal-Wing glide. */
   landedFromGlide = false;
+  /** Station (1..5) whose Bridge-Gate wind barrier bounced Violet back on this tick, else 0. */
+  gateBump = 0;
+  /** Playground toys touched on this tick (the engine turns these into chimes, puffs and pet zoomies). */
+  readonly events: PlayZone[] = [];
+  /** True while she is skating across frosted ice. */
+  skating = false;
+  /** Seconds of sky-ring glide boost left. */
+  boostTime = 0;
   private contact?: PlacedBlock;
   private path: Vector3[] = [];
   private wasGliding = false;
   private bouncing = false;
+  private aloft = false;
+  private bumpTime = 0;
+  private bumpX = 0;
+  private bumpZ = 0;
+  private boostPower = 1;
+  private icePower = 1;
+  private lastRing = '';
+  private zonePrev: string[] = [];
+  private zoneNow: string[] = [];
+
+  /** Current horizontal speed multiplier from ice skating and sky-ring boosts (1 = none). */
+  get speedScale(): number {
+    return (this.skating ? this.icePower : 1) * (this.boostTime > 0 ? this.boostPower : 1);
+  }
 
   overlaps(block: {x: number; y: number; z: number}): boolean {
     const c = cellCenter(block.x,block.y,block.z);
@@ -282,7 +394,10 @@ export class Walker {
     this.stop();
     this.position.copy(point);
     this.lift = this.velocity = this.wingOpen = 0;
-    this.gliding = this.wasGliding = this.bouncing = false;
+    this.gliding = this.wasGliding = this.bouncing = this.skating = this.aloft = false;
+    this.bumpTime = this.boostTime = 0;
+    this.lastRing = '';
+    this.zonePrev.length = 0;
     this.contact = undefined;
   }
 
@@ -320,25 +435,39 @@ export class Walker {
     const p = this.position;
     this.justLanded = false;
     this.landedFromGlide = false;
+    this.gateBump = 0;
+    this.events.length = 0;
     this.unstick();
+    // A sealed Bridge Gate's wind barrier gently carries her back the way she came for a moment
+    const bumped = this.bumpTime > 0;
+    if (bumped) {
+      this.bumpTime -= dt;
+      this.path = [];
+      dx = this.bumpX;
+      dz = this.bumpZ;
+    }
     if (dx || dz) this.path = [];
     const goal = this.path[0];
     if (goal) {
       dx = goal.x - p.x;
       dz = goal.z - p.z;
     }
-    const wasAirborne = this.lift > 0.02;
+    // Latched, so a touchdown is reported exactly once even when the last airborne frame is a hair above the ground
+    if (this.lift > 0.02) this.aloft = true;
+    const wasAirborne = this.aloft;
     const glideNow = this.bouncing || (glide && this.lift > 0.05 && this.velocity <= 1.2);
     this.gliding = glideNow;
     if (glideNow) this.wasGliding = true;
     const len = Math.hypot(dx, dz);
-    const speed = glideNow ? 5.8 : 4.6;
+    const speed = bumped ? 3.4 : (glideNow ? 5.8 : 4.6) * this.speedScale;
+    if (this.boostTime > 0) this.boostTime = Math.max(0, this.boostTime - dt);
     const travel = Math.min(dt * speed, goal ? len : Infinity);
     this.moving = false;
     let feet = p.y + this.lift;
     let ground = this.map.cross(p.x,p.z,feet,this.lift > EPS);
+    let gate = 0;
     if (len > 0.001) {
-      this.heading = Math.atan2(dx, dz);
+      if (!bumped) this.heading = Math.atan2(dx, dz);
       const steps = Math.ceil(travel / 0.08);
       for (let i = 0; i < steps; i++) {
         for (const axis of ['x','z'] as const) {
@@ -348,6 +477,11 @@ export class Walker {
           const z = p.z + (axis === 'z' ? delta : 0);
           // Natural terraces keep the original maximum rise even at the apex of a leap.
           const terrain = this.map.terrainHeight(x,z);
+          if (terrain === VOID) {
+            // Real ground behind a sealed gate (walking, jumping or gliding): the barrier answers
+            if (!gate) gate = this.map.lockedGateAt(x,z);
+            continue;
+          }
           if (terrain > p.y + 1) continue;
           if (!this.lift && this.map.terrainHeight(p.x,p.z) > terrain + 1) continue;
           const h = this.map.cross(x,z,feet,this.lift > EPS);
@@ -360,6 +494,13 @@ export class Walker {
       }
     }
     if (goal && (Math.hypot(p.x-goal.x,p.z-goal.z) < 0.005 || !this.moving)) this.path.shift();
+    if (gate && !bumped && len > 0.001) {
+      this.gateBump = gate;
+      this.bumpTime = 0.34;
+      this.bumpX = -dx / len;
+      this.bumpZ = -dz / len;
+      if (!this.lift && !this.velocity) this.velocity = 2.4;
+    }
     if (ground === VOID) { this.relocate(this.spawn); return; }
     p.y = ground;
     this.lift = Math.max(0,feet-ground);
@@ -377,15 +518,23 @@ export class Walker {
     const wingGoal = this.gliding && this.lift > 0.05 ? 1 : 0;
     this.wingOpen += (wingGoal - this.wingOpen) * (1 - Math.exp(-dt * (wingGoal ? 16 : 11)));
     if (this.wingOpen < 0.004 && !wingGoal) this.wingOpen = 0;
-    if (this.lift > 0) return;
+    const near = this.map.zonesNear(p.x, p.z);
+    if (this.lift > 0) {
+      this.skating = false;
+      if (near) this.touchRings(near);
+      return;
+    }
     if (wasAirborne) {
       this.justLanded = true;
       this.landedFromGlide = this.wasGliding;
     }
+    this.aloft = false;
     this.gliding = false;
     this.wasGliding = false;
     this.velocity = 0;
     this.bouncing = false;
+    this.lastRing = '';
+    this.touchGround(near);
     const block = this.map.blockAt(p.x, p.z, p.y);
     if (block?.x === this.contact?.x && block?.y === this.contact?.y &&
         block?.z === this.contact?.z && block?.type === this.contact?.type) return;
@@ -395,5 +544,49 @@ export class Walker {
       this.bouncing = this.gliding = this.wasGliding = true;
     }
     return block;
+  }
+
+  /** Floating sky hoops: glide through one for a chime, a little lift and a burst of speed. */
+  private touchRings(near: readonly PlayZone[]): void {
+    const p = this.position;
+    const chest = p.y + this.lift + 0.95;
+    for (const zone of near) {
+      if (zone.kind !== 'ring' || zone.id === this.lastRing) continue;
+      if (Math.hypot(p.x - zone.x, chest - zone.y, p.z - zone.z) > zone.r) continue;
+      this.lastRing = zone.id;
+      this.boostTime = RING_BOOST_SECONDS;
+      this.boostPower = zone.power;
+      // A soft cushion of air, not a launch: she keeps tracing the arc the hoops were hung along
+      this.velocity = Math.max(this.velocity, RING_FLOAT);
+      this.bouncing = this.gliding = this.wasGliding = true;
+      this.events.push(zone);
+    }
+  }
+
+  /** Floor toys under her feet: geysers and bounce pads launch, ice skates, keys and bells chime once per visit. */
+  private touchGround(near: readonly PlayZone[] | undefined): void {
+    const p = this.position;
+    const now = this.zoneNow;
+    now.length = 0;
+    let ice = 0;
+    if (near) for (const zone of near) {
+      if (zone.kind === 'ring') continue;
+      if (Math.hypot(p.x - zone.x, p.z - zone.z) > zone.r || Math.abs(p.y - zone.y) > 0.9) continue;
+      const entered = !this.zonePrev.includes(zone.id);
+      if (zone.kind === 'geyser' || zone.kind === 'bounce') {
+        // Re-arms on every touchdown: each landing on the pad launches her again
+        this.velocity = zone.power;
+        this.bouncing = this.gliding = this.wasGliding = true;
+        this.events.push(zone);
+        continue;
+      }
+      now.push(zone.id);
+      if (zone.kind === 'ice') ice = Math.max(ice, zone.power);
+      if (entered) this.events.push(zone);
+    }
+    this.skating = ice > 0;
+    this.icePower = ice || 1;
+    this.zoneNow = this.zonePrev;
+    this.zonePrev = now;
   }
 }

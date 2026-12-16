@@ -1,7 +1,7 @@
 import { HarvestField, REACH, type Harvest, type ResourceNode } from './harvest';
 import { MeadowBatch } from './meadowBatch';
 import { CharacterBatch } from './characterBatch';
-import { Walker, companionTravel, companionTarget } from './violetWalk';
+import { Walker, companionTravel, companionTarget, type PlayZone, type PlayZoneKind } from './violetWalk';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -78,6 +78,43 @@ export interface SkyCrateQa {
   readonly landed: boolean;
 }
 
+/** v5.0 Phase 1: the hex-star world as the QA hook reports it (read-only). */
+export interface MegaWorldQa {
+  readonly biomes: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly station: number | null;
+    readonly angle: number;
+    readonly x: number;
+    readonly z: number;
+    readonly radius: number;
+    /** True once the biome's wind barrier is down (its station is done; the Crown needs all five). */
+    readonly open: boolean;
+  }[];
+  readonly gates: readonly {
+    readonly station: number;
+    readonly label: string;
+    readonly built: boolean;
+    readonly x: number;
+    readonly z: number;
+  }[];
+  readonly toyZones: number;
+  readonly skyRings: number;
+  readonly violet: {
+    readonly skating: boolean;
+    readonly boost: number;
+    readonly speedScale: number;
+    readonly gateBump: number;
+  };
+  readonly camera: {
+    readonly distance: number;
+    readonly minDistance: number;
+    readonly defaultDistance: number;
+    readonly maxDistance: number;
+    readonly firstPersonFov: number;
+  };
+}
+
 export interface VoxelEngineCallbacks {
   /** A pickaxe hit landed on a Sky-Crate (1, 2 … rising chime crunch) */
   onCrateHit?: (hit: number, arena: number) => void;
@@ -109,6 +146,13 @@ export interface VoxelEngineCallbacks {
   onGlideStart?: () => void;
   /** Violet touched down gently from a Crystal-Wing glide */
   onGlideLand?: () => void;
+  /**
+   * v5.0: Violet set off a biome toy (Spark Geyser / wind updraft, bounce pad, Banana-Piano key,
+   * Frozen Pond skating, Parade Bell, Sky-Ring). `note` is the toy's rising step along its chain.
+   */
+  onPlayground?: (kind: PlayZoneKind | 'swarm', zoneId: string, note: number) => void;
+  /** v5.0: a sealed Bridge Gate's wind barrier gently bounced Violet back from Biome `station` (1..5) */
+  onGateBump?: (station: number, biomeName: string) => void;
 }
 
 export function chimePitch(x: number, z: number): number {
@@ -117,6 +161,18 @@ export function chimePitch(x: number, z: number): number {
 }
 
 export const FIRST_PERSON_FOV = 88;
+/**
+ * v5.0 Cozy Walk (`explore-3p`) chase boom. The 220u+ hex-star needs more horizon around Violet, so
+ * the boot distance and the furthest wheel zoom-out are both 20% further back than v4.x (5.8 / 11).
+ * The close end is unchanged: she can still dolly right in and swap to the 88° first-person view.
+ */
+export const EXPLORE_3P_MIN_DISTANCE = 2.5;
+export const EXPLORE_3P_DEFAULT_DISTANCE = 6.96;
+export const EXPLORE_3P_MAX_DISTANCE = 13.2;
+/** One normalized wheel step of the Cozy Walk chase boom (positive `dy` = zoom out). */
+export function exploreWheelZoom(zoom: number, dy: number): number {
+  return THREE.MathUtils.clamp(zoom * Math.exp(dy * 0.0018), EXPLORE_3P_MIN_DISTANCE, EXPLORE_3P_MAX_DISTANCE);
+}
 export const EXPLORE_CULL_RADIUS: Record<RenderDistanceSetting, number> = {
   4: 28,
   8: 56,
@@ -477,9 +533,10 @@ const SKY: Record<SkyGrade, SkyPalette> = {
 };
 
 const MIST_Y = [-31, -39];
-const HERO_HALF_WIDTH = 86;
+// v5.0: the 60° hex-star spans ~220u x 244u, so the Sky-Map hero fit and orbit pull-back grow with it
+const HERO_HALF_WIDTH = 132;
 const MIN_CAM_DISTANCE = 11;
-const MAX_CAM_DISTANCE = 280;
+const MAX_CAM_DISTANCE = 420;
 const ROOF_SLIDE_SECONDS = 0.95;
 
 function mulberry32(seed: number): () => number {
@@ -1629,6 +1686,14 @@ export class VoxelEngine {
   private clockSeconds = wallClockSeconds();
   private gearAngle = 0;
   private forgeGlow = 0;
+  // v5.0 Phase 1 — Bridge Gates + biome playground toys (every visual rides the shared Meadow pens / particle pool)
+  private gateBumpAt = -Infinity;
+  private skateAcc = 0;
+  private zonePulse = new Map<string, number>();
+  private bellRungAt = -Infinity;
+  private swarms: { home: THREE.Vector3; pos: THREE.Vector3; scatter: number }[] = [];
+  private ringHoops: { zone: PlayZone; yaw: number }[] = [];
+  private buddySpots: THREE.Vector3[] = [];
   private fireflyHome: { center: THREE.Vector3; radius: number } | null = null;
   private forgeLight: THREE.PointLight | null = null;
   private shaftOpacity = 0;
@@ -1650,7 +1715,7 @@ export class VoxelEngine {
   private keys = new Set<string>();
   private yaw = -0.60;
   private pitch = -0.20;
-  private zoom = 5.8;
+  private zoom = EXPLORE_3P_DEFAULT_DISTANCE;
   private drag?: { x: number; y: number };
   private prompt?: HTMLButtonElement;
   private touchWalk?: HTMLDivElement;
@@ -2251,6 +2316,46 @@ export class VoxelEngine {
   }
 
   /**
+   * v5.0 Phase 1 — read-only snapshot of the hex-star: the 60° biome table, every Bridge Gate, the
+   * wind barrier Violet is leaning on (if any) and the Cozy Walk chase-boom distances. No cheats:
+   * a gate only reads `built` once its homework station is really finished.
+   */
+  public getMegaWorldQa(): MegaWorldQa {
+    const play = this.island?.playground;
+    const w = this.walker;
+    const round = (v: number): number => Math.round(v * 100) / 100;
+    const done = (station: number | null): boolean =>
+      station === null ? this.progression.vaultUnlocked : !!this.island?.walkMap.solid[station - 1];
+    return {
+      biomes: (play?.biomes ?? []).map(b => ({
+        id: b.id, name: b.name, station: b.station, angle: b.angle, x: b.x, z: b.z, radius: b.radius, open: done(b.station),
+      })),
+      gates: (play?.pedestals ?? []).map(g => ({
+        station: g.arenaIndex,
+        label: this.bridgeGateLabel(g.arenaIndex),
+        built: done(g.arenaIndex),
+        x: round(g.position.x),
+        z: round(g.position.z),
+      })),
+      toyZones: play ? play.zones.filter(z => z.kind !== 'ring').length : 0,
+      skyRings: play ? play.zones.filter(z => z.kind === 'ring').length : 0,
+      violet: {
+        skating: !!w?.skating,
+        boost: round(w?.boostTime ?? 0),
+        speedScale: round(w?.speedScale ?? 1),
+        gateBump: w?.gateBump ?? 0,
+      },
+      camera: {
+        distance: round(this.zoom),
+        minDistance: EXPLORE_3P_MIN_DISTANCE,
+        defaultDistance: EXPLORE_3P_DEFAULT_DISTANCE,
+        maxDistance: EXPLORE_3P_MAX_DISTANCE,
+        firstPersonFov: FIRST_PERSON_FOV,
+      },
+    };
+  }
+
+  /**
    * v3.0 Pillar 3 QA / demo hook — one Crystal-Pickaxe hit on a waiting Sky-Crate, through exactly
    * the path a player's swing takes (wobble, sparkle, SFX, and on the last hit the shatter + reward
    * callback). It cannot create a crate or skip hits: no waiting, landed crate → returns 0.
@@ -2630,6 +2735,10 @@ export class VoxelEngine {
     this.particles = [];
     this.emitters = [];
     this.fireflyHome = null;
+    this.swarms = [];
+    this.ringHoops = [];
+    this.buddySpots = [];
+    this.zonePulse.clear();
     this.forgeLight = null;
     this.hearts = [];
     this.stars = [];
@@ -2815,7 +2924,9 @@ export class VoxelEngine {
     this.totalChunks = island.chunkController.totalChunks;
     this.visibleChunks = island.chunkController.totalChunks;
 
-    this.harvest.seat((x, z) => island.walkMap.height(x, z), island.anchors.harvestSites);
+    // Seat on the gate-free floor: geodes and veins on a still-sealed biome wait there in plain view
+    this.harvest.seat((x, z) => island.walkMap.baseHeight(x, z), island.anchors.harvestSites);
+    this.seatPlayground(island);
     this.meadow = new MeadowBatch(scene);
     const terrace = new BuildTerrace3D(ultra);
     terrace.setBlueprintSlots(this.blueprintSlots);
@@ -2838,7 +2949,7 @@ export class VoxelEngine {
     this.walker = new Walker(island.walkMap, island.anchors.spawn);
     this.yaw = -0.60;
     this.pitch = -0.20;
-    this.zoom = 5.8;
+    this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
     this.walker.heading = Math.PI + this.yaw;
     this.syncYardBlocksToWorld();
     // Seat active companion (Pip) right beside Violet's feet on Frame 1 of grounded boot
@@ -2909,7 +3020,7 @@ export class VoxelEngine {
       this.gear = 'explore-3p';
       this.yaw = -0.60;
       this.pitch = -0.20;
-      this.zoom = 5.8;
+      this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
       this.walker.heading = Math.PI + this.yaw;
       this.viewIsHero = false;
       this.targetIsHero = false;
@@ -4239,6 +4350,20 @@ export class VoxelEngine {
           );
         }
         this.spawnEmotes(this.tmpVec.copy(c.to).setY(c.to.y + 0.4), 0, 5);
+        // v5.0: Station N's radial homework bridge materialises out of its astral outline at the same instant
+        const deck = P.bridgeAnchors[c.span];
+        if (deck) {
+          for (let i = 0; i < 28; i++) {
+            const a = Math.random() * Math.PI * 2;
+            this.spawnParticle(
+              deck.x + rnd(-2.6, 2.6), deck.y + rnd(0, 0.6), deck.z + rnd(-2.6, 2.6),
+              Math.cos(a) * rnd(0.6, 2.4), rnd(1.6, 4.2), Math.sin(a) * rnd(0.6, 2.4),
+              rnd(0.8, 1.3), rnd(0.1, 0.18), burst[i % burst.length],
+              6, 0.35, 0,
+            );
+          }
+          this.spawnEmotes(this.tmpVec.copy(deck).setY(deck.y + 0.5), 0, 4);
+        }
         const shown = this.progression.spans.filter((b, i) => b && !this.heldSpans.has(i)).length;
         this.callbacks.onBridgeSpanLockIn?.(c.arenaIndex, shown);
       }
@@ -4596,6 +4721,9 @@ export class VoxelEngine {
     const z = down('s','arrowdown') - down('w','arrowup');
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     const hit = w.step(dt, x*c+z*s, z*c-x*s, this.keys.has(' '));
+    if (w.gateBump) this.bumpBridgeGate(w.gateBump);
+    for (const zone of w.events) this.playZone(zone);
+    if (w.skating && w.moving) this.skateSparkle(dt);
     if (hit && (hit.type === 'star_bounce' || hit.type === 'chime_note')) {
       this.callbacks.onFootstep?.(hit.type,chimePitch(hit.x,hit.z));
       this.harvest.ripples.push({ origin: w.position.clone(), age: 0, star: hit.type === 'star_bounce' });
@@ -4660,11 +4788,16 @@ export class VoxelEngine {
     const near = (v: THREE.Vector3, radius: number) => Math.hypot(pos.x-v.x,pos.z-v.z) < radius;
     const lm = island.landmarks.find(l => near(l.hitCollider.position,l.arenaIndex === 0 ? 3 : 5));
     const pet = this.pets.find(p => p.root.visible && near(p.root.position,2));
+    const gate = island.playground.pedestals.find(p => near(p.position,2.6));
     let label = '';
     this.interact = undefined;
     if (this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
       label = 'Frostcrystal Mystery Chest';
       this.interact = () => this.tapVault();
+    } else if (gate) {
+      // Bridge Gate Pedestal: opens Station N's arena; once the bridge stands it replays the homework
+      label = this.bridgeGateLabel(gate.arenaIndex);
+      this.interact = () => this.callbacks.onSelectLandmark(gate.arenaIndex);
     } else if (near(TERRACE_CENTER, 7)) {
       label = "Pip's Yard";
       this.interact = this.callbacks.onToggleBuildMode;
@@ -4782,6 +4915,7 @@ export class VoxelEngine {
       const pack = this.characters!.root.position.clone();
       pack.y += 0.88;
       this.harvest.advance(dt, pack, loot => this.callbacks.onCollect?.(loot));
+      this.updatePlaygroundLife(dt);
       this.meadow?.draw(this.harvest, yardBlocks, this.hover, nap, t, this.camera, this.drawLivingWorld);
     }
   }
@@ -4847,7 +4981,338 @@ export class VoxelEngine {
     pen.glow(0xff7a2e,hearth.x,hearth.y+0.2,hearth.z,2.4+2.2*breath,camera);
     pen.glow(0xffc04d,hearth.x,hearth.y,hearth.z,1+1.1*breath,camera);
     for (const crate of this.crates.crates) drawSkyCrate(pen,crate,t,camera);
+    this.drawPlayground(pen, island, camera, t);
   };
+
+  // =========================================================================
+  // v5.0 PHASE 1 — BRIDGE GATES + BIOME PLAYGROUND TOYS (0 new draw batches)
+  // =========================================================================
+
+  /** Seats the animated playground props (firefly swarms, goggle buddies, sky hoops) on the built island. */
+  private seatPlayground(island: FrostcrystalIslandSpec): void {
+    const play = island.playground;
+    this.swarms = play.swarms.map(home => ({ home: home.clone(), pos: home.clone(), scatter: 0 }));
+    this.buddySpots = play.buddies.map(b => {
+      const y = island.walkMap.baseHeight(b.x, b.z);
+      return new THREE.Vector3(b.x, y < -100 ? b.y : y, b.z);
+    });
+    const chainOf = (zone: PlayZone): string => zone.id.slice(0, zone.id.lastIndexOf('-'));
+    const rings = play.zones.filter(zone => zone.kind === 'ring');
+    this.ringHoops = rings.map(zone => {
+      // Each hoop faces along its own flight line: towards its nearest neighbour on the same chain
+      let mate: PlayZone | undefined;
+      for (const other of rings) {
+        if (other === zone || chainOf(other) !== chainOf(zone)) continue;
+        if (!mate || Math.hypot(other.x - zone.x, other.z - zone.z) < Math.hypot(mate.x - zone.x, mate.z - zone.z)) mate = other;
+      }
+      return { zone, yaw: mate ? Math.atan2(mate.x - zone.x, mate.z - zone.z) : 0 };
+    });
+    this.zonePulse.clear();
+    this.gateBumpAt = this.bellRungAt = -Infinity;
+  }
+
+  /** `Unlock Bridge #N · <biome>` while Station N waits; `Replay Bridge #N · <biome>` once its bridge stands. */
+  private bridgeGateLabel(station: number): string {
+    const gate = this.island?.playground.pedestals.find(p => p.arenaIndex === station);
+    if (!gate) return '';
+    return this.progression.spans[station - 1] ? gate.replayLabel : gate.label;
+  }
+
+  /** The invisible wind barrier of a sealed biome caught Violet: a soft puff of wind motes, never a wall thud. */
+  private bumpBridgeGate(station: number): void {
+    const w = this.walker, island = this.island;
+    if (!w || !island) return;
+    const gate = island.playground.pedestals.find(p => p.arenaIndex === station);
+    const hue = gate?.color ?? 0xd8b4fe;
+    const p = w.position;
+    const hx = Math.sin(w.heading), hz = Math.cos(w.heading);
+    for (let i = 0; i < 14; i++) {
+      const side = (i / 13 - 0.5) * 2.6;
+      this.spawnParticle(
+        p.x + hx * 0.7 - hz * side, p.y + w.lift + 0.3 + Math.random() * 1.5, p.z + hz * 0.7 + hx * side,
+        -hx * (0.8 + Math.random()), 0.3 + Math.random() * 0.5, -hz * (0.8 + Math.random()),
+        0.7, 0.1, i % 3 === 0 ? hue : 0xf7f5ff,
+        -0.2, 1.2, 0.3,
+      );
+    }
+    // One whoosh + hint per approach, however long she leans on the barrier
+    if (this.elapsed - this.gateBumpAt < 1.4 && this.elapsed >= this.gateBumpAt) return;
+    this.gateBumpAt = this.elapsed;
+    this.callbacks.onGateBump?.(station, gate?.biomeName ?? '');
+  }
+
+  /** A biome toy went off under (or around) Violet: burst its particles and report it for the chime. */
+  private playZone(zone: PlayZone): void {
+    const rnd = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
+    const { x, y, z } = zone;
+    this.zonePulse.set(zone.id, this.elapsed);
+    if (zone.kind === 'geyser') {
+      // Spark Geyser (golden sparks) or an outer-ring Updraft Wind Geyser (icy wind motes)
+      const hues = zone.biome === 1 ? [0xffe066, 0xfff3bf, 0xffffff, 0xffd43b] : [0x9be7ff, 0xffffff, 0xd8b4fe, 0xa5f3fc];
+      for (let i = 0; i < 26; i++) {
+        const a = Math.random() * Math.PI * 2, r = rnd(0, 0.9);
+        this.spawnParticle(
+          x + Math.cos(a) * r, y + 0.1, z + Math.sin(a) * r,
+          Math.cos(a) * rnd(0.1, 0.6), rnd(5, 10.5), Math.sin(a) * rnd(0.1, 0.6),
+          rnd(0.7, 1.2), rnd(0.09, 0.16), hues[i % hues.length],
+          7.5, 0.3, 0,
+        );
+      }
+      this.harvest.ripples.push({ origin: new THREE.Vector3(x, y, z), age: 0, star: true });
+      this.petLift = 1.17;
+    } else if (zone.kind === 'bounce') {
+      this.harvest.ripples.push({ origin: new THREE.Vector3(x, y, z), age: 0, star: true });
+      this.spawnEmotes(this.tmpVec.set(x, y + 0.4, z), 0, 3, 0.6);
+      this.petLift = 1.17;
+    } else if (zone.kind === 'piano') {
+      this.harvest.ripples.push({ origin: new THREE.Vector3(x, y, z), age: 0, star: false });
+      this.spawnEmotes(this.tmpVec.set(x, y + 0.5, z), 0, 2, 0.5);
+    } else if (zone.kind === 'ice') {
+      for (let i = 0; i < 16; i++) {
+        const a = (i / 16) * Math.PI * 2;
+        const p = this.walker?.position ?? zone;
+        this.spawnParticle(
+          p.x + Math.cos(a) * 0.3, p.y + 0.08, p.z + Math.sin(a) * 0.3,
+          Math.cos(a) * rnd(0.9, 1.8), rnd(0.5, 1.2), Math.sin(a) * rnd(0.9, 1.8),
+          rnd(0.5, 0.8), rnd(0.07, 0.11), i % 2 === 0 ? 0xe6fbff : 0x9be7ff,
+          1.8, 1.5, 0.3,
+        );
+      }
+    } else if (zone.kind === 'bell') {
+      // Pet Zoomie Parade: the bell swings, Pip tears off in happy circles and every pet chirps along
+      this.bellRungAt = this.elapsed;
+      this.startPipZoomies();
+      for (const pet of this.pets) {
+        if (!pet.root.visible) continue;
+        pet.triggerChirp();
+        this.spawnEmotes(this.tmpVec.copy(pet.root.position).setY(pet.root.position.y + pet.height + 0.3), 1, 2, 0.7);
+      }
+      const bell = this.island?.playground.bell ?? zone;
+      for (let i = 0; i < 24; i++) {
+        const a = Math.random() * Math.PI * 2;
+        this.spawnParticle(
+          bell.x, bell.y, bell.z,
+          Math.cos(a) * rnd(0.6, 2.2), rnd(1.4, 3.4), Math.sin(a) * rnd(0.6, 2.2),
+          rnd(0.9, 1.4), rnd(0.08, 0.14), i % 3 === 0 ? 0xff8fab : i % 3 === 1 ? 0xffd45e : 0xfff1b8,
+          5.5, 0.3, 0,
+        );
+      }
+    } else {
+      // Sky-Ring: a golden halo bursts outward as she threads the hoop
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * Math.PI * 2;
+        this.spawnParticle(
+          x, y, z,
+          Math.cos(a) * rnd(1.4, 2.4), Math.sin(a) * rnd(1.4, 2.4) + 0.4, rnd(-0.6, 0.6),
+          rnd(0.6, 1.0), rnd(0.08, 0.13), i % 2 === 0 ? 0xffd45e : 0xfff1b8,
+          0.6, 0.9, 0,
+        );
+      }
+      this.spawnEmotes(this.tmpVec.set(x, y, z), 0, 2, 0.6);
+    }
+    this.callbacks.onPlayground?.(zone.kind, zone.id, zone.note);
+    this.loop.requestFrame();
+  }
+
+  /** Ice-skating on the Frozen Pond / a Frosted Ice-Slide: a trail of ice sparkle puffs off her blades. */
+  private skateSparkle(dt: number): void {
+    const w = this.walker;
+    if (!w) return;
+    this.skateAcc += dt * 22;
+    const p = w.position;
+    const hx = Math.sin(w.heading), hz = Math.cos(w.heading);
+    while (this.skateAcc >= 1) {
+      this.skateAcc -= 1;
+      this.spawnParticle(
+        p.x + (Math.random() - 0.5) * 0.5, p.y + 0.06, p.z + (Math.random() - 0.5) * 0.5,
+        -hx * 0.7 + (Math.random() - 0.5) * 0.5, 0.5 + Math.random() * 0.7, -hz * 0.7 + (Math.random() - 0.5) * 0.5,
+        0.55, 0.08, Math.random() < 0.5 ? 0xe6fbff : 0x9be7ff,
+        1.6, 1.4, 0.3,
+      );
+    }
+  }
+
+  /** Chaseable firefly / soot-sprite swarms drift away as Violet runs at them and burst into sparkles when caught. */
+  private updatePlaygroundLife(dt: number): void {
+    const w = this.walker;
+    const k = 1 - Math.exp(-dt * 1.6);
+    for (let i = 0; i < this.swarms.length; i++) {
+      const s = this.swarms[i];
+      s.scatter = Math.max(0, s.scatter - dt);
+      let gx = s.home.x, gz = s.home.z;
+      if (w && this.exploring) {
+        const dx = s.pos.x - w.position.x, dz = s.pos.z - w.position.z;
+        const d = Math.hypot(dx, dz);
+        if (d < 1.1 && s.scatter <= 0) {
+          s.scatter = 2.6;
+          this.spawnEmotes(this.tmpVec.set(s.pos.x, s.pos.y + 0.4, s.pos.z), 0, 4, 0.7);
+          for (let n = 0; n < 16; n++) {
+            const a = (n / 16) * Math.PI * 2;
+            this.spawnParticle(
+              s.pos.x, s.pos.y, s.pos.z,
+              Math.cos(a) * 1.8, 0.8 + (n % 4) * 0.4, Math.sin(a) * 1.8,
+              0.9, 0.09, n % 2 === 0 ? FIREFLY_GOLD : FIREFLY_TEAL,
+              0.4, 0.8, 0,
+            );
+          }
+          this.callbacks.onPlayground?.('swarm', `firefly-swarm-${i}`, i);
+        } else if (d < 5 && d > 0.001 && s.scatter <= 0) {
+          // Flee just faster than she walks, but stay leashed to the glade so she can corner them
+          gx = s.pos.x + (dx / d) * 3;
+          gz = s.pos.z + (dz / d) * 3;
+          const hx = gx - s.home.x, hz = gz - s.home.z, hd = Math.hypot(hx, hz);
+          if (hd > 6) {
+            gx = s.home.x + (hx / hd) * 6;
+            gz = s.home.z + (hz / hd) * 6;
+          }
+        }
+      }
+      s.pos.x += (gx - s.pos.x) * k;
+      s.pos.z += (gz - s.pos.z) * k;
+    }
+  }
+
+  /**
+   * Everything animated on the hex-star playground, drawn through the two shared Meadow pools:
+   * Bridge Gate gems, Sky-Ring hoops, geyser plumes, toy flashes, the Parade Bell clapper, the hopping
+   * goggle buddies of the Banana Lab and the Spirit Forest's firefly / soot-sprite swarms.
+   */
+  private drawPlayground(pen: MeadowBatch, island: FrostcrystalIslandSpec, camera: THREE.Camera, t: number): void {
+    const play = island.playground;
+    const w = this.walker;
+    const range = this.exploring && w ? EXPLORE_FOG_RANGE[this.renderDistance][1] + 6 : Infinity;
+    const seen = (x: number, z: number): boolean =>
+      range === Infinity || !w || Math.hypot(x - w.position.x, z - w.position.z) <= range;
+    const pulse = (id: string, seconds: number): number => {
+      const at = this.zonePulse.get(id);
+      if (at === undefined) return 0;
+      const age = t - at;
+      return age < 0 || age >= seconds ? 0 : 1 - age / seconds;
+    };
+
+    // Bridge Gate Pedestals: orbiting motes + a hovering key-star, brightest on the next homework gate
+    for (const gate of play.pedestals) {
+      if (!seen(gate.position.x, gate.position.z)) continue;
+      const built = this.progression.spans[gate.arenaIndex - 1];
+      const next = this.progression.nextArenaIndex === gate.arenaIndex;
+      const g = gate.gem;
+      const hue = built ? 0xffe9a8 : gate.color;
+      const bob = Math.sin(t * 2.2 + gate.arenaIndex) * 0.1;
+      pen.box(hue, g.x, g.y + 1.25 + bob, g.z, 0.3, 0.3, 0.3, Math.PI / 4, t * (built ? 0.6 : 1.5), built ? 1.3 : 1.9);
+      pen.box(0xffffff, g.x, g.y + 1.25 + bob, g.z, 0.13, 0.46, 0.13, 0, -t * 1.1, 1.8);
+      for (let i = 0; i < 3; i++) {
+        const a = t * (built ? 0.8 : 1.7) + (i * Math.PI * 2) / 3;
+        pen.box(i === 0 ? 0xffffff : hue, g.x + Math.cos(a) * 0.62, g.y + 0.15 + 0.3 * Math.sin(a * 1.3 + i), g.z + Math.sin(a) * 0.62, 0.09, 0.09, 0.09, a, a, 2);
+      }
+      pen.glow(hue, g.x, g.y + 0.3, g.z, (built ? 1.6 : 2.4) + (next ? 0.8 : 0.25) * Math.sin(t * 3.1 + gate.arenaIndex), camera);
+    }
+
+    // Sky-Ring hoops: twelve golden segments facing the flight line; a threaded hoop flares and swells
+    for (const hoop of this.ringHoops) {
+      const zone = hoop.zone;
+      if (!seen(zone.x, zone.z)) continue;
+      const flare = pulse(zone.id, 0.8);
+      const radius = (zone.r - 0.35) * (1 + 0.22 * flare);
+      const sx = Math.cos(hoop.yaw), sz = -Math.sin(hoop.yaw);
+      const spin = t * 0.5 + zone.note;
+      for (let i = 0; i < 12; i++) {
+        const a = spin + (i * Math.PI) / 6;
+        const c = Math.cos(a) * radius, s = Math.sin(a) * radius;
+        pen.box(i % 2 === 0 ? 0xffd45e : 0xfff1b8, zone.x + sx * c, zone.y + s, zone.z + sz * c, 0.66, 0.15, 0.15, a + Math.PI / 2, hoop.yaw, 1.5 + flare);
+      }
+      pen.glow(0xffd45e, zone.x, zone.y, zone.z, 1.6 + 2.6 * flare + 0.2 * Math.sin(t * 2.4 + zone.note), camera);
+    }
+
+    // Floor toys: geyser plumes idle gently; pads, keys and ice flash when she sets them off
+    for (const zone of play.zones) {
+      if (zone.kind === 'ring' || !seen(zone.x, zone.z)) continue;
+      if (zone.kind === 'geyser') {
+        const spark = zone.biome === 1;
+        const burst = pulse(zone.id, 0.9);
+        for (let i = 0; i < 5; i++) {
+          const h = (t * 0.85 + i / 5) % 1;
+          const s = 0.09 * Math.sin(h * Math.PI) * (1 + burst);
+          const a = i * 2.4 + t * 1.3;
+          pen.box(spark ? (i % 2 === 0 ? 0xffe066 : 0xffffff) : i % 2 === 0 ? 0x9be7ff : 0xffffff,
+            zone.x + Math.cos(a) * 0.45, zone.y + 0.15 + h * (2.6 + 2 * burst), zone.z + Math.sin(a) * 0.45, s, s * 3, s, 0, a, 2);
+        }
+        pen.glow(spark ? 0xffd43b : 0x9be7ff, zone.x, zone.y + 0.3, zone.z, 1.5 + 0.25 * Math.sin(t * 3 + zone.note) + 2.4 * burst, camera);
+      } else {
+        const flash = pulse(zone.id, zone.kind === 'bell' ? 1.2 : 0.6);
+        if (!flash) continue;
+        const hue = zone.kind === 'piano' ? [0xff8787, 0xffa94d, 0xffe066, 0x8ce99a, 0x66d9e8, 0x74c0fc, 0xb197fc, 0xf783ac][zone.note % 8]
+          : zone.kind === 'ice' ? 0x9be7ff : 0xffd45e;
+        pen.glow(hue, zone.x, zone.y + 0.25, zone.z, 1.2 + 2.6 * flash, camera);
+        if (zone.kind === 'piano') {
+          // A little voxel note pops out of the key
+          const rise = (1 - flash) * 1.4;
+          pen.box(hue, zone.x, zone.y + 0.5 + rise, zone.z, 0.2, 0.16, 0.12, 0.3, t * 2, 1.8);
+          pen.box(hue, zone.x + 0.08, zone.y + 0.72 + rise, zone.z, 0.05, 0.4, 0.05, 0, t * 2, 1.8);
+        }
+      }
+    }
+
+    // Parade Bell: the golden clapper swings and the bell glows while the parade is on
+    const bell = play.bell;
+    if (seen(bell.x, bell.z)) {
+      const age = t - this.bellRungAt;
+      const ringing = age >= 0 && age < 2.6 ? 1 - age / 2.6 : 0;
+      const swing = Math.sin(age * 11) * 0.7 * ringing;
+      pen.box(0xffe9a8, bell.x + Math.sin(swing) * 0.28, bell.y - 0.62 - (1 - Math.cos(swing)) * 0.1, bell.z + 0.12, 0.16, 0.3, 0.16, swing, 0, 1.5);
+      pen.glow(0xffd45e, bell.x, bell.y, bell.z + 0.12, 1.3 + 0.2 * Math.sin(t * 2.1) + 2.8 * ringing, camera);
+    }
+
+    // Banana Lab buddies: silver goggles, blue overalls, waving and hopping (faster when Violet visits)
+    for (let i = 0; i < this.buddySpots.length; i++) {
+      const b = this.buddySpots[i];
+      if (!seen(b.x, b.z)) continue;
+      const dx = w ? w.position.x - b.x : 0, dz = w ? w.position.z - b.z : 1;
+      const excited = this.exploring && w ? Math.hypot(dx, dz) < 6 : false;
+      const yaw = excited ? Math.atan2(dx, dz) : i * 1.7 + Math.sin(t * 0.4 + i) * 0.6;
+      const hop = Math.abs(Math.sin(t * (excited ? 5.2 : 2.6) + i * 1.3)) * (excited ? 0.42 : 0.2);
+      const fx = Math.sin(yaw), fz = Math.cos(yaw);
+      const sx = Math.cos(yaw), sz = -Math.sin(yaw);
+      const y = b.y + hop;
+      pen.box(0xffd43b, b.x, y + 0.47, b.z, 0.42, 0.5, 0.34, 0, yaw);
+      pen.box(0xffd43b, b.x, y + 0.76, b.z, 0.32, 0.1, 0.26, 0, yaw);
+      pen.box(0x3b5bdb, b.x, y + 0.24, b.z, 0.44, 0.22, 0.36, 0, yaw);
+      pen.box(0x3b5bdb, b.x + fx * 0.16, y + 0.4, b.z + fz * 0.16, 0.2, 0.12, 0.06, 0, yaw);
+      pen.box(0x343a40, b.x, y + 0.58, b.z, 0.44, 0.06, 0.36, 0, yaw);
+      pen.box(0xced4da, b.x + fx * 0.17, y + 0.58, b.z + fz * 0.17, 0.2, 0.2, 0.06, 0, yaw, 1.3);
+      pen.box(0xffffff, b.x + fx * 0.19, y + 0.58, b.z + fz * 0.19, 0.13, 0.13, 0.05, 0, yaw, 1.4);
+      pen.box(0x5c3d2e, b.x + fx * 0.21, y + 0.58, b.z + fz * 0.21, 0.06, 0.06, 0.04, 0, yaw);
+      for (const side of [-1, 1]) {
+        pen.box(0x212529, b.x + sx * 0.11 * side, y + 0.07, b.z + sz * 0.11 * side, 0.13, 0.1, 0.2, 0, yaw);
+        // Left arm waves hello; the right one swings with the hop
+        const wave = side < 0 ? 2.2 + Math.sin(t * (excited ? 9 : 5) + i) * 0.5 : 0.5 + hop;
+        pen.box(0xffd43b, b.x + sx * 0.29 * side, y + 0.5 + (side < 0 ? 0.16 : 0), b.z + sz * 0.29 * side, 0.08, 0.3, 0.08, -wave * side, yaw);
+      }
+    }
+
+    // Spirit Forest swarms: glowing fireflies swirl above a few bouncing soot sprites
+    for (let n = 0; n < this.swarms.length; n++) {
+      const s = this.swarms[n];
+      if (!seen(s.pos.x, s.pos.z)) continue;
+      const spread = 1 + s.scatter * 1.6;
+      for (let i = 0; i < 6; i++) {
+        const a = t * (1.1 + 0.17 * i) + i * 1.05 + n;
+        const r = (0.45 + 0.25 * Math.sin(t * 0.9 + i * 2)) * spread;
+        const x = s.pos.x + Math.cos(a) * r, z = s.pos.z + Math.sin(a) * r;
+        const y = s.pos.y + 0.35 * Math.sin(t * 1.7 + i * 2.1) + s.scatter * 0.4;
+        const hue = i % 2 ? FIREFLY_TEAL : FIREFLY_GOLD;
+        pen.box(hue, x, y, z, 0.07, 0.07, 0.07, a, a, 2.2);
+        pen.glow(hue, x, y, z, 0.5 + 0.15 * Math.sin(t * 5.2 + i * 1.9), camera);
+      }
+      for (let i = 0; i < 3; i++) {
+        const a = -t * 0.8 + (i * Math.PI * 2) / 3 + n;
+        const r = 0.95 * spread;
+        const x = s.pos.x + Math.cos(a) * r, z = s.pos.z + Math.sin(a) * r;
+        const y = s.home.y - 1.12 + Math.abs(Math.sin(t * 4.2 + i * 1.4 + n)) * 0.26;
+        pen.box(0x1f1b2e, x, y, z, 0.2, 0.2, 0.2, t * 2 + i, a);
+        pen.box(0xffffff, x, y + 0.03, z, 0.22, 0.05, 0.1, t * 2 + i, a, 1.4);
+      }
+    }
+  }
 
   private startPipZoomies(): void {
     const pip = this.pets.find(p => p.id === 'pip' && p.root.visible);
@@ -5079,7 +5544,7 @@ export class VoxelEngine {
     dy = Math.max(-120, Math.min(120, dy));
     if (this.inFlight || this.isCelebrating()) return;
     if (this.exploring) {
-      this.zoom = THREE.MathUtils.clamp(this.zoom*Math.exp(dy*0.0018),2.5,11);
+      this.zoom = exploreWheelZoom(this.zoom, dy);
       return;
     }
     const current = this.zoomGoal ?? this.camera.position.distanceTo(this.controls.target);
@@ -5235,6 +5700,12 @@ export class VoxelEngine {
       isChunkShown(vaultPos.x, vaultPos.z)
     ) {
       targets.push(island.progression.vault.hitCollider);
+    }
+    // Bridge Gate Pedestals at the Sanctuary rim: tapping one is the same as tapping its station
+    for (const gate of island.playground.pedestals) {
+      if (inExploreRange(gate.position.x, gate.position.z, 3) && isChunkShown(gate.position.x, gate.position.z)) {
+        targets.push(gate.hitCollider);
+      }
     }
     for (const l of island.landmarks) {
       if (this.exploring) {
@@ -5810,13 +6281,16 @@ export class VoxelEngine {
         this.dirLight.position.set(qx - 42, this.walker.position.y + 54, qz + 30);
         if (sCam.right !== 36) {
           sCam.left = -36; sCam.right = 36; sCam.top = 36; sCam.bottom = -36;
+          sCam.far = 220;
           sCam.updateProjectionMatrix();
         }
       } else {
-        this.dirLight.target.position.set(3, 0, -14);
-        this.dirLight.position.set(-45, 76, 36);
-        if (sCam.right !== 92) {
-          sCam.left = -92; sCam.right = 92; sCam.top = 92; sCam.bottom = -92;
+        // One frustum over the whole hex-star (Sanctuary + six 60° biomes + outer ring)
+        this.dirLight.target.position.set(0, 0, 0);
+        this.dirLight.position.set(-84, 108, 60);
+        if (sCam.right !== 156) {
+          sCam.left = -156; sCam.right = 156; sCam.top = 156; sCam.bottom = -156;
+          sCam.far = 420;
           sCam.updateProjectionMatrix();
         }
       }

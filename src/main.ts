@@ -49,6 +49,7 @@ import {
   firstUnfinishedArena,
   type CameraGear,
   type SkyCrateQa,
+  type MegaWorldQa,
   type VoxelEngineQaSceneSnapshot,
 } from './world/voxelEngine';
 import {
@@ -183,6 +184,8 @@ declare global {
        * It cannot conjure a crate or a reward: a crate only exists after a station is completed.
        */
       readonly whackSkyCrate: (arena?: number) => number;
+      /** v5.0 Phase 1 — read-only: the 60° biome table, Bridge Gates and Cozy Walk camera distances. */
+      readonly getWorld: () => MegaWorldQa;
     };
     __KRUNKED_QA__?: {
       readonly getState: () => KrunkedQaSnapshot;
@@ -795,6 +798,22 @@ function bootUniverse(): void {
       },
       onGlideStart: () => sfx.playCrystalGlideStart(),
       onGlideLand: () => sfx.playSoftLanding(),
+      // v5.0 Phase 1 — biome toys chime as Violet plays on them; a sealed Bridge Gate answers softly
+      onPlayground: (kind, _zoneId, note) => {
+        if (kind === 'ring') sfx.playSkyRingHarp(note);
+        else if (kind === 'piano') sfx.playBananaPiano(note);
+        else if (kind === 'geyser') sfx.playGeyserWhoosh(true);
+        else if (kind === 'bounce') sfx.playBouncePad(note);
+        else if (kind === 'ice') sfx.playIceSkate();
+        else if (kind === 'bell') {
+          sfx.playParadeBell();
+          toast('Pet Zoomie Parade! Everybody hop!', 'sparkle');
+        } else sfx.playFireflyCatch();
+      },
+      onGateBump: (station, biomeName) => {
+        sfx.playWindBarrier();
+        toast(`A wind gate guards ${biomeName}. Finish Bridge #${station} at its glowing pedestal to cross!`, 'sparkle');
+      },
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
       onTapPet: (petId, petName) => {
         sfx.playPetChirp(petId);
@@ -1044,6 +1063,7 @@ function bootUniverse(): void {
     getState: readVioletSnapshot,
     getSkyCrates: () => Object.freeze(engine.getSkyCrates()),
     whackSkyCrate: (arena?: number) => engine.whackSkyCrate(arena),
+    getWorld: () => Object.freeze(engine.getMegaWorldQa()),
   });
 
   window.__KRUNKED_QA__ = Object.freeze({

@@ -69,6 +69,10 @@ describe('Pass 5A Bridge to Completion world sculpt', () => {
     expect(ys[2]).toBeGreaterThan(ys[4]);
     // The gap is real sky: the mid-span arches high over open sky between Sanctuary and the Vault Island
     expect(island.walkHeightAt(P.spanAnchors[2].x, P.spanAnchors[2].z)).toBeLessThan(-100);
+    // The Vault islet is real ground, but v5.0 seals the Crown Citadel behind all five Bridge Gates
+    expect(island.walkMap.baseHeight(P.vault.center.x, P.vault.center.z + 2.5)).toBeGreaterThan(0);
+    expect(island.walkMap.height(P.vault.center.x, P.vault.center.z + 2.5)).toBeLessThan(-100);
+    island.walkMap.solid.fill(true);
     expect(island.walkMap.height(P.vault.center.x, P.vault.center.z + 2.5)).toBeGreaterThan(0);
     island.dispose();
   });

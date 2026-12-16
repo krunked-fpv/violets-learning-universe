@@ -16,9 +16,14 @@ describe('Wave A movement', () => {
     const spawn = island.anchors.spawn.clone();
     const vault = new Vector3(island.anchors.vault.x, island.anchors.vault.y, island.anchors.vault.z + 2.5);
     const deck = new Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z);
-    const forgeShore = new Vector3(36.0, 4.0, -40.5);
+    // v5.0 hex-star: the Station 1 shore is the far landing of the NE (+60°) homework bridge
+    const forgeBridge = island.anchors.bridges.find(b => b.toIsland === 'anvil-forge')!;
+    const forgeShore = new Vector3(forgeBridge.end.x, map.baseHeight(forgeBridge.end.x, forgeBridge.end.z), forgeBridge.end.z);
+    expect(forgeShore.y).toBeGreaterThan(-100);
     expect(map.height(spawn.x, spawn.z)).toBe(spawn.y);
     const walker = new Walker(map, spawn);
+    // Bridge Gates: nothing beyond the Sanctuary is walkable until its station is done
+    expect(walker.walkTo(forgeShore)).toBe(false);
     map.solid = [true,true,false,true,true];
     expect(walker.walkTo(vault)).toBe(false);
     map.solid.fill(true);

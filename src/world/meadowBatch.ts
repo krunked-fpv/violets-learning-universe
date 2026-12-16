@@ -15,12 +15,13 @@ export class MeadowBatch {
   private readonly voxels = new THREE.InstancedMesh(
     new THREE.BoxGeometry(),
     new THREE.MeshStandardMaterial({ roughness: 0.42 }),
-    MAX_PLACED_BLOCKS * 27 + 1800,
+    // + v5.0 playground pens (gate gems, sky hoops, goggle buddies, swarms) and three more harvest sites
+    MAX_PLACED_BLOCKS * 27 + 2800,
   );
   private readonly lights = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(),
     new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
-    MAX_PLACED_BLOCKS + 128,
+    MAX_PLACED_BLOCKS + 256,
   );
   private readonly face = new THREE.InstancedBufferAttribute(new Float32Array(this.lights.count),1);
 
