@@ -1410,6 +1410,7 @@ code {
 .feedback-banner.tone-good {
   background: rgba(16, 185, 129, 0.18);
   border-color: rgba(52, 211, 153, 0.42);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.25);
   color: #d1fae5;
 }
 
@@ -3011,7 +3012,18 @@ code {
 /* =========================================================================
    ARENA 2, 3, 4, 5 — STUDIO LAYOUTS
    ========================================================================= */
-.clock-split,
+.clock-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 34vw, 360px);
+  gap: 18px;
+  align-items: start;
+}
+
+.clock-side-panel {
+  width: 100%;
+  min-width: 0;
+}
+
 .insect-lab-grid,
 .wheel-layout,
 .mosaic-studio-layout {
@@ -3055,6 +3067,58 @@ code {
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.clock-digital-readout.is-current {
+  font-size: 0.88rem;
+  padding: 4px 13px;
+  color: rgba(237, 233, 254, 0.84);
+  background: rgba(15, 12, 34, 0.52);
+  border-color: rgba(216, 180, 254, 0.24);
+}
+
+.clock-goal-banner {
+  margin-top: 14px;
+  padding: 14px 20px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.24), rgba(168, 85, 247, 0.28));
+  border: 2px solid rgba(251, 191, 36, 0.78);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(254, 243, 199, 0.28);
+  text-align: center;
+}
+
+.clock-goal-kicker {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: #fbbf24;
+  color: #1a1033;
+  font-size: 0.78rem;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.clock-goal-text {
+  font-size: clamp(1.18rem, 2.2vw, 1.52rem);
+  font-weight: 800;
+  color: #ffffff;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.clock-goal-time {
+  color: #fde047;
+  font-size: 1.18em;
+  font-weight: 900;
+  text-shadow: 0 2px 12px rgba(251, 191, 36, 0.42);
 }
 
 .clock-controls-grid {
@@ -3960,14 +4024,17 @@ code {
    ========================================================================= */
 .toast-host {
   position: fixed;
-  top: 84px;
-  right: 16px;
+  top: clamp(96px, 16vh, 136px);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
   z-index: 80;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
-  max-width: min(340px, calc(100vw - 32px));
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
   pointer-events: none;
 }
 
@@ -3979,13 +4046,13 @@ code {
   left: 50%;
   transform: translateX(-50%);
   align-items: center;
-  max-width: min(400px, calc(100vw - 32px));
+  max-width: min(560px, calc(100vw - 32px));
 }
 
 #app.overlay-open .toast-item {
-  padding: 9px 16px;
+  padding: 9px 18px;
   border-radius: 999px;
-  font-size: 0.84rem;
+  font-size: 0.86rem;
   text-align: center;
 }
 
@@ -3997,7 +4064,7 @@ code {
   left: 16px;
   transform: none;
   align-items: flex-start;
-  max-width: min(340px, calc(100vw - 32px));
+  max-width: min(360px, calc(100vw - 32px));
 }
 
 #app.sheet-open .toast-item {
@@ -4005,16 +4072,22 @@ code {
 }
 
 .toast-item {
-  padding: 11px 16px;
-  border-radius: 16px;
-  background: rgba(18, 16, 36, 0.86);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(216, 180, 254, 0.34);
-  box-shadow: var(--glass-specular), 0 12px 28px rgba(0, 0, 0, 0.42);
+  max-width: 100%;
+  padding: 12px 20px;
+  border-radius: 18px;
+  background: rgba(16, 14, 34, 0.9);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(216, 180, 254, 0.42);
+  box-shadow: var(--glass-specular), 0 14px 34px rgba(0, 0, 0, 0.5);
   color: var(--text-primary);
-  font-size: 0.86rem;
-  font-weight: 600;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+  overflow-wrap: break-word;
+  white-space: normal;
+  pointer-events: none;
   transition: opacity 0.3s ease, transform 0.3s ease;
 }
 
@@ -4578,6 +4651,8 @@ code {
 
 .overlay-backdrop.is-focus .clock-side-panel .feedback-banner {
   margin-top: 0;
+  min-height: 76px;
+  box-sizing: border-box;
 }
 
 .overlay-backdrop.is-focus .touch-keypad {
@@ -5299,7 +5374,7 @@ code {
     top: 72px;
   }
   .toast-host {
-    top: 74px;
+    top: clamp(88px, 15vh, 128px);
   }
   #app.overlay-open .toast-host {
     top: auto;
@@ -5326,7 +5401,7 @@ code {
 
 @media (max-width: 760px) {
   #app.has-crown-banner:not(.overlay-open) .toast-host {
-    top: 114px;
+    top: clamp(120px, 17vh, 152px);
   }
   .brand-chapter,
   .capsule-sep {
@@ -8339,6 +8414,26 @@ mark.pip-clue-sentence {
     gap: 6px;
   }
 
+  .overlay-backdrop.is-focus .clock-side-panel .feedback-banner {
+    min-height: 58px;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-banner {
+    margin-top: 8px;
+    padding: 10px 12px;
+    gap: 6px 10px;
+    border-radius: 14px;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-kicker {
+    padding: 3px 9px;
+    font-size: 0.7rem;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-text {
+    font-size: clamp(1rem, 4.4vw, 1.16rem);
+  }
+
   .overlay-backdrop.is-focus .coin-pick-btn {
     min-width: 0;
     flex: 1 1 70px;
@@ -8936,6 +9031,16 @@ mark.pip-clue-sentence {
     padding: 3px 10px;
   }
 
+  .overlay-backdrop.is-focus .clock-goal-banner {
+    margin-top: 6px;
+    padding: 6px 12px;
+    gap: 8px;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-text {
+    font-size: 1.02rem;
+  }
+
   .overlay-backdrop.is-focus .coin-layout {
     grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
     gap: 10px;
@@ -9397,6 +9502,19 @@ mark.pip-clue-sentence {
     display: flex;
     flex-direction: column;
     gap: 5px;
+  }
+
+  .overlay-backdrop.is-focus .clock-side-panel .feedback-banner {
+    min-height: 68px;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-banner {
+    margin-top: 10px;
+    padding: 10px 16px;
+  }
+
+  .overlay-backdrop.is-focus .clock-goal-text {
+    font-size: 1.24rem;
   }
 
   .overlay-backdrop.is-focus .workstation-grid {

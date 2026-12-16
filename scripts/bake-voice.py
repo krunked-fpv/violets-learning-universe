@@ -71,17 +71,44 @@ def parse_cartridge(week_id: str) -> list[tuple[str, str, str]]:
     if not entries:
         raise SystemExit(f"No spelling words with sentenceClue found in {src_path}")
 
+    seen = {"affirmation"}
     for raw_word, raw_clue in entries:
         word = _ts_string(raw_word).strip().lower()
         clue = _ts_string(raw_clue)
         if "_____" not in clue:
             raise SystemExit(f"sentenceClue for '{word}' has no _____ blank")
-        clips.append((word, f"{word.capitalize()}.", WORD_RATE))
-        clips.append((f"{word}-sentence", clue.replace("_____", word), SPEECH_RATE))
+        if word not in seen:
+            clips.append((word, f"{word.capitalize()}.", WORD_RATE))
+            seen.add(word)
+        sent_slug = f"{word}-sentence"
+        if sent_slug not in seen:
+            clips.append((sent_slug, clue.replace("_____", word), SPEECH_RATE))
+            seen.add(sent_slug)
+
+    # Arena 4 Grammar words + Synonym/Antonym word pairs (all "Tap to Hear" pills)
+    a4_grammar = re.search(r"\bgrammarWords:\s*\[(.*?)\n\s*\],", src, re.S)
+    if a4_grammar:
+        for raw_word in re.findall(r"\bword:\s*" + lit, a4_grammar.group(1)):
+            word = _ts_string(raw_word).strip().lower()
+            if word and word not in seen:
+                clips.append((word, f"{word.capitalize()}.", WORD_RATE))
+                seen.add(word)
+
+    a4_pairs = re.search(r"\bwordPairs:\s*\[(.*?)\n\s*\],", src, re.S)
+    if a4_pairs:
+        for raw_left, raw_right in re.findall(
+            r"\bleft:\s*" + lit + r".*?\bright:\s*" + lit, a4_pairs.group(1), re.S
+        ):
+            for raw_word in (raw_left, raw_right):
+                word = _ts_string(raw_word).strip().lower()
+                if word and word not in seen:
+                    clips.append((word, f"{word.capitalize()}.", WORD_RATE))
+                    seen.add(word)
+
     return clips
 
 
-async def bake(week_id: str, voice: str, dry_run: bool) -> None:
+async def bake(week_id: str, voice: str, dry_run: bool, missing_only: bool = False) -> None:
     out_dir = (REPO_ROOT / "public" / "audio" / week_id).resolve()
     allowed_root = (REPO_ROOT / "public" / "audio").resolve()
     if out_dir.parent != allowed_root:
@@ -103,7 +130,13 @@ async def bake(week_id: str, voice: str, dry_run: bool) -> None:
         if target.parent != out_dir:
             raise SystemExit(f"Refusing to write outside {out_dir}: {target}")
         if dry_run:
-            print(f"[dry-run] {slug:<18} {rate:>5}  {text}")
+            status = "skip" if (missing_only and target.exists()) else "dry-run"
+            print(f"[{status}] {slug:<18} {rate:>5}  {text}")
+            continue
+        if missing_only and target.exists() and target.stat().st_size > 2000:
+            size = target.stat().st_size
+            total += size
+            print(f"kept  {slug:<18} {size / 1024:6.1f} KB")
             continue
         communicate = edge_tts.Communicate(text, voice, rate=rate)
         await communicate.save(str(target))
@@ -125,10 +158,11 @@ def main() -> None:
     parser.add_argument("week_id", nargs="?", default="2026-12-14")
     parser.add_argument("--voice", default=DEFAULT_VOICE)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--missing-only", action="store_true")
     args = parser.parse_args()
     if not WEEK_RE.match(args.week_id):
         raise SystemExit(f"weekId must look like YYYY-MM-DD, got {args.week_id!r}")
-    asyncio.run(bake(args.week_id, args.voice, args.dry_run))
+    asyncio.run(bake(args.week_id, args.voice, args.dry_run, args.missing_only))
 
 
 if __name__ == "__main__":

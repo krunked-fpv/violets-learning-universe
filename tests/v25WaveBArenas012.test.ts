@@ -186,8 +186,12 @@ describe('v2.5 Wave B — Arenas 0/1/2 juice: Hear pill, progress tracks, partic
       expect(pips(h.host, '.is-done')).toBe(i + 1);
       settle(800);
     }
-    // Now in the Set phase: the track carries over (no reset to zero)
+    // Now in the Set phase: the track carries over (no reset to zero) and bold Goal Banner is visible
     expect(h.host.textContent).toContain('Set the Clock');
+    expect(h.host.querySelector('[data-role="clock-goal-banner"]')?.textContent).toContain(
+      `Set the Frost-Clock to ${clockTime(A2.setClocks[0].targetHour, A2.setClocks[0].targetMinute)}!`,
+    );
+    expect(h.host.querySelector('.clock-digital-readout.is-current')?.textContent).toContain('Current:');
     expect(pips(h.host, '.is-done')).toBe(A2.readClocks.length);
     expect(pips(h.host, '.is-current')).toBe(1);
     mounted.destroy?.();

@@ -346,15 +346,14 @@ export function mountArena2ClockMarket(
         <div class="studio-card" data-pk="s1-set">
           <div class="studio-head">
             <h2>Set the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.setClocks.length}</span></h2>
-            <p class="target-callout">${ch.prompt}</p>
+            <p>Drag the rose minute hand or tap buttons to match the goal time below.</p>
           </div>
           ${clockTrack}
           <div class="clock-split glide-in ${solvedCls}" data-pk="set-${phaseIdx}">
             ${solveBurst()}
             <div class="clock-face-wrap">
               ${buildClockSvg(userHour, userMinute, true, pip.ladder.level >= 2)}
-              <div class="clock-digital-readout tabular-num">Clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
-              <small class="muted-note">Drag the rose minute hand or tap buttons</small>
+              <div class="clock-digital-readout is-current tabular-num">Current: <strong>${formatTime(userHour, userMinute)}</strong></div>
             </div>
             <div class="clock-side-panel">
               <div class="clock-controls-grid">
@@ -374,6 +373,10 @@ export function mountArena2ClockMarket(
                 <span>Check Clock</span>
               </button>
             </div>
+          </div>
+          <div class="clock-goal-banner" data-role="clock-goal-banner">
+            <span class="clock-goal-kicker">GOAL</span>
+            <span class="clock-goal-text">Set the Frost-Clock to <strong class="clock-goal-time tabular-num">${formatTime(ch.targetHour, ch.targetMinute)}</strong>!</span>
           </div>
         </div>
       `;

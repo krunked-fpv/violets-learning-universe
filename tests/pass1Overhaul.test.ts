@@ -204,10 +204,10 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     expect(ch1?.status).toBe('active');
     expect(ch1?.chapterNumber).toBe(1);
     expect(ch1?.chapterTitle).toBe('Frostcrystal Winter');
-    // Pass 4: warm pre-baked voice clips (affirmation + 10 words + 10 sentences)
-    expect(ch1?.cartridge?.voiceManifest).toHaveLength(21);
+    // Warm pre-baked neural voice clips (affirmation + 10 words + 10 sentences + 23 Arena 4 words)
+    expect(ch1?.cartridge?.voiceManifest).toHaveLength(44);
     expect(ch1?.cartridge?.voiceManifest).toEqual(
-      expect.arrayContaining(['affirmation', 'pause', 'pause-sentence', 'caught-sentence']),
+      expect.arrayContaining(['affirmation', 'pause', 'pause-sentence', 'caught-sentence', 'snowflake', 'fierce']),
     );
 
     expect(ch2?.status).toBe('coming-soon');

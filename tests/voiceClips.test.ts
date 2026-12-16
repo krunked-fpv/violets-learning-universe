@@ -1,14 +1,25 @@
 // @ts-expect-error @types/node is not installed; Vitest executes tests under Node
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { voiceEngine } from '../src/audio/voiceEngine';
+import {
+  resolveClipBaseUrl,
+  scoreEnglishVoice,
+  selectBestEnglishVoice,
+  voiceEngine,
+} from '../src/audio/voiceEngine';
 import { CARTRIDGE_2026_12_14 } from '../src/weeks/2026-12-14';
 
 const WEEK_ID = '2026-12-14';
 const CLIP_DIR = `public/audio/${WEEK_ID}`;
 const MAX_TOTAL_BYTES = 2.5 * 1024 * 1024;
 const WORDS = ['pause', 'cause', 'sauce', 'haunt', 'straw', 'crawl', 'awful', 'hawk', 'taught', 'caught'];
-const EXPECTED_SLUGS = ['affirmation', ...WORDS, ...WORDS.map((w) => `${w}-sentence`)];
+const ARENA4_WORDS = [
+  ...new Set([
+    ...CARTRIDGE_2026_12_14.arena4.grammarWords.map((w) => w.word.toLowerCase()),
+    ...CARTRIDGE_2026_12_14.arena4.wordPairs.flatMap((p) => [p.left.toLowerCase(), p.right.toLowerCase()]),
+  ]),
+];
+const EXPECTED_SLUGS = ['affirmation', ...WORDS, ...WORDS.map((w) => `${w}-sentence`), ...ARENA4_WORDS];
 
 class FakeUtterance {
   lang = '';
@@ -70,10 +81,59 @@ describe('Pre-baked neural voice clips (2026-12-14)', () => {
     vi.useRealTimers();
   });
 
-  it('registers all 21 slugs (affirmation + 10 words + 10 sentences) in the cartridge voiceManifest', () => {
-    expect(CARTRIDGE_2026_12_14.voiceManifest).toHaveLength(21);
+  it('registers all 44 slugs (affirmation + 10 words + 10 sentences + 23 Arena 4 words) in the cartridge voiceManifest', () => {
+    expect(ARENA4_WORDS).toHaveLength(23);
+    expect(CARTRIDGE_2026_12_14.voiceManifest).toHaveLength(44);
     expect([...CARTRIDGE_2026_12_14.voiceManifest].sort()).toEqual([...EXPECTED_SLUGS].sort());
     expect(CARTRIDGE_2026_12_14.spellingWords.map((w) => w.word)).toEqual(WORDS);
+  });
+
+  it('resolves base URLs cleanly for root (/) and GitHub Pages subpath (/violets-learning-universe/)', () => {
+    expect(resolveClipBaseUrl(undefined)).toBe('./');
+    expect(resolveClipBaseUrl('/')).toBe('./');
+    expect(resolveClipBaseUrl('./')).toBe('./');
+    expect(resolveClipBaseUrl('/violets-learning-universe/')).toBe('/violets-learning-universe/');
+    expect(resolveClipBaseUrl('/violets-learning-universe')).toBe('/violets-learning-universe/');
+
+    const clipPath = voiceEngine.getLocalClipUrl('snowflake')!;
+    expect(clipPath).toBe(`./audio/${WEEK_ID}/snowflake.mp3`);
+    expect(new URL(clipPath, 'https://example.github.io/').pathname).toBe(`/audio/${WEEK_ID}/snowflake.mp3`);
+    expect(new URL(clipPath, 'https://example.github.io/violets-learning-universe/').pathname).toBe(
+      `/violets-learning-universe/audio/${WEEK_ID}/snowflake.mp3`,
+    );
+  });
+
+  it('ranks Neural/Natural and Google US voices above robotic Windows SAPI David/Zira regardless of order', () => {
+    const mk = (name: string, lang = 'en-US') => ({ name, lang }) as SpeechSynthesisVoice;
+    const david = mk('Microsoft David - English (United States)');
+    const zira = mk('Microsoft Zira - English (United States)');
+    const googleUs = mk('Google US English');
+    const ariaNatural = mk('Microsoft Aria Online (Natural) - English (United States)');
+    const avaNatural = mk('Microsoft Ava Online (Natural) - English (United States)');
+    const jennyNatural = mk('Microsoft Jenny Online (Natural) - English (United States)');
+    const samantha = mk('Samantha');
+    const french = mk('Microsoft Denise Online (Natural) - French (France)', 'fr-FR');
+
+    // Non-English excluded
+    expect(scoreEnglishVoice(french)).toBe(-1);
+
+    // When David & Zira appear FIRST (typical Windows Chrome/Edge order), Neural / Google US always wins
+    expect(selectBestEnglishVoice([david, zira, googleUs])?.name).toBe('Google US English');
+    expect(selectBestEnglishVoice([david, zira, googleUs, ariaNatural])?.name).toBe(ariaNatural.name);
+    expect(selectBestEnglishVoice([david, zira, samantha, avaNatural])?.name).toBe(avaNatural.name);
+    expect(selectBestEnglishVoice([david, zira, jennyNatural])?.name).toBe(jennyNatural.name);
+    expect(selectBestEnglishVoice([david, zira, samantha])?.name).toBe('Samantha');
+
+    // Verified end-to-end through voiceEngine.speak() fallback path
+    fakeSynth.getVoices = () => [david, zira, googleUs, ariaNatural] as unknown as never[];
+    voiceEngine.speak('Pip gives a tiny hint!');
+    expect(fakeSynth.speak).toHaveBeenCalledTimes(1);
+    const utter = fakeSynth.speak.mock.calls[0][0] as FakeUtterance;
+    expect(utter.voice?.name).toBe(ariaNatural.name);
+
+    // If ONLY David/Zira exist on a stripped-down PC, gracefully falls back rather than failing
+    expect(selectBestEnglishVoice([david, zira])?.name).toBe(zira.name);
+    expect(selectBestEnglishVoice([david])?.name).toBe(david.name);
   });
 
   it('ships every manifest clip on disk as an MP3 under budget, with no stray files', () => {

@@ -76,17 +76,79 @@ const CLIP_START_WATCHDOG_MS = 2500;
 
 /**
  * Base path for bundled clips. Vite's BASE_URL ('./' with this repo's config, or '/<repo>/' for a
- * GitHub Pages subpath build); a bare '/' or missing value stays page-relative ('./').
+ * GitHub Pages subpath build); a bare '/' or missing value stays page-relative ('./') so both root
+ * ('/') and GitHub Pages subpaths ('/violets-learning-universe/') resolve clips with HTTP 200.
  */
-function clipBaseUrl(): string {
+export function resolveClipBaseUrl(envBase?: unknown): string {
   let base = './';
-  try {
-    const envBase: unknown = import.meta.env?.BASE_URL;
-    if (typeof envBase === 'string' && envBase && envBase !== '/') base = envBase;
-  } catch {
-    // Non-Vite runtime: keep page-relative
+  if (typeof envBase === 'string') {
+    const trimmed = envBase.trim();
+    if (trimmed && trimmed !== '/') base = trimmed;
   }
   return base.endsWith('/') ? base : `${base}/`;
+}
+
+function clipBaseUrl(): string {
+  try {
+    return resolveClipBaseUrl(import.meta.env?.BASE_URL);
+  } catch {
+    return './';
+  }
+}
+
+const ROBOTIC_VOICE_RE =
+  /\b(microsoft\s+(david|zira|mark|hazel|george|susan)|espeak|festival)\b/i;
+const NATURAL_NEURAL_RE = /\b(natural|neural)\b/i;
+const PREFERRED_NEURAL_NAMES_RE = /\b(ava|aria|jenny|emma|ana|michelle)\b/i;
+const GOOGLE_US_RE = /google\s+us\s+english/i;
+const WARM_SYSTEM_RE = /\b(samantha|siri|zoe|nicky|karen|moira)\b/i;
+
+/**
+ * Ranks available Web Speech voices for fallback TTS so warm Neural/Natural and Google US English
+ * voices always beat robotic Windows SAPI5 voices (Microsoft David / Zira) regardless of list order.
+ * Returns -1 for non-English voices.
+ */
+export function scoreEnglishVoice(voice: Pick<SpeechSynthesisVoice, 'name' | 'lang'>): number {
+  const lang = (voice.lang || '').replace('_', '-').toLowerCase();
+  if (!lang.startsWith('en')) return -1;
+  const name = voice.name || '';
+  const isUs = lang === 'en-us';
+
+  if (ROBOTIC_VOICE_RE.test(name)) {
+    // Explicit last resort only when no natural/neural or modern system voice exists
+    return isUs ? (/zira/i.test(name) ? 12 : 10) : 5;
+  }
+
+  let score = isUs ? 100 : 70;
+  if (NATURAL_NEURAL_RE.test(name)) {
+    score += 120;
+    if (PREFERRED_NEURAL_NAMES_RE.test(name)) score += 30;
+  } else if (GOOGLE_US_RE.test(name)) {
+    score += 110;
+  } else if (/google/i.test(name)) {
+    score += 85;
+  } else if (PREFERRED_NEURAL_NAMES_RE.test(name)) {
+    score += 75;
+  } else if (WARM_SYSTEM_RE.test(name)) {
+    score += 65;
+  }
+  return score;
+}
+
+/** Selects the highest-ranked English voice from a speechSynthesis voice list. */
+export function selectBestEnglishVoice(
+  voices: readonly SpeechSynthesisVoice[],
+): SpeechSynthesisVoice | null {
+  let best: SpeechSynthesisVoice | null = null;
+  let bestScore = -1;
+  for (const voice of voices) {
+    const score = scoreEnglishVoice(voice);
+    if (score > bestScore) {
+      bestScore = score;
+      best = voice;
+    }
+  }
+  return best;
 }
 
 class VoiceEngine {
@@ -307,15 +369,7 @@ class VoiceEngine {
   private pickEnglishVoice(): SpeechSynthesisVoice | null {
     this.refreshVoices();
     if (this.cachedVoices.length === 0) return null;
-    const norm = (lang: string) => lang.replace('_', '-').toLowerCase();
-    const exactUs = this.cachedVoices.find(
-      (v) => norm(v.lang) === 'en-us' && /google|samantha|aria|jenny|natural|zira/i.test(v.name),
-    );
-    if (exactUs) return exactUs;
-    const anyUs = this.cachedVoices.find((v) => norm(v.lang) === 'en-us');
-    if (anyUs) return anyUs;
-    const anyEn = this.cachedVoices.find((v) => norm(v.lang).startsWith('en'));
-    return anyEn ?? null;
+    return selectBestEnglishVoice(this.cachedVoices);
   }
 
   public stop(): void {
