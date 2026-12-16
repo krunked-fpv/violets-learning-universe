@@ -19,6 +19,39 @@ import type {
 } from '../weeks/types';
 
 // ---------------------------------------------------------------------------
+// Arena 0 — Co-Op Beacon Launchpad
+// ---------------------------------------------------------------------------
+
+export function beaconHints(opts: {
+  ignited: boolean;
+  allStepsChecked: boolean;
+  igniteMode: 'touch' | 'mouse';
+  rescuedStep?: number | null;
+}): PipHints {
+  if (opts.ignited) {
+    return {
+      strategy: 'The beacon is already lit! Tap Start Arena 1: Spelling to jump in, or Return to Sanctuary to explore.',
+      scaffold: 'Pip lit up the gold Start Arena 1 button for you.',
+      rescue: 'Tap the glowing Start Arena 1 button whenever you are ready!',
+    };
+  }
+  return {
+    strategy: opts.allStepsChecked
+      ? opts.igniteMode === 'touch'
+        ? 'Hold both Violet and Coach pads together until the meter reaches 100%.'
+        : 'Press and hold the launch button for 1.5 seconds until the meter fills.'
+      : 'Say the affirmation together, then tap Ready Check steps 1, 2, and 3 in order.',
+    scaffold: opts.allStepsChecked
+      ? 'Pip made the launch control glow brighter. Press and hold for 1.5 seconds!'
+      : 'Pip lit up your next Ready Check step. Tap it, then watch the beam brighten!',
+    rescue:
+      typeof opts.rescuedStep === 'number'
+        ? `Pip checked step ${opts.rescuedStep} for you! Finish the rest, then press and hold to launch.`
+        : 'All 3 steps are ready! Press and hold the glowing launch button for 1.5 seconds.',
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Arena 1 — Crystal Anvil Forge
 // ---------------------------------------------------------------------------
 

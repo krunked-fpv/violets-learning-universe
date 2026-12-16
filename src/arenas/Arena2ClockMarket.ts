@@ -819,6 +819,10 @@ export function mountArena2ClockMarket(
     const idx = Number(btn.dataset.removeCoin);
     sfx.playTap();
     trayCoins.splice(idx, 1);
+    coinOrderWarn = false;
+    coinTone = 'neutral';
+    coinFeedback = trayCoins.length > 0 ? 'Count your coins. Then type the total.' : '';
+    keypad.current()?.setFeedback('', 'neutral');
     render();
   });
 
@@ -827,6 +831,9 @@ export function mountArena2ClockMarket(
     sfx.playTap();
     trayCoins = [];
     coinOrderWarn = false;
+    coinTone = 'neutral';
+    coinFeedback = '';
+    keypad.current()?.setFeedback('', 'neutral');
     render();
   });
 

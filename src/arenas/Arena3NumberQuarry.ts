@@ -582,8 +582,12 @@ export function mountArena3NumberQuarry(
         ? [String(st.part1), String(st.part2), '?']
         : [String(st.whole), String(st.part1), '?'];
 
-    const nextTenAdd = (Math.floor(nlCurrent / 10) + 1) * 10 - nlCurrent;
-    const prevTenSub = nlCurrent % 10 === 0 ? 10 : nlCurrent % 10;
+    const friendlyTarget = friendlyTenTarget(st, nlCurrent);
+    const friendlyDelta = friendlyTarget - nlCurrent;
+    const friendlyLabel =
+      friendlyDelta === 0
+        ? 'Next ten'
+        : `Next ten (${friendlyDelta > 0 ? `+${friendlyDelta}` : `${friendlyDelta}`})`;
     const { body, question } = splitStoryQuestion(st.story);
     const heroSlot = solved
       ? ` ${liveAnswerSlot(String(st.targetAnswer), { chars: 3, locked: true })}`
@@ -656,13 +660,13 @@ export function mountArena3NumberQuarry(
             <div class="nl-left">
               ${buildNumberLineSvg(st.startValue, nlHops)}
               <div class="hop-buttons-row">
-                <button type="button" class="hop-btn tabular-num" data-hop="-10">-10</button>
-                <button type="button" class="hop-btn tabular-num" data-hop="-1">-1</button>
-                <button type="button" class="hop-btn friendly tabular-num ${pip.ladder.level >= 2 ? 'is-pip-target' : ''}" data-hop="${st.direction === 'add' ? nextTenAdd : -prevTenSub}">
-                  Next ten (${st.direction === 'add' ? `+${nextTenAdd}` : `-${prevTenSub}`})
+                <button type="button" class="hop-btn tabular-num" data-hop="-10" ${nlCurrent < 10 ? 'disabled' : ''}>-10</button>
+                <button type="button" class="hop-btn tabular-num" data-hop="-1" ${nlCurrent < 1 ? 'disabled' : ''}>-1</button>
+                <button type="button" class="hop-btn friendly tabular-num ${pip.ladder.level >= 2 && friendlyDelta !== 0 ? 'is-pip-target' : ''}" data-hop="${friendlyDelta}" ${friendlyDelta === 0 ? 'disabled' : ''}>
+                  ${friendlyLabel}
                 </button>
-                <button type="button" class="hop-btn tabular-num" data-hop="1">+1</button>
-                <button type="button" class="hop-btn tabular-num" data-hop="10">+10</button>
+                <button type="button" class="hop-btn tabular-num" data-hop="1" ${nlCurrent > 119 ? 'disabled' : ''}>+1</button>
+                <button type="button" class="hop-btn tabular-num" data-hop="10" ${nlCurrent > 110 ? 'disabled' : ''}>+10</button>
                 <button type="button" class="pill-btn secondary" data-action="reset-hops">Reset</button>
               </div>
               ${renderPipStrip({
@@ -1145,12 +1149,13 @@ export function mountArena3NumberQuarry(
     const delta = Number(btn.dataset.hop);
     if (!Number.isFinite(delta) || delta === 0) return;
     const next = Math.max(0, Math.min(120, nlCurrent + delta));
-    if (next === nlCurrent) return;
-    sfx.playWoodTap(Math.abs(delta) >= 10 ? 2 : 0);
+    const actualDelta = next - nlCurrent;
+    if (actualDelta === 0) return;
+    sfx.playWoodTap(Math.abs(actualDelta) >= 10 ? 2 : 0);
     nlHops.push({
       from: nlCurrent,
       to: next,
-      label: delta > 0 ? `+${delta}` : `${delta}`,
+      label: actualDelta > 0 ? `+${actualDelta}` : `${actualDelta}`,
     });
     nlCurrent = next;
     render();
@@ -1201,6 +1206,9 @@ export function mountArena3NumberQuarry(
     nlCurrent = st.startValue;
     nlHops = [];
     nlRescueLanding = null;
+    nlFeedback = '';
+    nlTone = 'neutral';
+    pip.ladder.setPrompt(null);
     render();
   });
 

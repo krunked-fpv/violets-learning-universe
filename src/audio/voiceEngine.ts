@@ -55,7 +55,13 @@ export interface VoiceDiagnostics {
   readonly manifestClipCount: number;
   /** Which path the most recent speak() used (null before the first speak) */
   readonly lastSource: VoiceSource | null;
-  /** Manifest clips that could not start and fell back to synthesis */
+  /** Resolved local clip URL of the most recent clip speak() (null when synthesis was used directly) */
+  readonly lastClipUrl: string | null;
+  /** Total speak() calls that resolved to a baked manifest clip */
+  readonly clipSpeakCount: number;
+  /** Total speak() calls routed to Web Speech synthesis (direct or after clip failure) */
+  readonly synthesisSpeakCount: number;
+  /** All speak() calls that fell back to synthesis (missing manifest clip, unavailable Audio, or failed clip playback) */
   readonly clipFallbackCount: number;
 }
 
@@ -175,6 +181,9 @@ class VoiceEngine {
   private failureCount = 0;
   private spokenCount = 0;
   private lastSource: VoiceSource | null = null;
+  private lastClipUrl: string | null = null;
+  private clipSpeakCount = 0;
+  private synthesisSpeakCount = 0;
   private clipFallbackCount = 0;
 
   constructor() {
@@ -268,6 +277,9 @@ class VoiceEngine {
       synthesisAvailable: this.hasSynthesis(),
       manifestClipCount: this.voiceManifest.size,
       lastSource: this.lastSource,
+      lastClipUrl: this.lastClipUrl,
+      clipSpeakCount: this.clipSpeakCount,
+      synthesisSpeakCount: this.synthesisSpeakCount,
       clipFallbackCount: this.clipFallbackCount,
     });
   }
@@ -518,11 +530,14 @@ class VoiceEngine {
     //    Explicit clipSlug (affirmation / sentence clips) wins, then the single spelling word.
     const localUrl = this.sharedAudio ? this.resolveClipUrl(text, opts) : null;
     if (localUrl) {
+      this.clipSpeakCount++;
+      this.lastClipUrl = localUrl;
       this.lastSource = 'clip';
       void this.playUrl(localUrl, gen).then((played) => {
         if (gen !== this.speakGen) return;
         if (!played) {
           this.clipFallbackCount++;
+          this.synthesisSpeakCount++;
           this.lastSource = 'synthesis';
           this.speakViaSynthesis(text, opts, gen);
         }
@@ -530,7 +545,12 @@ class VoiceEngine {
       return;
     }
 
-    // 2) Offline-safe Web Speech synthesis (never fires external network fetches)
+    // 2) Offline-safe Web Speech synthesis (never fires external network fetches).
+    //    Count direct synthesis in both clipFallbackCount and synthesisSpeakCount so missing-clip
+    //    or unavailable-Audio paths can never silently masquerade as zero fallbacks.
+    this.clipFallbackCount++;
+    this.synthesisSpeakCount++;
+    this.lastClipUrl = null;
     this.lastSource = 'synthesis';
     this.speakViaSynthesis(text, opts, gen);
   }

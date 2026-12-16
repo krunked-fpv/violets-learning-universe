@@ -2,9 +2,11 @@
 import fs from 'node:fs';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sfx } from '../src/audio/sfx';
+import { voiceEngine } from '../src/audio/voiceEngine';
+import { mountArena0Launchpad } from '../src/arenas/Arena0Launchpad';
 import { mountArena2ClockMarket } from '../src/arenas/Arena2ClockMarket';
 import { mountArena3NumberQuarry } from '../src/arenas/Arena3NumberQuarry';
-import { expandedHints, friendlyTenTarget, numberLineHints } from '../src/arenas/pipHints';
+import { beaconHints, expandedHints, friendlyTenTarget, numberLineHints } from '../src/arenas/pipHints';
 import type { ArenaHostContext } from '../src/arenas/types';
 import { createDefaultState, tryAwardArenaStar, type UniverseState } from '../src/state/storage';
 import { TopHudController } from '../src/ui/TopHud';
@@ -294,6 +296,258 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     expect(hCoin.host.querySelector('.keypad-feedback')!.textContent).toBe('');
     mCoin.destroy?.();
   });
+
+  it('Audit Seal B1: Arena 3 manual number-line hops disable out-of-range moves and label clamped arcs with actual displacement', () => {
+    const h = arenaHarness(
+      withBoards({ arena3: { flashcardsDone: true, expandedDone: true, numberLineDone: false } }),
+    );
+    const mounted = mountArena3NumberQuarry(h.host, h.ctx);
+    const pick = (role: string, value: string) => {
+      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
+      sel.value = value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    // Story 1 starts at 37 (add)
+    pick('whole', '?');
+    pick('p1', '37');
+    pick('p2', '25');
+    h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+
+    // Climb to 117 (37 + 8*10 = 117)
+    for (let i = 0; i < 8; i++) {
+      h.host.querySelector<HTMLButtonElement>('[data-hop="10"]')!.click();
+    }
+    const plus10 = h.host.querySelector<HTMLButtonElement>('[data-hop="10"]')!;
+    expect(plus10.disabled).toBe(true);
+    // Even if forced/programmatically clicked at 117, actual displacement is +3 (117 -> 120), NEVER +10
+    plus10.disabled = false;
+    plus10.click();
+    const arcLabels = [...h.host.querySelectorAll('.number-line-svg text')].map((el) => el.textContent?.trim());
+    expect(arcLabels).toContain('+3');
+    expect(arcLabels[arcLabels.length - 1]).toBe('120');
+    expect(h.host.querySelector<HTMLButtonElement>('[data-hop="1"]')!.disabled).toBe(true);
+    expect(h.host.querySelector<HTMLButtonElement>('[data-hop="10"]')!.disabled).toBe(true);
+    expect(h.host.querySelector<HTMLButtonElement>('.hop-btn.friendly')!.disabled).toBe(true);
+
+    // Reset back to 37 and hop down to 4 (37 -> 27 -> 17 -> 7 -> 6 -> 5 -> 4)
+    h.host.querySelector<HTMLButtonElement>('[data-action="reset-hops"]')!.click();
+    for (let i = 0; i < 3; i++) h.host.querySelector<HTMLButtonElement>('[data-hop="-10"]')!.click();
+    for (let i = 0; i < 3; i++) h.host.querySelector<HTMLButtonElement>('[data-hop="-1"]')!.click();
+    const minus10 = h.host.querySelector<HTMLButtonElement>('[data-hop="-10"]')!;
+    expect(minus10.disabled).toBe(true);
+    // Even if forced/programmatically clicked at 4, actual displacement is -4 (4 -> 0), NEVER -10
+    minus10.disabled = false;
+    minus10.click();
+    const downLabels = [...h.host.querySelectorAll('.number-line-svg text')].map((el) => el.textContent?.trim());
+    expect(downLabels).toContain('-4');
+    expect(downLabels[downLabels.length - 1]).toBe('0');
+    expect(h.host.querySelector<HTMLButtonElement>('[data-hop="-1"]')!.disabled).toBe(true);
+    mounted.destroy?.();
+  });
+
+  it('Audit Seal B2: Arena 3 Reset clears the Pip Clue 3/3 ladder so Pip never contradicts the reset number line', () => {
+    const h = arenaHarness(
+      withBoards({ arena3: { flashcardsDone: true, expandedDone: true, numberLineDone: false } }),
+    );
+    const mounted = mountArena3NumberQuarry(h.host, h.ctx);
+    const pick = (role: string, value: string) => {
+      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
+      sel.value = value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    pick('whole', '?');
+    pick('p1', '37');
+    pick('p2', '25');
+    h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+
+    const ask = () => h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
+    ask();
+    ask();
+    ask();
+    expect(h.host.querySelector('.pip-strip')!.getAttribute('data-pip-level')).toBe('3');
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).toContain('friendly ten, 40.');
+
+    // Reset clears hops, resets nlCurrent to 37, and resets Pip ladder back to 0
+    h.host.querySelector<HTMLButtonElement>('[data-action="reset-hops"]')!.click();
+    expect(h.host.querySelector('.pip-strip')!.getAttribute('data-pip-level')).toBe('0');
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).toContain('You are on 37.');
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).not.toContain('friendly ten, 40');
+
+    // Asking Pip 3 times after reset genuinely performs the friendly-ten rescue hop again
+    ask();
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).toContain('Clue 1/3');
+    ask();
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).toContain('Clue 2/3');
+    ask();
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).toContain('friendly ten, 40.');
+    const svgNums = [...h.host.querySelectorAll('.number-line-svg text')]
+      .map((t) => t.textContent?.trim() ?? '')
+      .filter((t) => /^\d+$/.test(t));
+    expect(svgNums[svgNums.length - 1]).toBe('40');
+    mounted.destroy?.();
+  });
+
+  it('Audit Seal B3: Removing or clearing coins in Arena 2 clears prior numeric subtotal feedback', () => {
+    const h = arenaHarness(withBoards({ arena2: { clockDone: true, coinsDone: false } }));
+    const mounted = mountArena2ClockMarket(h.host, h.ctx);
+    const strip = () => h.host.querySelector('.pip-strip-text')!.textContent!.trim();
+
+    // Add 3 quarters (75¢ > 68¢), submit 75 -> warning quotes 75¢
+    for (let i = 0; i < 3; i++) h.host.querySelector<HTMLButtonElement>('[data-add-coin="Q"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="7"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="5"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
+    expect(strip()).toContain('75¢');
+    vi.advanceTimersByTime(500);
+
+    // Removing one coin must immediately clear the stale "75¢" message
+    h.host.querySelector<HTMLButtonElement>('[data-remove-coin="0"]')!.click();
+    expect(strip()).not.toContain('75¢');
+    expect(strip()).toBe('Count your coins. Then type the total.');
+
+    // Trigger low-total warning (50¢), then Clear -> empty tray must NOT claim 50¢ is present
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="5"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="0"]')!.click();
+    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
+    expect(strip()).toContain('50¢');
+    vi.advanceTimersByTime(500);
+
+    h.host.querySelector<HTMLButtonElement>('[data-action="clear-coins"]')!.click();
+    expect(h.host.querySelectorAll('.placed-coin')).toHaveLength(0);
+    expect(strip()).not.toContain('50¢');
+    expect(strip()).toBe('Add coins, biggest first. Then type the total.');
+    mounted.destroy?.();
+  });
+
+  it('Audit Seal B4: TouchKeypad does not hijack Enter on focused non-keypad buttons while preserving keyboard digit+Enter entry', () => {
+    const h = arenaHarness(
+      withBoards({ arena3: { flashcardsDone: true, expandedDone: false, numberLineDone: false } }),
+    );
+    const mounted = mountArena3NumberQuarry(h.host, h.ctx);
+
+    // During standby (shatter-a), focusing the shatter button and pressing Enter must NOT be prevented or nudge keypad
+    const shatterBtn = h.host.querySelector<HTMLButtonElement>('[data-action="shatter-a"]')!;
+    shatterBtn.focus();
+    const ev1 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    shatterBtn.dispatchEvent(ev1);
+    expect(ev1.defaultPrevented).toBe(false);
+    expect(h.host.querySelector('.pip-strip-text')!.textContent!.trim()).not.toBe('Tap the glowing block first.');
+
+    // Advance to bundle step (Trade 10 ones): focusing bundle-ten + Enter must NOT be prevented or nudge keypad
+    shatterBtn.click();
+    vi.advanceTimersByTime(400);
+    h.host.querySelector<HTMLButtonElement>('[data-action="shatter-b"]')!.click();
+    vi.advanceTimersByTime(400);
+    for (const ch of '70') window.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    vi.advanceTimersByTime(400);
+    for (const ch of '13') window.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    vi.advanceTimersByTime(400);
+
+    const bundleBtn = h.host.querySelector<HTMLButtonElement>('[data-action="bundle-ten"]')!;
+    bundleBtn.focus();
+    const ev2 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    bundleBtn.dispatchEvent(ev2);
+    expect(ev2.defaultPrevented).toBe(false);
+    expect(h.host.querySelector('.pip-strip-text')!.textContent!.trim()).not.toBe('Tap the gold Trade 10 ones button first.');
+    mounted.destroy?.();
+
+    // Non-standby keypad: clicking an external button then typing digits blurs the external button so Enter submits cleanly
+    const onSubmit = vi.fn();
+    const extBtn = document.createElement('button');
+    extBtn.textContent = 'External';
+    document.body.appendChild(extBtn);
+    const pad = createTouchKeypad({ externalDisplay: true, onSubmit });
+    document.body.appendChild(pad.element);
+
+    extBtn.focus();
+    const evExt = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    extBtn.dispatchEvent(evExt);
+    expect(evExt.defaultPrevented).toBe(false);
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Typing a digit moves intent back to keypad so Enter submits '68'
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '6', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '8', bubbles: true, cancelable: true }));
+    const evSub = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    window.dispatchEvent(evSub);
+    expect(evSub.defaultPrevented).toBe(true);
+    expect(onSubmit).toHaveBeenCalledWith('68');
+    pad.destroy();
+  });
+
+  it('Audit Seal B5: Arena 0 provides the full 3-clue Ask Pip ladder (fresh and lit) with truthful rescue reset on untick', () => {
+    const h0 = beaconHints({ ignited: false, allStepsChecked: false, igniteMode: 'mouse', rescuedStep: 1 });
+    expect(h0.strategy.length).toBeGreaterThan(10);
+    expect(h0.scaffold.length).toBeGreaterThan(10);
+    expect(h0.rescue).toContain('step 1');
+
+    const h = arenaHarness(createDefaultState());
+    const mounted = mountArena0Launchpad(h.host, h.ctx);
+    const ask = () => h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
+    const strip = () => h.host.querySelector('.pip-strip-text')!.textContent!.trim();
+
+    expect(h.host.querySelector('[data-action="ask-pip"]')).not.toBeNull();
+    ask();
+    expect(strip()).toContain('Clue 1/3');
+    ask();
+    expect(strip()).toContain('Clue 2/3');
+    expect(h.host.querySelector('[data-step="0"]')!.classList.contains('is-pip-target')).toBe(true);
+    ask();
+    expect(strip()).toContain('Clue 3/3');
+    expect(strip()).toContain('step 1');
+    expect(h.host.querySelectorAll('.check-step-btn.checked')).toHaveLength(1);
+    vi.advanceTimersByTime(400);
+
+    // Un-ticking step 0 resets the Pip ladder cleanly
+    h.host.querySelector<HTMLButtonElement>('[data-step="0"]')!.click();
+    expect(h.host.querySelectorAll('.check-step-btn.checked')).toHaveLength(0);
+    expect(h.host.querySelector('.pip-strip')!.getAttribute('data-pip-level')).toBe('0');
+    mounted.destroy?.();
+
+    // Already-ignited Arena 0 also exposes working 3-clue Ask Pip guidance
+    const hLit = arenaHarness({ ...createDefaultState(), readyCheckDone: true });
+    const mLit = mountArena0Launchpad(hLit.host, hLit.ctx);
+    for (let i = 1; i <= 3; i++) {
+      hLit.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
+      expect(hLit.host.querySelector('.pip-strip-text')!.textContent).toContain(`Clue ${i}/3`);
+    }
+    mLit.destroy?.();
+  });
+
+  it('Audit Seal B10: voiceEngine counts direct synthesis when localUrl is absent so fallback telemetry cannot be bypassed', async () => {
+    const playSpy = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    const pauseSpy = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    voiceEngine.setCartridgeManifest(CART.weekId, CART.voiceManifest);
+    try {
+      const before = voiceEngine.getDiagnostics();
+      voiceEngine.speak('pause', { wordHint: 'pause' });
+      await vi.advanceTimersByTimeAsync(0);
+      const afterClip = voiceEngine.getDiagnostics();
+      expect(afterClip.lastSource).toBe('clip');
+      expect(afterClip.lastClipUrl).toBe(`./audio/${CART.weekId}/pause.mp3`);
+      expect(afterClip.clipSpeakCount).toBe(before.clipSpeakCount + 1);
+      expect(afterClip.synthesisSpeakCount).toBe(before.synthesisSpeakCount);
+      expect(afterClip.clipFallbackCount).toBe(before.clipFallbackCount);
+
+      // Missing manifest clip -> direct synthesis MUST increment both clipFallbackCount and synthesisSpeakCount
+      voiceEngine.speak('unlisted_word_without_mp3', { wordHint: 'unlisted_word_without_mp3' });
+      const afterMiss = voiceEngine.getDiagnostics();
+      expect(afterMiss.lastSource).toBe('synthesis');
+      expect(afterMiss.lastClipUrl).toBeNull();
+      expect(afterMiss.clipSpeakCount).toBe(afterClip.clipSpeakCount);
+      expect(afterMiss.synthesisSpeakCount).toBe(afterClip.synthesisSpeakCount + 1);
+      expect(afterMiss.clipFallbackCount).toBe(afterClip.clipFallbackCount + 1);
+    } finally {
+      voiceEngine.stop();
+      voiceEngine.setCartridgeManifest(CART.weekId, []);
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+    }
+  });
 });
 
 describe('Certify Wave 1 Regressions — BUG-4 (Arena Close & Star Celebration Preserve Cozy Walk + Home Pill)', () => {
@@ -467,7 +721,10 @@ describe('Certify Wave 1 Regressions — BUG-4 (Arena Close & Star Celebration P
   });
 });
 
-describe('Certify Wave 1 Regressions — BUG-6 (Focus Studio Toast Clearance & 390px Mobile Hub Home Gap)', () => {
+describe('Certify Wave 1 Regressions — BUG-6 (Focus Studio Toast & Mobile Hub Home CSS/DOM Contracts)', () => {
+  // Note: Rendered pixel bounding-box overlap & clearance assertions (getBoundingClientRect) run in
+  // real Chromium via Layer 2 Playwright (jsdom has no CSS layout engine); these unit tests lock
+  // the stylesheet rules and DOM classes that produce those rendered clearances.
   it('places Focus Studio toasts in the calm bottom-left margin clear of bottom-center Check/Clear buttons', () => {
     const focusRule = /#app\.focus-mode \.toast-host\s*\{([^}]*)\}/.exec(CSS);
     expect(focusRule, '#app.focus-mode .toast-host rule').not.toBeNull();

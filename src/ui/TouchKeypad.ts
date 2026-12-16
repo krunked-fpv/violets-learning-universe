@@ -253,20 +253,31 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     handleKey(btn.dataset.key || '');
   });
 
+  const isExternalInteractive = (el: Element | null): el is HTMLElement => {
+    if (!el || root.contains(el)) return false;
+    const tag = el.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
+    return el.getAttribute('role') === 'button';
+  };
+
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (!root.isConnected) return;
     const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) return;
     if (/^[0-9]$/.test(e.key)) {
       e.preventDefault();
+      if (!standby && isExternalInteractive(active)) active.blur();
       handleKey(e.key);
     } else if (e.key === ':' && allowColon) {
       e.preventDefault();
+      if (!standby && isExternalInteractive(active)) active.blur();
       handleKey(':');
     } else if (e.key === 'Backspace') {
       e.preventDefault();
+      if (!standby && isExternalInteractive(active)) active.blur();
       handleKey('back');
     } else if (e.key === 'Enter') {
+      if (isExternalInteractive(active)) return;
       e.preventDefault();
       handleKey('submit');
     }

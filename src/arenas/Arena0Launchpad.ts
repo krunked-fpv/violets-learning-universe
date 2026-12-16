@@ -2,6 +2,8 @@ import { sfx } from '../audio/sfx';
 import { voiceEngine } from '../audio/voiceEngine';
 import { renderFocusBar } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
+import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
+import { beaconHints } from './pipHints';
 import { BEAT_MS, createStudio } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -37,11 +39,15 @@ export function mountArena0Launchpad(
   let mouseHolding = false;
   let holdElapsed = 0;
   let ignited = ctx.getState().readyCheckDone;
+  let pipRescuedStep: number | null = null;
   let rafId: number | null = null;
   let lastTick = 0;
   const HOLD_TARGET_MS = 1500;
 
   if (ignited) checkedCount = stepCount;
+
+  const pip = attachPipCoach(container, () => render());
+  const currentPipPrompt = (): string => (ignited ? 'beacon-lit' : 'beacon-ready');
 
   const isCharging = () =>
     igniteMode === 'touch' ? violetHolding && coachHolding : mouseHolding;
@@ -83,9 +89,11 @@ export function mountArena0Launchpad(
   };
 
   const render = () => {
+    pip.ladder.setPrompt(currentPipPrompt());
     const state = ctx.getState();
     const allStepsChecked = checkedCount >= stepCount;
     const settling = kit.beat.busy;
+    const pipGlow = pip.ladder.level >= 2;
     // One plain line that always matches the CURRENT step (never a stale instruction)
     const heroText = ignited
       ? 'The beacon is on. Let&rsquo;s go!'
@@ -98,7 +106,7 @@ export function mountArena0Launchpad(
           <div class="ignited-banner">
             <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon is on!</span>
             <div class="row-actions">
-              <button type="button" class="big-btn gold" data-action="launch-arena1">
+              <button type="button" class="big-btn gold ${pipGlow ? 'is-pip-target' : ''}" data-action="launch-arena1">
                 ${icon('anvil', 17)}
                 <span>Start Arena 1: Spelling</span>
                 ${icon('chevronRight', 16)}
@@ -128,7 +136,7 @@ export function mountArena0Launchpad(
             igniteMode === 'mouse'
               ? `
             <div class="single-ignite-wrap">
-              <button type="button" class="big-btn primary mega-ignite hold-launch-btn" data-action="hold-launch" ${allStepsChecked ? '' : 'disabled'}>
+              <button type="button" class="big-btn primary mega-ignite hold-launch-btn ${allStepsChecked && pipGlow ? 'is-pip-target' : ''}" data-action="hold-launch" ${allStepsChecked ? '' : 'disabled'}>
                 ${icon('sparkle', 17)}
                 <span data-role="hold-label">${allStepsChecked ? 'Press &amp; Hold to Launch' : 'Check all 3 steps first'}</span>
               </button>
@@ -136,13 +144,13 @@ export function mountArena0Launchpad(
           `
               : `
             <div class="dual-pad-row">
-              <button type="button" class="crystal-pad pad-violet" data-pad="violet" ${allStepsChecked ? '' : 'disabled'}>
+              <button type="button" class="crystal-pad pad-violet ${allStepsChecked && pipGlow ? 'is-pip-target' : ''}" data-pad="violet" ${allStepsChecked ? '' : 'disabled'}>
                 <span class="pad-icon">${icon('heart', 22)}</span>
                 <strong>Violet's Pad</strong>
                 <small>Press &amp; Hold</small>
               </button>
               <div class="pad-spark tabular-num" data-role="spark-status">${icon('sparkle', 20)}</div>
-              <button type="button" class="crystal-pad pad-coach" data-pad="coach" ${allStepsChecked ? '' : 'disabled'}>
+              <button type="button" class="crystal-pad pad-coach ${allStepsChecked && pipGlow ? 'is-pip-target' : ''}" data-pad="coach" ${allStepsChecked ? '' : 'disabled'}>
                 <span class="pad-icon">${icon('starFilled', 22)}</span>
                 <strong>Coach's Pad</strong>
                 <small>Press &amp; Hold</small>
@@ -194,6 +202,17 @@ export function mountArena0Launchpad(
                   .join('')}
               </div>
             </section>
+
+            ${renderPipStrip({
+              message: ignited
+                ? 'Beacon is lit — tap Start Arena 1 when ready.'
+                : allStepsChecked
+                  ? 'All 3 steps checked! Press and hold to launch.'
+                  : 'Check off steps 1, 2, and 3 to wake the beacon.',
+              tone: ignited ? 'good' : 'neutral',
+              ladder: pip.ladder,
+              hints: beaconHints({ ignited, allStepsChecked, igniteMode, rescuedStep: pipRescuedStep }),
+            })}
           </div>
 
           <div class="beacon-col">
@@ -206,7 +225,7 @@ export function mountArena0Launchpad(
                     const isNext = i === checkedCount && !settling;
                     const waiting = i > checkedCount || (i === checkedCount && settling);
                     return `
-                  <button type="button" class="check-step-btn ${checked ? 'checked' : ''} ${isNext ? 'is-next' : ''} ${waiting ? 'is-waiting' : ''}" data-step="${i}" aria-pressed="${checked}" ${waiting ? 'disabled' : ''}>
+                  <button type="button" class="check-step-btn ${checked ? 'checked' : ''} ${isNext ? 'is-next' : ''} ${isNext && pipGlow ? 'is-pip-target' : ''} ${waiting ? 'is-waiting' : ''}" data-step="${i}" aria-pressed="${checked}" ${waiting ? 'disabled' : ''}>
                     <span class="step-num"><span class="step-num-digit">${i + 1}</span><span class="step-num-check">${icon('check', 14)}</span></span>
                     <span class="step-text">${step}</span>
                     <span class="step-shimmer" aria-hidden="true"></span>
@@ -325,9 +344,26 @@ export function mountArena0Launchpad(
       // Un-tick this step (and anything after it)
       checkedCount = idx;
       holdElapsed = 0;
+      pipRescuedStep = null;
+      pip.ladder.setPrompt(null);
       sfx.playSoftUntick();
       render();
     }
+  });
+
+  // Ask Pip (zero penalty: 3-step progressive clue ladder, checks one Ready Check step on Clue 3/3)
+  kit.on('click', '[data-action="ask-pip"]', () => {
+    if (kit.beat.busy) return;
+    const before = pip.ladder.level;
+    const lvl = pip.ladder.ask();
+    sfx.playPipWhisper(lvl);
+    if (lvl === 3 && before < 3 && !ignited && checkedCount < stepCount) {
+      checkedCount++;
+      pipRescuedStep = checkedCount;
+      sfx.playChampionStep(checkedCount - 1);
+      kit.beat.run(BEAT_MS.settle, render);
+    }
+    render();
   });
 
   kit.on('click', '[data-ignite-mode]', (btn) => {
@@ -392,6 +428,7 @@ export function mountArena0Launchpad(
   return {
     destroy: () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      pip.destroy();
       kit.destroy();
       voiceEngine.stop();
     },
