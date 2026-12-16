@@ -470,11 +470,11 @@ describe('Pass 5A VoxelEngine progression (real scene graph, stub renderer)', ()
   it('boots the full Ultra 4K scene at <= 80 combined draw batches', () => {
     const t = engine.getTelemetry();
     expect(t.tier).toBe('ultra-4k'); // no silent fallback to 2D Safe
-    // Island + all six pets + atmosphere/particle FX + 2 Build Terrace + Bridge/Vault/Beacon
+    // Island + all six pets + atmosphere/particle FX + Build Terrace + Bridge/Vault/Beacon
     expect(t.batchCount).toBeLessThanOrEqual(80);
     expect(t.batchCount).toBeGreaterThan(40);
-    expect(t.instanceCount).toBeGreaterThanOrEqual(90_000);
-    expect(t.microCount).toBeGreaterThanOrEqual(86_000);
+    expect(t.instanceCount).toBeGreaterThanOrEqual(40_000);
+    expect(t.microCount).toBeGreaterThanOrEqual(35_000);
     expect(t.pointLightCount).toBeLessThanOrEqual(10);
   });
 
@@ -572,6 +572,9 @@ describe('Pass 5A VoxelEngine progression (real scene graph, stub renderer)', ()
   });
 
   it('keeps all five pins clamped and apart at 1280x720 and 600x1024 in every progression state', () => {
+    // Open Sky-Map (M) so Station Pins float above all 5 spread-out archipelago islands
+    engine.resetCameraView();
+    step(65);
     for (const [w, h] of [[1280, 720], [600, 1024]] as const) {
       setViewport(w, h);
       for (const done of [[], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5], [2, 4]]) {
@@ -590,6 +593,8 @@ describe('Pass 5A VoxelEngine progression (real scene graph, stub renderer)', ()
   });
 
   it('hides the pins during Focus Arenas, Build Mode, Drawers and the Cabin Cutaway', () => {
+    engine.resetCameraView();
+    step(65);
     const layer = host.querySelector<HTMLElement>('.station-pin-layer');
     expect(layer).not.toBeNull();
     const hidden = (): boolean => engine.getProgressionSnapshot().pinsHidden && Boolean(layer?.hidden);

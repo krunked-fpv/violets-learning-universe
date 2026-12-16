@@ -15,6 +15,107 @@ import { isSlotSupported } from './blueprints';
 
 /** Max Ghost Blueprint hologram cubes shown at once (every blueprint has <= 22 slots). */
 export const MAX_HOLOGRAM_SLOTS = 32;
+/** Max automatic station toy blocks materialized inside Pip's Yard (5 stations -> 25 blocks). */
+export const MAX_AUTO_TOY_BLOCKS = 32;
+
+export interface StationYardToySpec {
+  readonly arenaIndex: 1 | 2 | 3 | 4 | 5;
+  readonly id: string;
+  readonly label: string;
+  readonly blocks: readonly PlacedBlock[];
+}
+
+/**
+ * Automatic Station Toy Drops inside Pip's Yard.
+ * Placed along the cozy outer garden corners (outside the central 0..11 x 0..11 blueprint zone
+ * and clear of all four perimeter gates) so completing any homework station (1-5) gives
+ * Violet & Pip an instant, interactive 3D reward with zero menu fussing.
+ */
+export const STATION_YARD_TOYS: readonly StationYardToySpec[] = [
+  {
+    arenaIndex: 1,
+    id: 'crackling-hearth',
+    label: 'Crackling Hearth',
+    blocks: [{ x: -3, y: 0, z: -2, type: 'crackling_hearth', grid: 'meadow' }],
+  },
+  {
+    arenaIndex: 2,
+    id: 'cozy-pet-bed',
+    label: 'Cozy Pet Bed',
+    blocks: [{ x: -1, y: 0, z: -2, type: 'cozy_pet_bed', grid: 'meadow' }],
+  },
+  {
+    arenaIndex: 3,
+    id: 'star-bounce-trampoline',
+    label: 'Star-Bounce Trampoline',
+    blocks: [{ x: 13, y: 0, z: -1, type: 'star_bounce', grid: 'meadow' }],
+  },
+  {
+    arenaIndex: 4,
+    id: 'chime-garden-path',
+    label: 'Musical Chime Garden',
+    blocks: [
+      { x: 13, y: 0, z: 2, type: 'chime_note', grid: 'meadow' },
+      { x: 13, y: 0, z: 3, type: 'chime_note', grid: 'meadow' },
+      { x: 13, y: 0, z: 4, type: 'chime_note', grid: 'meadow' },
+      { x: 13, y: 0, z: 5, type: 'chime_note', grid: 'meadow' },
+    ],
+  },
+  {
+    arenaIndex: 5,
+    id: 'pips-snow-fort-clubhouse',
+    label: "Pip's Snow-Fort Clubhouse",
+    blocks: [
+      // Base walls in SE garden corner (open west doorway at x = 13, z = 12..13 facing into Pip's Yard)
+      { x: 13, y: 0, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 14, y: 0, z: 11, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 0, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 15, y: 0, z: 12, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 0, z: 13, type: 'crystal_glass', grid: 'meadow' },
+      { x: 13, y: 0, z: 14, type: 'snow_pine', grid: 'meadow' },
+      { x: 14, y: 0, z: 14, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 0, z: 14, type: 'snow_pine', grid: 'meadow' },
+      // Second course corners + pillars
+      { x: 13, y: 1, z: 11, type: 'amethyst', grid: 'meadow' },
+      { x: 15, y: 1, z: 11, type: 'amethyst', grid: 'meadow' },
+      { x: 13, y: 1, z: 14, type: 'amethyst', grid: 'meadow' },
+      { x: 15, y: 1, z: 14, type: 'amethyst', grid: 'meadow' },
+      // Cozy crystal & rose roof + heart crest + lantern finial
+      { x: 13, y: 2, z: 12, type: 'pink_heart', grid: 'meadow' },
+      { x: 14, y: 2, z: 12, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 2, z: 12, type: 'rose_glow', grid: 'meadow' },
+      { x: 13, y: 2, z: 13, type: 'rose_glow', grid: 'meadow' },
+      { x: 14, y: 2, z: 13, type: 'crystal_glass', grid: 'meadow' },
+      { x: 14, y: 3, z: 12, type: 'fairy_lantern', grid: 'meadow' },
+    ],
+  },
+] as const;
+
+/** Materialize the automatic Pip's Yard toy blocks unlocked by completed homework stations (1-5). */
+export function buildStationYardToys(completedArenas: readonly number[]): PlacedBlock[] {
+  const done = new Set(completedArenas);
+  const out: PlacedBlock[] = [];
+  for (const toy of STATION_YARD_TOYS) {
+    if (!done.has(toy.arenaIndex)) continue;
+    for (const block of toy.blocks) out.push({ ...block });
+  }
+  return out;
+}
+
+/** Combine user-placed blocks with non-overlapping automatic Pip's Yard station toys. */
+export function mergeYardBlocks(
+  userBlocks: readonly PlacedBlock[],
+  completedArenas: readonly number[],
+): PlacedBlock[] {
+  const auto = buildStationYardToys(completedArenas);
+  if (auto.length === 0) return userBlocks.map((b) => ({ ...b }));
+  const taken = new Set(userBlocks.map((b) => `${b.x},${b.y},${b.z}`));
+  const merged = userBlocks.map((b) => ({ ...b }));
+  for (const block of auto) {
+    if (!taken.has(`${block.x},${block.y},${block.z}`)) merged.push(block);
+  }
+  return merged;
+}
 
 /**
  * Ghost Blueprint holograms ride in the SAME InstancedMesh as the placed blocks (0 new draw batches):
@@ -271,15 +372,15 @@ export function clearAllBuildBlocks(
 }
 
 // =========================================================================
-// 3D VOXEL BUILD TERRACE — BUILDER’S MEADOW
+// 3D VOXEL BUILD TERRACE — PIP'S YARD (CENTRAL SANCTUARY)
 // =========================================================================
 
-export const TERRACE_CENTER = new THREE.Vector3(-2, 0.25, 23.25);
+export const TERRACE_CENTER = new THREE.Vector3(0, 0.25, 15.5);
 export const BLOCK_SIZE = 0.5;
 // Keep (5,5) and (6,6) straddling the original centre, including on old saved decks.
 export const GRID_ORIGIN = BUILD_GRID_X / 2 - GRID_MARGIN;
-export const BUILD_CAMERA_POS = new THREE.Vector3(-2, 24.5, 35);
-export const BUILD_CAMERA_TARGET = new THREE.Vector3(-2, 0.5, 24.65);
+export const BUILD_CAMERA_POS = new THREE.Vector3(0, 23.5, 29.0);
+export const BUILD_CAMERA_TARGET = new THREE.Vector3(0, 0.5, 16.0);
 
 export function cellCenter(gx: number, gy: number, gz: number, out = new THREE.Vector3()): THREE.Vector3 {
   return out.set(
@@ -311,6 +412,10 @@ export class BuildTerrace3D {
   private readonly disposables: { dispose: () => void }[] = [];
 
   private blocks: PlacedBlock[] = [];
+  /** Automatic station toy blocks unlocked in Pip's Yard (filtered against user blocks when drawn). */
+  private autoToyBlocks: PlacedBlock[] = [];
+  /** Filtered auto-toy blocks currently drawn right after user blocks. */
+  private activeAutoToys: PlacedBlock[] = [];
   /** Active Ghost Blueprint target slots (all of them; filled ones are skipped when drawing). */
   private blueprintSlots: PlacedBlock[] = [];
   /** Hologram slots currently drawn, in instance order after the solid blocks. */
@@ -327,7 +432,8 @@ export class BuildTerrace3D {
   constructor(ultra: boolean) {
     this.group.name = 'minecraft-build-terrace';
 
-    // Wind-swept snow, patches of frost grass and a broken granite verge, all one mesh.
+    // Pip's Yard: cozy frost-clover meadow turf, warm flagstone garden path, snow-trimmed split-rail
+    // timber fence with wide welcoming gates on all 4 sides, lantern gateposts, and a wooden signpost — all 1 mesh!
     const vb = new VoxelBuilder();
     const halfCells = BUILD_GRID_X;
     for (let z = -halfCells - 1; z <= halfCells; z++) {
@@ -335,24 +441,118 @@ export class BuildTerrace3D {
         const rim = Math.max(Math.abs(x + 0.5), Math.abs(z + 0.5));
         const seed = Math.sin(x * 107 + z * 329) * 4921;
         const grain = seed - Math.floor(seed);
-        const drift = Math.cos(x * 0.29 + z * 0.12) + Math.sin(z * 0.43) + grain * 0.65;
-        const snow = drift > 0.9 ? 0xddebf9 : drift > -0.15 ? 0xc7e1ed : drift > -0.7 ? 0xb4dad9 : 0x99cec7;
-        const stone = grain > 0.8 ? 0xe6edff : grain > 0.3 ? 0x99a5c8 : 0x7686a6;
-        vb.setCell(x, -1, z, rim > halfCells ? stone : snow, { material: 'matte', detail: 'micro' });
+        const drift = Math.cos(x * 0.24 + z * 0.16) + Math.sin(z * 0.35 - x * 0.14) + grain * 0.55;
+        const onEntryWalk = x >= -5 && x <= 4 && z <= -6;
+        const onFlagstone = onEntryWalk && ((Math.abs(x + z) % 3 !== 0) || grain > 0.35);
+        const turf = onFlagstone
+          ? (grain > 0.55 ? 0xe3d3bc : 0xd0bda4)
+          : drift > 1.05
+            ? 0xe1eef9
+            : drift > 0.25
+              ? 0xb5e2d3
+              : drift > -0.5
+                ? 0x99d6c2
+                : 0x82c6b0;
+        const curb = grain > 0.72 ? 0xe9dfd0 : grain > 0.32 ? 0xcab9a3 : 0xb39e86;
+        vb.setCell(x, -1, z, rim > halfCells ? curb : turf, { material: 'matte', detail: 'micro' });
       }
     }
 
-    // Cluster small snow caps, alpine leaves and pink buds on the verge, outside every build cell.
-    for (const side of [-1,1]) {
-      for (const offset of [-20,-10,0,14,20]) {
-        const x = side === 1 ? halfCells : -halfCells-1;
-        if ((side > 0 && offset === -10) || (side < 0 && offset === 0)) continue;
-        vb.setCell(x,0,offset,0x659e9b,{material:'matte'});
-        vb.setCell(x,0,offset+1,0xccebef,{material:'matte'});
-        vb.setCell(x,1,offset,offset%4 ? 0xffb0d8 : 0xfde4a0,{material:'crystal'});
-        vb.setCell(x,0,offset-1,0x75c6a3,{material:'matte'});
+    // Perimeter split-rail timber fence (outside every build cell: x = -25/+24, z = -25/+24)
+    const TIMBER_POST = 0x764b30;
+    const TIMBER_RAIL = 0x9e6c47;
+    const TIMBER_DARK = 0x5c3722;
+    const SNOW_CAP = 0xedf6ff;
+    const LANTERN_GLOW = 0xffe28a;
+    const isNorthGate = (x: number) => x >= -10 && x <= 9;
+    const isSouthGate = (x: number) => x >= -8 && x <= 7;
+    const isSideGate = (z: number) => z >= -8 && z <= 8;
+
+    const placeFencePost = (fx: number, fz: number, tallLantern = false) => {
+      const h = tallLantern ? 5 : 4;
+      for (let fy = 0; fy < h; fy++) {
+        vb.setCell(fx, fy, fz, fy === 0 ? TIMBER_DARK : TIMBER_POST, { material: 'matte', detail: 'micro' });
+      }
+      if (tallLantern) {
+        vb.setCell(fx, h, fz, LANTERN_GLOW, { material: 'emissive', detail: 'micro' });
+        vb.setCell(fx, h + 1, fz, TIMBER_DARK, { material: 'matte', detail: 'micro' });
+        vb.setCell(fx, h + 2, fz, SNOW_CAP, { material: 'matte', detail: 'micro' });
+      } else {
+        vb.setCell(fx, h, fz, SNOW_CAP, { material: 'matte', detail: 'micro' });
+      }
+    };
+
+    // North & South fence lines
+    for (const fz of [-halfCells - 1, halfCells]) {
+      const isNorth = fz < 0;
+      for (let fx = -halfCells - 1; fx <= halfCells; fx++) {
+        if (isNorth ? isNorthGate(fx) : isSouthGate(fx)) continue;
+        const gatePost = isNorth ? (fx === -11 || fx === 10) : (fx === -9 || fx === 8);
+        const cornerOrMid = fx === -halfCells - 1 || fx === halfCells || Math.abs(fx) % 8 === 0;
+        if (gatePost || cornerOrMid) {
+          placeFencePost(fx, fz, isNorth && gatePost);
+        } else {
+          vb.setCell(fx, 1, fz, TIMBER_RAIL, { material: 'matte', detail: 'micro' });
+          vb.setCell(fx, 3, fz, TIMBER_RAIL, { material: 'matte', detail: 'micro' });
+          if (((fx * 7 + fz * 3) & 3) === 0) {
+            vb.setCell(fx, 4, fz, SNOW_CAP, { material: 'matte', detail: 'micro' });
+          }
+        }
       }
     }
+
+    // East & West fence lines
+    for (const fx of [-halfCells - 1, halfCells]) {
+      for (let fz = -halfCells; fz <= halfCells - 1; fz++) {
+        if (isSideGate(fz)) continue;
+        const gatePost = fz === -9 || fz === 9;
+        const midPost = Math.abs(fz) % 8 === 0;
+        if (gatePost || midPost) {
+          placeFencePost(fx, fz, false);
+        } else {
+          vb.setCell(fx, 1, fz, TIMBER_RAIL, { material: 'matte', detail: 'micro' });
+          vb.setCell(fx, 3, fz, TIMBER_RAIL, { material: 'matte', detail: 'micro' });
+          if (((fz * 5 + fx) & 3) === 0) {
+            vb.setCell(fx, 4, fz, SNOW_CAP, { material: 'matte', detail: 'micro' });
+          }
+        }
+      }
+    }
+
+    // Cute wooden "Pip's Yard" signpost right beside the North Entrance Gate (facing Sanctuary Plaza)
+    const signZ = -halfCells - 2;
+    for (let sy = 0; sy <= 6; sy++) {
+      vb.setCell(16, sy, signZ, TIMBER_DARK, { material: 'matte', detail: 'micro' });
+    }
+    for (let sx = 13; sx <= 20; sx++) {
+      for (let sy = 4; sy <= 6; sy++) {
+        const border = sx === 13 || sx === 20 || sy === 4 || sy === 6;
+        vb.setCell(sx, sy, signZ, border ? TIMBER_POST : 0xd6a672, { material: 'matte', detail: 'micro' });
+      }
+      vb.setCell(sx, 7, signZ, SNOW_CAP, { material: 'matte', detail: 'micro' });
+    }
+    // Crisp cream painted paw/lettering accents on the front face + hanging fairy lantern
+    for (const lx of [14, 15, 17, 19]) {
+      vb.setCell(lx, 5, signZ - 1, 0xfff7df, { material: 'matte', detail: 'micro' });
+    }
+    vb.setCell(12, 6, signZ, TIMBER_DARK, { material: 'matte', detail: 'micro' });
+    vb.setCell(12, 5, signZ, LANTERN_GLOW, { material: 'emissive', detail: 'micro' });
+
+    // Snow-dusted alpine shrubs & rose/gold blossoms tucked around the outer corners
+    const corners: [number, number][] = [
+      [-halfCells - 2, -halfCells - 2],
+      [halfCells + 1, -halfCells - 2],
+      [-halfCells - 2, halfCells + 1],
+      [halfCells + 1, halfCells + 1],
+    ];
+    for (let ci = 0; ci < corners.length; ci++) {
+      const [cx, cz] = corners[ci];
+      vb.setCell(cx, 0, cz, 0x5c9b8e, { material: 'matte' });
+      vb.setCell(cx, 1, cz, ci % 2 === 0 ? 0xffb0d8 : 0xfde4a0, { material: 'crystal' });
+      vb.setCell(cx + (cx < 0 ? 1 : -1), 0, cz, 0x73bf9f, { material: 'matte' });
+      vb.setCell(cx, 0, cz + (cz < 0 ? 1 : -1), SNOW_CAP, { material: 'matte' });
+    }
+
     vb.finishDetail({ ao: ultra, cull: true });
     const padBoxes = vb.computeMergedBoxes();
     vb.reset();
@@ -445,8 +645,9 @@ export class BuildTerrace3D {
         );
     };
     blockMat.customProgramCacheKey = () => 'build-terrace-crystal-glow-holo';
-    this.blocksMesh = new THREE.InstancedMesh(blockGeo, blockMat, MAX_PLACED_BLOCKS + MAX_HOLOGRAM_SLOTS);
-    this.holoAttr = new THREE.InstancedBufferAttribute(new Float32Array(MAX_PLACED_BLOCKS + MAX_HOLOGRAM_SLOTS), 1);
+    const maxInstances = MAX_PLACED_BLOCKS + MAX_AUTO_TOY_BLOCKS + MAX_HOLOGRAM_SLOTS;
+    this.blocksMesh = new THREE.InstancedMesh(blockGeo, blockMat, maxInstances);
+    this.holoAttr = new THREE.InstancedBufferAttribute(new Float32Array(maxInstances), 1);
     blockGeo.setAttribute('aHolo', this.holoAttr);
     // Shadow pass: solid blocks cast, holograms never do
     const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
@@ -575,11 +776,28 @@ export class BuildTerrace3D {
     this.rebuildInstances();
   }
 
+  /** Sync automatic station reward toys materialized inside Pip's Yard. */
+  public syncAutoToys(toys: readonly PlacedBlock[]): void {
+    const prevKeys = new Set(this.autoToyBlocks.map((b) => `${b.x},${b.y},${b.z}`));
+    for (const b of toys) {
+      const key = `${b.x},${b.y},${b.z}`;
+      if (!prevKeys.has(key)) {
+        this.popTimers.set(key, 0.001);
+      }
+    }
+    this.autoToyBlocks = toys.slice(0, MAX_AUTO_TOY_BLOCKS).map((b) => ({ ...b }));
+    this.rebuildInstances();
+  }
+
   private rebuildInstances(): void {
     const o = this.tmpObj;
     o.rotation.set(0, 0, 0);
-    for (let i = 0; i < this.blocks.length; i++) {
-      const b = this.blocks[i];
+    const userKeys = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
+    this.activeAutoToys = this.autoToyBlocks.filter((b) => !userKeys.has(`${b.x},${b.y},${b.z}`));
+    const solids = [...this.blocks, ...this.activeAutoToys];
+
+    for (let i = 0; i < solids.length; i++) {
+      const b = solids[i];
       const key = `${b.x},${b.y},${b.z}`;
       const t = this.popTimers.get(key);
       let s = 1;
@@ -593,22 +811,20 @@ export class BuildTerrace3D {
       o.updateMatrix();
       this.blocksMesh.setMatrixAt(i, o.matrix);
       this.blocksMesh.setColorAt(i, this.tmpColor.setHex(BLOCK_HEX_MAP[b.type] ?? 0xa855f7));
-    }
-    this.blocks.forEach((b,i) => {
       const style = b.type === 'crystal_glass' ? -4 : b.type === 'fairy_lantern' ? -5 :
         -1 - CROWN_BLOCKS.findIndex(id => id === b.type);
-      this.holoAttr.setX(i,style);
-    });
+      this.holoAttr.setX(i, style);
+    }
 
     // Ghost Blueprint holograms: the still-empty slots, appended after the solid blocks
-    const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
+    const occupied = new Set(solids.map((b) => `${b.x},${b.y},${b.z}`));
     this.holos = this.buildMode
       ? this.blueprintSlots.filter((b) => !occupied.has(`${b.x},${b.y},${b.z}`)).slice(0, MAX_HOLOGRAM_SLOTS)
       : [];
     o.scale.setScalar(0.94);
     for (let j = 0; j < this.holos.length; j++) {
       const h = this.holos[j];
-      const idx = this.blocks.length + j;
+      const idx = solids.length + j;
       this.cellToWorld(h.x, h.y, h.z, o.position);
       o.updateMatrix();
       this.blocksMesh.setMatrixAt(idx, o.matrix);
@@ -617,7 +833,7 @@ export class BuildTerrace3D {
     }
     this.holoAttr.needsUpdate = true;
 
-    this.blocksMesh.count = this.blocks.length + this.holos.length;
+    this.blocksMesh.count = solids.length + this.holos.length;
     this.blocksMesh.instanceMatrix.needsUpdate = true;
     if (this.blocksMesh.instanceColor) this.blocksMesh.instanceColor.needsUpdate = true;
     this.blocksMesh.computeBoundingSphere();
@@ -654,7 +870,9 @@ export class BuildTerrace3D {
   }
 
   public pickCell(raycaster: THREE.Raycaster, mode: 'place' | 'mine', maxDistance = Infinity): BuildPickHit | null {
-    const occupied = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
+    const solids = [...this.blocks, ...this.activeAutoToys];
+    const solidCount = solids.length;
+    const occupied = new Set(solids.map((b) => `${b.x},${b.y},${b.z}`));
     const targets: THREE.Object3D[] = [];
     if (this.blocksMesh.count > 0) targets.push(this.blocksMesh);
     if (mode === 'place') targets.push(this.padCollider);
@@ -662,16 +880,16 @@ export class BuildTerrace3D {
     const hits = raycaster.intersectObjects(targets, false);
     for (const hit of hits) {
       if (hit.distance > maxDistance) break;
-      if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number' && hit.instanceId >= this.blocks.length) {
+      if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number' && hit.instanceId >= solidCount) {
         // A glowing hologram slot: tap it to fill it directly (when it rests on the deck or a block)
         if (mode !== 'place') continue;
-        const slot = this.holos[hit.instanceId - this.blocks.length];
-        if (slot && !occupied.has(`${slot.x},${slot.y},${slot.z}`) && isSlotSupported(slot, this.blocks)) {
+        const slot = this.holos[hit.instanceId - solidCount];
+        if (slot && !occupied.has(`${slot.x},${slot.y},${slot.z}`) && isSlotSupported(slot, solids)) {
           return { kind: 'place', x: slot.x, y: slot.y, z: slot.z };
         }
         continue;
       }
-      return this.resolveSolidHit(hit, mode, occupied);
+      return this.resolveSolidHit(hit, mode, occupied, solids);
     }
     return null;
   }
@@ -680,11 +898,14 @@ export class BuildTerrace3D {
     hit: THREE.Intersection,
     mode: 'place' | 'mine',
     occupied: ReadonlySet<string>,
+    solids: readonly PlacedBlock[],
   ): BuildPickHit | null {
     if (hit.object === this.blocksMesh && typeof hit.instanceId === 'number') {
-      const b = this.blocks[hit.instanceId];
+      const b = solids[hit.instanceId];
       if (!b) return null;
       if (mode === 'mine') {
+        // Protect automatic Pip's Yard station reward toys from accidental mining
+        if (hit.instanceId >= this.blocks.length) return null;
         return { kind: 'mine', x: b.x, y: b.y, z: b.z, face: hit.face?.normal };
       }
       const n = hit.face?.normal;
@@ -708,8 +929,9 @@ export class BuildTerrace3D {
   }
 
   public obstructionDistance(raycaster: THREE.Raycaster): number {
+    const solidCount = this.blocks.length + this.activeAutoToys.length;
     return raycaster.intersectObject(this.blocksMesh, false)
-      .find(h => h.instanceId !== undefined && h.instanceId < this.blocks.length)?.distance ?? Infinity;
+      .find(h => h.instanceId !== undefined && h.instanceId < solidCount)?.distance ?? Infinity;
   }
 
   public setHoveredHit(hit: BuildPickHit | null): void {

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BLUEPRINTS, unfilledBlueprintSlots } from '../src/world/blueprints';
+import { TERRACE_CENTER } from '../src/world/buildTerrace';
 
 // Same harness as Pass 5A: the engine boots for real against a stub WebGLRenderer, so the scene
 // graph, InstancedMesh counts, particle pool and batch accounting are genuine.
@@ -237,7 +238,9 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
       expect(t.batchCount).toBeGreaterThan(40);
       expect(t.pointLightCount).toBeLessThanOrEqual(10);
       const pet = engine.getQaSceneSnapshot().pets.find(p => p.id === 'pip')!;
-      expect(pet.worldZ).toBeCloseTo(23.1,1);
+      // Pip settles comfortably inside Pip's Yard (or curled up on his Station 2 Cozy Pet Bed) with hearts
+      expect(Math.abs(pet.worldX - TERRACE_CENTER.x)).toBeLessThanOrEqual(6.5);
+      expect(Math.abs(pet.worldZ - TERRACE_CENTER.z)).toBeLessThanOrEqual(6.5);
       expect(engine.getQaSceneSnapshot().emotes.hearts).toBeGreaterThan(0);
       engine.setBuildMode(false);
       step(60);
@@ -263,7 +266,7 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
     expect(standard.nodes).toHaveLength(8);
     for (const {base:[x,y,z]} of standard.nodes) {
       expect(y).toBeGreaterThan(-100);
-      expect(Math.max(Math.abs(x+2),Math.abs(z-23.25))).toBeGreaterThan(6.6);
+      expect(Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z))).toBeGreaterThan(6.6);
     }
     engine.toggleExplore();
     step(65);

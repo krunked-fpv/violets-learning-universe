@@ -878,7 +878,7 @@ code {
   transform: translateX(-50%);
   background: rgba(33, 22, 68, .92);
   color: white;
-  bottom: 110px;
+  bottom: 142px;
 }
 .walk-prompt.resource-prompt {
   top: 86px;
@@ -7849,7 +7849,7 @@ mark.pip-clue-sentence {
   }
 
   .walk-prompt {
-    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 70px);
+    bottom: calc(max(10px, env(safe-area-inset-bottom)) + 114px);
     max-width: calc(100vw - 16px);
     min-height: 44px;
     padding: 4px 14px;
@@ -8420,7 +8420,7 @@ mark.pip-clue-sentence {
   }
 
   .walk-prompt {
-    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 66px);
+    bottom: calc(max(6px, env(safe-area-inset-bottom)) + 106px);
     max-width: calc(100vw - 24px);
     min-height: 44px;
     padding: 4px 14px;

@@ -13,8 +13,12 @@ import {
   createPropMaterial,
   shadeVoxelColor,
   voxelSharedUniforms,
+  type ArchipelagoAnchors,
+  type ArchipelagoBridgeAnchor,
+  type ArchipelagoIslandAnchor,
   type ChunkedMeshController,
   type ClockHandsSpec,
+  type DistanceCullProp,
   type IslandLandmark,
   type IslandLightSpec,
   type IslandSpec,
@@ -31,16 +35,20 @@ import { BUILD_GRID_X, createStarterMosaic } from '../state/storage';
 import { BLOCK_SIZE, TERRACE_CENTER } from './buildTerrace';
 
 /**
- * PURE-SCULPT MODULE #1 — FROSTCRYSTAL FLOATING POCKET ARCHIPELAGO (WAVE 2 FLAGSHIP)
+ * PURE-SCULPT MODULE #1 — FROSTCRYSTAL MULTI-ISLAND SKY-ARCHIPELAGO (TRACK A)
  *
- * Everything here is authored on the 0.25u axis-aligned grid. Cell `g` spans
- * [g, g + 1] * 0.25u, so "ground level" (y = 0) is the top face of cell -1.
+ * Sweeping ~144u × 156u multi-island archipelago built from hollow-shell 1.0u terrain blocks
+ * (surface + exposed cliff/keel faces only, zero hidden interior fill) paired with crisp 0.25u
+ * hero voxels on landmarks, bridges, pines, geodes, furniture, and Violet + Pip.
  *
- *  - `ultra` LOD: 0.25u terrain shell with strata masonry + baked per-voxel ambient occlusion.
- *  - `cozy`  LOD: same silhouette on a 0.5u terrain lattice with flat tones (Fire tablets).
- *
- * The `IslandSpec` contract (landmark ids, pet pads, decor ids, easel, clock hands,
- * two rim waterfalls) is identical to Wave 1.
+ *  - Central Sanctuary Island (0, 0): Arena 0 Aurora Pillar, Plaza Sky-Crate ring, Pip's Yard.
+ *  - 5 Destination Islands (60u–66u out, connected by solid walkable lantern bridges & glide ledges):
+ *      1. Anvil Forge Island (NE, y=4)
+ *      2. Clocktower Market Island (NW, y=6 — highest overlook for long Crystal-Wing Glides)
+ *      3. Number-Block Quarry Island (E, y=0 canyon floor / y=3..4 crystalline canyon rim)
+ *      4. Firefly Snow-Dome Glade Island (SE, y=0 — sheltered pines, frozen pond & waterfall)
+ *      5. Lakeside Cozy Cabin Island (SW, y=0 — warm cabin, easel, lakeside pond & waterfall)
+ *  - Far North Crown Vault Island (0, -80, y=4): reached via the sweeping 5-Span Rainbow Bridge.
  */
 
 export type IslandLod = 'ultra' | 'cozy';
@@ -168,12 +176,6 @@ function ell(x: number, z: number, cx: number, cz: number, rx: number, rz: numbe
   return (1 - Math.hypot((x - cx) / rx, (z - cz) / rz)) * Math.min(rx, rz);
 }
 
-/** Smooth union for inside-positive fields. */
-function smax(a: number, b: number, k: number): number {
-  const h = clamp(0.5 + (0.5 * (a - b)) / k, 0, 1);
-  return b + (a - b) * h + k * h * (1 - h);
-}
-
 function segDist(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const dx = bx - ax;
   const dz = bz - az;
@@ -212,95 +214,167 @@ function tone3(base: number, light: number, dark: number, h: number): number {
 }
 
 // ---------------------------------------------------------------------------
-// ISLAND LAYOUT (world units) — one source of truth for terrain, props & graph
+// MULTI-ISLAND SKY-ARCHIPELAGO ANCHORS (SINGLE SOURCE OF TRUTH)
 // ---------------------------------------------------------------------------
-const T1 = 3;
-const T2 = 6;
-const T3 = 9.5;
+const T_FORGE = 4;
+const T_TOWER = 6;
+const T_BRIDGEHEAD = 4;
+const WATER_T0 = -0.25;
+const KEEL_MAX_DEPTH = 22;
 
-/**
- * PASS 2 — the archipelago is composed as three spacious wings around one promenade axis:
- *
- *   WEST COZY SANCTUARY   cabin, porch forecourt, easel dais, mailbox, cocoa cart      (tier 0)
- *   CENTRAL PROMENADE     beacon plaza, grand stairs + aurora arch, fountain plinth,
- *                         cove lagoon + arched footbridge, Builder's bridge            (tier 0 -> 2)
- *   EAST ADVENTURE RIDGE  clocktower & market, anvil forge (tier 1), quarry bowl cut
- *                         into the shelf, glass conservatory on the south-east lawn    (tier 0 -> 1)
- *
- * plus the detached BUILDER'S WING islet off the south rim that carries the 24×24 Build Terrace.
- */
-const AX = -2; // promenade axis: plaza, grand stairs, aurora arch and the Builder's bridge
-const PLAZA = { x: AX, z: 4.5, r: 4.75 };
-const QUARRY = { x: 20.5, z: 0.5 };
-const FORGE = { x: 21.5, z: -9.5 };
-const DOME = { x: 16.5, z: 10.5 };
-const TOWER = { x: 11.5, z: -9 };
-const SUMMIT = { x: -3.4, z: -13.7 };
-const FOUNTAIN_POS = { x: 2.5, z: 13.25 };
-const EASEL_POS = { x: -10.25, z: 6.0 };
-const WATER_T0 = -0.5;
-const KEEL_MAX_DEPTH = 26;
-const SUMMIT_RISE = 6.5;
-/** East offset of the spring -> cascade -> lagoon water system. */
-const WX = 2.3;
-
-/** Builder's Wing: the Build Terrace grid origin is the single source of truth for this islet. */
-const WING = { x: TERRACE_CENTER.x, z: TERRACE_CENTER.z, half: 7.65, deck: (BUILD_GRID_X * BLOCK_SIZE) / 2 + U };
-const WING_BRIDGE = { z0: 14.75, z1: 17 };
-
-const PATHS: Poly[] = [
-  // Tier 0 promenade: plaza -> Builder's bridge, plaza -> lagoon footbridge -> conservatory door
-  [[AX, 8.1], [AX, 15.6]],
-  [[AX, 10.625], [6.0, 10.625]],
-  [[9.0, 10.625], [13.3, 10.5]],
-  // Plaza -> cozy sanctuary forecourt, with a short spur up to the easel dais
-  [[-4.5, 7.0], [-7.4, 9.6], [-10.0, 10.9]],
-  [[-8.4, 10.1], [-9.6, 7.9]],
-  // Plaza -> grand stairs
-  [[AX, 0.9], [AX, -0.1]],
-  // Lagoon shore -> east stairs, conservatory -> stepping stones
-  [[11.6, -0.4], [13.4, 0.6], [14.25, 0.4]],
-  [[15.2, 7.4], [15.0, 6.9]],
-  // Tier 1 terrace walk: landing, cascade footbridge, tower door, market, forge yard
-  [[AX, -3.4], [AX, -5.8]],
-  [[AX, -4.4], [2.0, -4.5], [4.75, -4.4]],
-  [[7.25, -4.4], [9.6, -5.2], [11.5, -6.6]],
-  [[9.6, -5.2], [14.25, -4.3], [14.25, -3.6]],
-  [[14.25, -4.3], [17.6, -4.9], [19.4, -5.4]],
-  // Tier 2 summit overlook walk
-  [[AX, -9.2], [AX, -10.6], [1.6, -12.5], [3.9, -12.5]],
-];
-
-const CH_A: Poly = [[3.2 + WX, -8.6], [3.3 + WX, -7.1]];
-const CH_B: Poly = [[3.3 + WX, -4.85], [3.5 + WX, -2.5]];
-const CH_C: Poly = [[3.5 + WX, -0.25], [4.4 + WX, 1.0], [5.6 + WX, 1.9]];
-const CH_S: Poly = [[7.6, 8.8], [7.3, 12.0], [7.0, 17.0]];
-const CH_E: Poly = [[13.0, 4.6], [16.5, 5.9], [25.0, 5.9]];
-
-/** Inside-positive rounded-square field of the detached Builder's Wing islet. */
-function wingField(x: number, z: number): number {
-  const dx = Math.abs(x - WING.x) / WING.half;
-  const dz = Math.abs(z - WING.z) / WING.half;
-  if (dx > 1.4 || dz > 1.4) return -9;
-  const sq = Math.pow(dx * dx * dx * dx + dz * dz * dz * dz, 0.25);
-  const chunk = (hash2(Math.floor(x / 0.75) + 190, Math.floor(z / 0.75) + 140) - 0.5) * 0.35;
-  return Math.min(z - 16.75, (1 - sq) * WING.half + chunk);
+interface IslandBodySpec {
+  readonly id: string;
+  readonly arenaIndex: number | null;
+  readonly name: string;
+  readonly cx: number;
+  readonly cz: number;
+  readonly rx: number;
+  readonly rz: number;
+  readonly y: number;
+  readonly keel: number;
 }
 
-function mainOutlineField(x: number, z: number): number {
-  let f = ell(x, z, 0, 1, 15.8, 12.9);
-  f = smax(f, ell(x, z, -16.1, 5.5, 10.4, 9.0), 1.4); // west cozy sanctuary wing
-  f = smax(f, ell(x, z, 17.5, -5, 11.2, 11.0), 1.4); // east adventure ridge
-  f = smax(f, ell(x, z, 16.0, 9.7, 8.2, 7.0), 1.4); // conservatory lawn
-  f = smax(f, ell(x, z, -1.5, -10, 11.5, 8.2), 1.4); // summit massif
-  f = smax(f, ell(x, z, -0.5, 10.6, 10.6, 5.8), 1.4); // south promenade
-  const n = (vnoise2(x * 0.45 + 11.3, z * 0.45 + 7.9) - 0.5) * 1.1;
-  const chunk = (hash2(Math.floor(x / 0.75) + 90, Math.floor(z / 0.75) + 40) - 0.5) * 0.4;
-  return f + n + chunk;
+const ISLAND_BODIES: readonly IslandBodySpec[] = [
+  { id: 'sanctuary',     arenaIndex: 0,    name: 'Central Sanctuary',        cx: 0,   cz: 0,   rx: 19, rz: 25, y: 0,            keel: 14 },
+  { id: 'anvil-forge',   arenaIndex: 1,    name: 'Anvil Forge Island',       cx: 44,  cz: -48, rx: 16, rz: 15, y: T_FORGE,      keel: 12 },
+  { id: 'frost-clock',   arenaIndex: 2,    name: 'Clocktower Market Island', cx: -44, cz: -49, rx: 16, rz: 16, y: T_TOWER,      keel: 13 },
+  { id: 'number-quarry', arenaIndex: 3,    name: 'Number-Block Quarry',      cx: 62,  cz: 2,   rx: 16, rz: 15, y: 0,            keel: 12 },
+  { id: 'insect-dome',   arenaIndex: 4,    name: 'Firefly Snow-Dome Glade',  cx: 43,  cz: 50,  rx: 16, rz: 16, y: 0,            keel: 11 },
+  { id: 'cozy-cabin',    arenaIndex: 5,    name: 'Lakeside Cozy Cabin',      cx: -48, cz: 45,  rx: 17, rz: 16, y: 0,            keel: 12 },
+  { id: 'crown-vault',   arenaIndex: null, name: 'Far North Crown Vault',    cx: 0,   cz: -80, rx: 11, rz: 11, y: T_BRIDGEHEAD, keel: 11 },
+] as const;
+
+interface ArchBridgeSpec {
+  readonly id: string;
+  readonly toIsland: string;
+  readonly ax: number;
+  readonly az: number;
+  readonly ay: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly by: number;
+  readonly arch: number;
+  readonly width: number;
+  readonly lanternColor: number;
+}
+
+const ARCH_BRIDGES: readonly ArchBridgeSpec[] = [
+  { id: 'bridge-forge',      toIsland: 'anvil-forge',   ax: 13,  az: -13, ay: 0, bx: 35,  bz: -39, by: T_FORGE, arch: 0.75, width: 4.0, lanternColor: PAL.emberHot },
+  { id: 'bridge-clocktower', toIsland: 'frost-clock',   ax: -13, az: -13, ay: 0, bx: -35, bz: -39, by: T_TOWER, arch: 0.75, width: 4.0, lanternColor: PAL.warmGlow },
+  { id: 'bridge-quarry',     toIsland: 'number-quarry', ax: 16,  az: 1,   ay: 0, bx: 50,  bz: 2,   by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.crystalPale },
+  { id: 'bridge-dome',       toIsland: 'insect-dome',   ax: 12,  az: 16,  ay: 0, bx: 35,  bz: 41,  by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.mint },
+  { id: 'bridge-cabin',      toIsland: 'cozy-cabin',    ax: -12, az: 15,  ay: 0, bx: -38, bz: 36,  by: 0,       arch: 1.25, width: 4.0, lanternColor: PAL.roseLight },
+] as const;
+
+const PLAZA = { x: 0, z: -3, r: 5.0 };
+const SPAWN = { x: 3.0, y: 0, z: 4.4 };
+const FORGE = { x: 44, z: -50 };
+const TOWER = { x: -47, z: -52 };
+const QUARRY = { x: 62, z: 2 };
+const DOME = { x: 46.5, z: 48.5 };
+const EASEL_POS = { x: -42.5, z: 42.5 };
+const FOUNTAIN_POS = { x: -11.0, z: 2.0 };
+const PIPS_YARD_DECK = (BUILD_GRID_X * BLOCK_SIZE) / 2; // 6.0u half-width around TERRACE_CENTER
+
+// Pond & waterfall anchors on SE Snow-Dome Glade and SW Lakeside Cozy Cabin islands
+const POND_SE = { x: 38.0, z: 53.5, rx: 4.1, rz: 3.3 };
+const POND_SW = { x: -41.0, z: 51.5, rx: 4.1, rz: 3.2 };
+const STREAM_SE: Poly = [[39.0, 56.2], [41.5, 59.5], [43.0, 66.0]];
+const STREAM_SW: Poly = [[-42.0, 54.0], [-43.5, 57.5], [-44.5, 63.0]];
+
+// Elevated Crystal-Wing Glide Overlook ledges (Clocktower SE rim & Forge SW rim)
+const GLIDE_LEDGES = [
+  { x: -34.5, y: T_TOWER, z: -43.0, dx: 0.72, dz: 0.7, color: PAL.gold },
+  { x: 34.5,  y: T_FORGE, z: -43.5, dx: -0.72, dz: 0.7, color: PAL.crystalPale },
+] as const;
+
+/** Exported single source of truth for every island, bridge, hub, and harvest anchor. */
+export const ARCHIPELAGO_ANCHORS: ArchipelagoAnchors = {
+  spawn: new THREE.Vector3(SPAWN.x, SPAWN.y, SPAWN.z),
+  plaza: new THREE.Vector3(PLAZA.x, 0, PLAZA.z),
+  pipsYard: TERRACE_CENTER.clone(),
+  vault: new THREE.Vector3(0, T_BRIDGEHEAD + U, -80),
+  islands: ISLAND_BODIES.map((b): ArchipelagoIslandAnchor => ({
+    id: b.id,
+    arenaIndex: b.arenaIndex,
+    name: b.name,
+    center: new THREE.Vector3(b.cx, b.y, b.cz),
+    rx: b.rx,
+    rz: b.rz,
+    elevation: b.y,
+  })),
+  bridges: ARCH_BRIDGES.map((br): ArchipelagoBridgeAnchor => ({
+    id: br.id,
+    toIsland: br.toIsland,
+    start: new THREE.Vector3(br.ax, br.ay, br.az),
+    end: new THREE.Vector3(br.bx, br.by, br.bz),
+    arch: br.arch,
+    width: br.width,
+  })),
+  harvestSites: [
+    // Five rich nodes ringing Pip's Yard & Sanctuary outer lawn (node 0 = amethyst geode right outside Pip's Yard West Gate!)
+    { x: TERRACE_CENTER.x - 6.8, z: TERRACE_CENTER.z + 1.55, kind: 'geode' },
+    { x: TERRACE_CENTER.x + 8.2, z: TERRACE_CENTER.z - 4.0, kind: 'vein' },
+    { x: TERRACE_CENTER.x - 8.5, z: TERRACE_CENTER.z + 4.5, kind: 'log' },
+    { x: TERRACE_CENTER.x + 8.2, z: TERRACE_CENTER.z + 3.5, kind: 'geode' },
+    { x: TERRACE_CENTER.x + 9.5, z: -7.0, kind: 'log' },
+    // Three glowing canyon geodes & veins lining Number-Block Quarry Island!
+    { x: QUARRY.x - 6.0, z: QUARRY.z - 5.5, kind: 'geode' },
+    { x: QUARRY.x + 6.5, z: QUARRY.z - 4.5, kind: 'vein' },
+    { x: QUARRY.x + 5.5, z: QUARRY.z + 5.5, kind: 'geode' },
+  ],
+};
+
+const PATHS: Poly[] = [
+  // Central Sanctuary spokes: Plaza -> Pip's Yard gate, Plaza -> Grand North Stairs, Plaza -> all 5 bridgeheads
+  [[0, -11.0], [0, 9.25]],
+  [[PLAZA.x, PLAZA.z], [13.0, -13.0]],
+  [[PLAZA.x, PLAZA.z], [-13.0, -13.0]],
+  [[PLAZA.x, PLAZA.z], [16.0, 1.0]],
+  [[0, 7.5], [12.0, 16.0]],
+  [[0, 7.5], [-12.0, 15.0]],
+  [[-4.5, -1.0], [-10.0, 2.0]],
+  // Anvil Forge Island walk
+  [[35.0, -39.0], [43.5, -45.5], [44.0, -49.0]],
+  [[35.0, -39.0], [34.5, -43.5]],
+  // Clocktower Market Island walk
+  [[-35.0, -39.0], [-44.5, -47.0], [-47.0, -49.5]],
+  [[-35.0, -39.0], [-34.5, -43.0]],
+  // Number-Block Quarry canyon entry walk
+  [[50.0, 2.0], [58.5, 2.0]],
+  // Firefly Snow-Dome Glade walk (dry path north-east of pond)
+  [[35.0, 41.0], [41.0, 46.5], [43.5, 48.5]],
+  // Lakeside Cozy Cabin walk
+  [[-38.0, 36.0], [-43.5, 42.5], [-51.0, 44.5]],
+];
+
+/** Inside-positive outline field of island `b` (organic sculpted snow cliff edge). */
+function islandField(x: number, z: number, b: IslandBodySpec): number {
+  const dx = x - b.cx;
+  const dz = z - b.cz;
+  if (Math.abs(dx) > b.rx + 3 || Math.abs(dz) > b.rz + 3) return -99;
+  const f = ell(x, z, b.cx, b.cz, b.rx, b.rz);
+  const n = (vnoise2(x * 0.19 + b.cx * 0.13 + 11.3, z * 0.19 + b.cz * 0.17 + 7.9) - 0.5) * 1.45;
+  return f + n;
+}
+
+/** Returns the dominant island body containing (x, z) and its inside-positive edge distance. */
+function nearestIsland(x: number, z: number): { body: IslandBodySpec | null; edge: number } {
+  let bestBody: IslandBodySpec | null = null;
+  let bestEdge = -99;
+  for (let i = 0; i < ISLAND_BODIES.length; i++) {
+    const b = ISLAND_BODIES[i];
+    const e = islandField(x, z, b);
+    if (e > bestEdge) {
+      bestEdge = e;
+      bestBody = b;
+    }
+  }
+  return { body: bestEdge > 0 ? bestBody : null, edge: bestEdge };
 }
 
 function outlineField(x: number, z: number): number {
-  return Math.max(mainOutlineField(x, z), wingField(x, z));
+  return nearestIsland(x, z).edge;
 }
 
 interface WaterHit {
@@ -308,30 +382,24 @@ interface WaterHit {
   deep: number;
 }
 
-/** Water membership; `grow` widens every body (used to find banks). */
+/** Water membership on SE Snow-Dome Glade & SW Cozy Cabin frozen ponds + rim outlets. */
 function waterAt(x: number, z: number, grow: number): WaterHit | null {
-  if (z > 16.75) return null; // the Builder's Wing is dry
-  // Upper crystal spring on tier 2
-  const sr = Math.hypot(x - 3.2 - WX, z + 9.7);
-  if (sr < 1.4 + grow) return { level: T2 - 0.5, deep: sr < 0.8 ? 1 : 0 };
-  if (polyDist(x, z, CH_A) < 0.5 + grow) return { level: T2 - 0.5, deep: 0 };
-  // Stepped cascade tier 2 -> tier 1
-  if (x >= 2.8 + WX - grow && x < 3.8 + WX + grow && z >= -7.1 && z < -4.85) {
-    return { level: T2 - 0.5 - (Math.floor((z + 7.1) / 0.75) + 1), deep: 0 };
+  // SE Firefly Snow-Dome Glade frozen pond & rim outlet
+  if (x > 26 && z > 36) {
+    const lf =
+      ell(x, z, POND_SE.x, POND_SE.z, POND_SE.rx, POND_SE.rz) +
+      (vnoise2(x * 0.65 + 70.2, z * 0.65 + 90.6) - 0.5) * 0.45;
+    if (lf > -grow) return { level: WATER_T0, deep: Math.min(2, Math.max(0, Math.floor(lf / 0.9))) };
+    if (polyDist(x, z, STREAM_SE) < 0.75 + grow) return { level: WATER_T0, deep: 0 };
   }
-  if (polyDist(x, z, CH_B) < 0.5 + grow) return { level: T1 - 0.5, deep: 0 };
-  // Stepped cascade tier 1 -> lagoon level
-  if (x >= 3.0 + WX - grow && x < 4.0 + WX + grow && z >= -2.5 && z < -0.25) {
-    return { level: T1 - 0.5 - (Math.floor((z + 2.5) / 0.75) + 1), deep: 0 };
+  // SW Lakeside Cozy Cabin frozen pond & rim outlet
+  if (x < -28 && z > 36) {
+    const lf =
+      ell(x, z, POND_SW.x, POND_SW.z, POND_SW.rx, POND_SW.rz) +
+      (vnoise2(x * 0.65 + 19.4, z * 0.65 + 43.1) - 0.5) * 0.45;
+    if (lf > -grow) return { level: WATER_T0, deep: Math.min(2, Math.max(0, Math.floor(lf / 0.9))) };
+    if (polyDist(x, z, STREAM_SW) < 0.75 + grow) return { level: WATER_T0, deep: 0 };
   }
-  if (polyDist(x, z, CH_C) < 0.5 + grow) return { level: WATER_T0, deep: 0 };
-  // Expanded ice-turquoise cove lagoon: a broad basin plus a southern outlet pool
-  const lf =
-    smax(ell(x, z, 9, 3.6, 4.4, 3.5), ell(x, z, 8, 7.2, 2.6, 2.3), 0.8) +
-    (vnoise2(x * 0.9 + 70.2, z * 0.9 + 90.6) - 0.5) * 0.5;
-  if (lf > -grow) return { level: WATER_T0, deep: Math.min(3, Math.max(0, Math.floor(lf / 0.55))) };
-  if (polyDist(x, z, CH_S) < 0.625 + grow) return { level: WATER_T0, deep: 0 };
-  if (polyDist(x, z, CH_E) < 0.625 + grow) return { level: WATER_T0, deep: 0 };
   return null;
 }
 
@@ -351,29 +419,9 @@ function inRect(x: number, z: number, x0: number, x1: number, z0: number, z1: nu
   return x >= x0 && x < x1 && z >= z0 && z < z1;
 }
 
-/** Semicircular cobbled forecourt in front of the cabin porch (the "snowy porch plaza"). */
+/** Semicircular cobbled forecourt in front of the Cozy Cabin porch. */
 function inForecourt(x: number, z: number): boolean {
-  return z >= 7 && ell(x, z, -15.5, 8.5, 6.75, 3.8) > 0;
-}
-
-/** Built-up ground that must stay verified-flat: no broken ledges, talus or drift mounds. */
-function isCalmGround(x: number, z: number, pathD: number, qr: number): boolean {
-  return (
-    pathD < 1.35 ||
-    qr < 5 ||
-    ell(x, z, FORGE.x + 0.8, FORGE.z + 1.5, 6.4, 5.6) > 0 ||
-    Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 1.4 ||
-    inRect(x, z, WX + 1.8, WX + 5.2, -11.5, 1.2) || // spring, cascades & channel
-    inRect(x, z, 8.8, 18.4, -12.4, -4.4) || // clocktower + market
-    inRect(x, z, AX - 4.0, AX + 4.0, -10.6, 1.0) || // grand stairs + aurora arch
-    inRect(x, z, -0.5, 4.5, -14.3, -10.9) || // summit stairs
-    inRect(x, z, -22.9, -6.9, 0, 12.7) || // cabin, forecourt + easel dais
-    Math.hypot(x - DOME.x, z - DOME.z) < 4.6 ||
-    Math.hypot(x - FOUNTAIN_POS.x, z - FOUNTAIN_POS.z) < 2.7 ||
-    inRect(x, z, 12.5, 16.0, -4.3, 0.6) || // east stairs
-    inRect(x, z, -10.9, -5.9, -3.1, 1.9) || // snowman glade
-    ell(x, z, 9, 4.6, 6.2, 5.6) > 0 // lagoon shore
-  );
+  return z >= 42.0 && ell(x, z, -50.5, 44.5, 7.5, 4.2) > 0;
 }
 
 interface Surf {
@@ -383,162 +431,82 @@ interface Surf {
   deep: number;
 }
 
-function stairRise(climbed: number, rise: number): number {
-  return clamp(Math.ceil(climbed / U - 1e-6) * U, 0, rise);
-}
-
-/** Analytic top surface (world units) for any column of the main island. */
+/** Analytic top surface (world units, integer 1.0u terrain elevations) for any archipelago column. */
 function surfaceAt(x: number, z: number): Surf {
-  // Builder's Wing: one dead-flat snow shelf carrying the stone-trimmed Build Terrace pad
-  if (z > 16.75 && wingField(x, z) > 0) {
-    const m = Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z));
-    return { h: 0, kind: m < WING.deck + 0.75 ? K_PAD : K_SNOW, water: NaN, deep: 0 };
-  }
+  const { body } = nearestIsland(x, z);
+  if (!body) return { h: 0, kind: K_SNOW, water: NaN, deep: 0 };
 
-  const nz = (vnoise2(x * 0.5 + 3.1, z * 0.5 + 9.7) - 0.5) * 0.9;
-  const hb = hash2(Math.floor(x / 0.75), Math.floor(z / 0.75));
-  // Tier 1: the long north terrace + the east ridge shelf (market, forge yard, quarry rim)
-  const t1 = smax(ell(x, z, 1.5, -8.8, 15.5, 7.0), ell(x, z, 18.5, -6.5, 8.5, 7.5), 1) + nz;
-  // Tier 2: summit overlook + the spring shoulder that feeds the cascade
-  const t2 = smax(ell(x, z, -1.5, -11.5, 8.5, 5.2), ell(x, z, 3.2 + WX - 0.3, -10, 3.6, 3.1), 1) + nz * 0.8;
-  const t3 = ell(x, z, -2.5, -13.3, 4.5, 3.1) + nz * 0.6;
-
-  let h = 0;
+  let h = body.y;
   let kind = K_SNOW;
-  if (t1 > 0) h = T1;
-  if (t2 > 0) h = T2;
-  if (t3 > 0) h = T3;
 
-  let pathD = Infinity;
-  for (const p of PATHS) {
-    const d = polyDist(x, z, p);
-    if (d < pathD) pathD = d;
-  }
-  const qr = Math.hypot(x - QUARRY.x, z - QUARRY.z);
-  const forgeNotch = ell(x, z, FORGE.x, FORGE.z, 3.0, 2.5);
-
-  // Broken ledges & talus keep the tier cliffs sculpted instead of ruler-straight,
-  // except around landmarks, stairs, water and footpaths which stay verified-flat.
-  const calm = isCalmGround(x, z, pathD, qr);
-  if (!calm) {
-    if (h === T1 && t1 < 0.75 && hb > 0.6) h = T1 - 0.75;
-    else if (h === 0 && t1 > -0.75 && hb > 0.68) h = 0.75;
-    else if (h === T2 && t2 < 0.75 && hb > 0.6) h = T2 - 0.75;
-    else if (h === T1 && t2 > -0.75 && hb > 0.68) h = T1 + 0.75;
-    else if (h === T3 && t3 < 0.6 && hb > 0.58) h = T3 - 1;
-    else if (h === T2 && t3 > -0.75 && hb > 0.64) h = T2 + 1;
-  }
-  if (h >= T3 - 1 && t3 > 0) {
-    // Stepped summit crag climbing to a true mountain peak
-    const c = Math.max(0, 1 - Math.hypot(x - SUMMIT.x, (z - SUMMIT.z) * 1.15) / 2.7);
-    const ledge = c > 0.08 && c < 0.85 && hb > 0.62 ? 0.5 : 0;
-    h += Math.floor((Math.pow(c, 1.25) * SUMMIT_RISE + ledge) / 0.5) * 0.5;
-  }
-
-  // Forge geode bay + smithy yard: a flagged apron on the tier 1 ridge shelf
-  if (forgeNotch > 0 || ell(x, z, FORGE.x + 1.4, FORGE.z + 3.0, 5.2, 2.9) > 0) {
-    h = T1;
-    kind = K_YARD;
-  }
-
-  // Number-Block Quarry: stepped excavation bowl carved into the east shelf
-  if (qr < 3.75 && t2 <= 0) {
-    if (h > 0) h = Math.min(h, 0.75 * clamp(Math.floor((qr - 0.75) / 0.75), 0, 3));
-    kind = K_QUARRY;
-  }
-
-  // Carved stairs with stone curbs. Grand stairs climb the promenade axis: plaza -> tier 1 -> tier 2.
-  if (z >= -3.25 && z < -0.25 && x >= AX - 2.0 && x < AX + 2.0) {
-    const sh = stairRise(-0.25 - z, T1);
-    if (x >= AX - 1.75 && x < AX + 1.75) {
-      h = sh;
-      kind = K_STAIR;
-    } else {
-      h = sh + 0.25;
-      kind = K_CURB;
+  if (body.id === 'sanctuary') {
+    // North Bridgehead plateau (y = 4) launching the 5-Span Rainbow Bridge due North
+    if (inRect(x, z, -6.5, 6.5, -25.5, -18.5)) {
+      h = T_BRIDGEHEAD;
+      kind = Math.abs(x) < 3.5 ? K_PATH : K_SNOW;
+    } else if (Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z)) <= PIPS_YARD_DECK + 0.75) {
+      h = 0;
+      kind = K_PAD;
+    } else if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r) {
+      h = 0;
+      kind = K_PLAZA;
     }
-  }
-  if (z >= -9.0 && z < -6.0 && x >= AX - 2.0 && x < AX + 2.0) {
-    const sh = T1 + stairRise(-6.0 - z, T2 - T1);
-    if (x >= AX - 1.75 && x < AX + 1.75) {
-      h = sh;
-      kind = K_STAIR;
-    } else {
-      h = sh + 0.25;
-      kind = K_CURB;
+  } else if (body.id === 'anvil-forge') {
+    if (ell(x, z, FORGE.x + 0.8, FORGE.z + 2.5, 6.0, 4.5) > 0) {
+      kind = K_YARD;
     }
-  }
-  // Summit stairs: tier 2 overlook -> crag shelf
-  if (x >= 0.25 && x < 3.75 && z >= -13.5 && z < -11.5) {
-    const sh = T2 + stairRise(3.75 - x, T3 - T2);
-    if (z >= -13.25 && z < -11.75) {
-      h = sh;
-      kind = K_STAIR;
-    } else {
-      h = sh + 0.25;
-      kind = K_CURB;
+  } else if (body.id === 'frost-clock') {
+    if (inRect(x, z, TOWER.x - 3.5, TOWER.x + 8.5, TOWER.z - 2.5, TOWER.z + 6.0)) {
+      kind = K_PATH;
     }
-  }
-  // East stairs: lagoon shore -> market shelf
-  if (z >= -3.5 && z < -0.5 && x >= 13.0 && x < 15.5) {
-    const sh = stairRise(-0.5 - z, T1);
-    if (x >= 13.25 && x < 15.25) {
-      h = sh;
-      kind = K_STAIR;
+  } else if (body.id === 'number-quarry') {
+    // Crystalline quarry canyon: flat y = 0 excavation floor + open west mouth; y = 3..4 canyon rim walls on N/E/S
+    const qr = Math.hypot(x - QUARRY.x, z - QUARRY.z);
+    const inMouth = x < QUARRY.x - 4.0 && z > QUARRY.z - 4.5 && z < QUARRY.z + 4.5;
+    if (qr < 9.5 || inMouth) {
+      h = 0;
+      kind = qr < 7.5 ? K_QUARRY : K_SNOW;
     } else {
-      h = sh + 0.25;
-      kind = K_CURB;
+      const rimDepth = qr - 9.5;
+      h = rimDepth > 2.8 ? 4 : 3;
+      kind = K_QUARRY;
     }
+  } else if (body.id === 'insect-dome') {
+    // Sheltered NE pine bluff (y = 2) overlooking the Snow-Dome & frozen pond
+    if (ell(x, z, 50.5, 42.5, 5.5, 4.5) > 0 && Math.hypot(x - DOME.x, z - DOME.z) > 4.6) {
+      h = 2;
+    }
+  } else if (body.id === 'cozy-cabin') {
+    // Sheltered west snow-pine ridge behind the Cozy Cabin
+    if (ell(x, z, -59.5, 41.0, 5.0, 6.5) > 0 && x < -55.5) {
+      h = 2;
+    } else if (inForecourt(x, z)) {
+      kind = K_PATH;
+    }
+  } else if (body.id === 'crown-vault') {
+    h = T_BRIDGEHEAD;
+    kind = Math.hypot(x, z + 80) < 4.5 ? K_PLAZA : K_SNOW;
   }
 
-  // Stone-trimmed terrace parapets (market shelf + summit overlook)
-  if (kind === K_SNOW && h === T1 && t1 > 0 && t1 < 0.34 && x > 0.4 && x < 13 && z > -6) {
-    h = T1 + 0.5;
-    kind = K_PARAPET;
-  }
-  if (kind === K_SNOW && h === T2 && t2 > 0 && t2 < 0.34 && x > -8 && x < 3.6 && z > -9.6) {
-    h = T2 + 0.5;
-    kind = K_PARAPET;
-  }
-
-  // Sculpted wind-drift mounds across the wild snow (built-up ground stays verified-flat)
-  if (kind === K_SNOW && !calm && (h === 0 || h === T1 || h === T2 || h === T3) && treeAllowed(x, z)) {
-    const dn = vnoise2(x * 0.55 + 31.7, z * 0.55 + 12.9);
-    if (dn > 0.82) h += 0.75;
-    else if (dn > 0.68) h += 0.5;
-    else if (dn > 0.52) h += 0.25;
-  }
-
-  // Level the crag's last approach at both LODs so the landing joins the summit.
-  if (inRect(x, z, -7.5, -5.5, -14.75, -12)) {
-    h = T3;
-    kind = K_PATH;
-  }
-
-  // Water system
+  // Water bodies on SE Snow-Dome Glade & SW Cozy Cabin islands
   const w = waterAt(x, z, 0);
   if (w) {
     return { h: w.level, kind: K_BED, water: w.level, deep: w.deep };
   }
-  const near = waterAt(x, z, 0.3);
-  if (near) {
-    if (kind === K_SNOW || kind === K_PATH || kind === K_PARAPET) {
-      // Cascade cheek walls ride half a block above the falling water.
-      const onCascade =
-        (z >= -7.1 && z < -4.85 && x > 2.3 + WX && x < 4.3 + WX) ||
-        (z >= -2.5 && z < -0.25 && x > 2.5 + WX && x < 4.5 + WX);
-      if (onCascade) h = near.level + 0.5;
-      else if (kind === K_PARAPET) h -= 0.5;
-      kind = K_BANK;
-    }
-    return { h, kind, water: NaN, deep: 0 };
+  const near = waterAt(x, z, 0.8);
+  if (near && kind === K_SNOW && h === 0) {
+    return { h: 0, kind: K_BANK, water: NaN, deep: 0 };
   }
 
   if (kind === K_SNOW) {
-    if (h === 0 && Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r) kind = K_PLAZA;
-    else if (h === 0 && inForecourt(x, z)) kind = K_PATH;
-    else if (pathD < 0.85) kind = K_PATH;
+    for (let i = 0; i < PATHS.length; i++) {
+      if (polyDist(x, z, PATHS[i]) < 1.15) {
+        kind = K_PATH;
+        break;
+      }
+    }
   }
+
   return { h, kind, water: NaN, deep: 0 };
 }
 
@@ -549,21 +517,19 @@ interface KeelFang {
   len: number;
 }
 
-const FANG_CELL = 2.0;
+const FANG_CELL = 4.0;
 
-/** Deterministic stalactite fang (or none) seeded in one lattice cell beneath the keel. */
+/** Deterministic stalactite fang seeded beneath island keels. */
 function keelFangAt(ix: number, iz: number): KeelFang | null {
-  // Fewer, bolder fangs: each one reads as a deliberate plunging stalactite, never a fringe of noise
-  if (hash2(ix * 7 + 3, iz * 13 + 5) < 0.5) return null;
+  if (hash2(ix * 7 + 3, iz * 13 + 5) < 0.56) return null;
   return {
-    x: (ix + 0.2 + 0.6 * hash2(ix + 91, iz + 47)) * FANG_CELL,
-    z: (iz + 0.2 + 0.6 * hash2(ix + 17, iz + 63)) * FANG_CELL,
-    r: 1.1 + 1.1 * hash2(ix + 11, iz + 71),
-    len: 3.5 + 8 * Math.pow(hash2(ix + 29, iz + 3), 1.25),
+    x: (ix + 0.25 + 0.5 * hash2(ix + 91, iz + 47)) * FANG_CELL,
+    z: (iz + 0.25 + 0.5 * hash2(ix + 17, iz + 63)) * FANG_CELL,
+    r: 1.8 + 1.4 * hash2(ix + 11, iz + 71),
+    len: 3.0 + 6.5 * Math.pow(hash2(ix + 29, iz + 3), 1.2),
   };
 }
 
-/** Extra plunge from the nearest dripping stone fang (tapered, never a thin rod). */
 function keelFangDepth(x: number, z: number): number {
   const ix = Math.floor(x / FANG_CELL);
   const iz = Math.floor(z / FANG_CELL);
@@ -574,92 +540,66 @@ function keelFangDepth(x: number, z: number): number {
       if (!f) continue;
       const dist = Math.hypot(x - f.x, z - f.z);
       if (dist >= f.r) continue;
-      best = Math.max(best, f.len * Math.pow(1 - dist / f.r, 0.7));
+      best = Math.max(best, f.len * Math.pow(1 - dist / f.r, 0.75));
     }
   }
   return best;
 }
 
-function keelDepth(x: number, z: number, edge: number, rough = true): number {
+function keelDepth(x: number, z: number, edge: number, body: IslandBodySpec, rough = true): number {
   const e = Math.max(0, edge);
-  if (z > 16.75 && wingField(x, z) > 0) {
-    // Builder's Wing: a compact amethyst keel with one central plunge
-    const r2 = (x - WING.x) ** 2 + (z - WING.z) ** 2;
-    const chunk = hash2(Math.floor(x / 1.5) + 331, Math.floor(z / 1.5) + 217);
-    return Math.max(0.75, 1.0 + 2.1 * Math.min(e, 3.4) + 4.5 * Math.exp(-r2 / 7) + (chunk - 0.5) * 1.5 * Math.min(1, e));
+  const rx = Math.max(1, body.rx * 0.65);
+  const rz = Math.max(1, body.rz * 0.65);
+  const r2 = ((x - body.cx) / rx) ** 2 + ((z - body.cz) / rz) ** 2;
+  let d = 1.5 + 1.8 * Math.min(e, 4.5) + body.keel * Math.exp(-r2 * 1.15);
+  if (rough) {
+    const hb = hash2(Math.floor(x / 2) + 300, Math.floor(z / 2) + 200);
+    d += (hb - 0.45) * (1.0 + 0.08 * d);
+    d += keelFangDepth(x, z) * Math.min(1, Math.max(0, e - 1.2) / 3.0);
   }
-  let d = 1.0 + 2.6 * Math.min(e, 4.2);
-  // One great plunging heart plus a hanging lobe beneath every wing: an inverted mountain range
-  d += 12.5 * Math.exp(-(x ** 2 + (z + 1) ** 2) / 70);
-  d += 7.5 * Math.exp(-((x - 16) ** 2 + (z + 4.5) ** 2) / 30);
-  d += 7.0 * Math.exp(-((x + 15.5) ** 2 + (z - 5.5) ** 2) / 28);
-  d += 6.5 * Math.exp(-((x + 1.5) ** 2 + (z + 11.5) ** 2) / 22);
-  d += 5.5 * Math.exp(-((x - 14.5) ** 2 + (z - 9) ** 2) / 16);
-  d += 4.0 * Math.exp(-((x + 1) ** 2 + (z - 10.5) ** 2) / 14);
-  const hb = hash2(Math.floor(x / 0.75) + 300, Math.floor(z / 0.75) + 200);
-  const hb2 = hash2(Math.floor(x / 1.5) + 31, Math.floor(z / 1.5) + 17);
-  if (rough) d += (hb - 0.45) * (0.5 + 0.1 * d) + (hb2 - 0.5) * 1.4 * Math.min(1, e / 1.5);
-  d += keelFangDepth(x, z) * Math.min(1, Math.max(0, e - 0.7) / 2.2);
-  return Math.min(KEEL_MAX_DEPTH, Math.max(0.75, d));
+  return Math.min(KEEL_MAX_DEPTH, Math.max(2.0, d));
 }
 
 // ---------------------------------------------------------------------------
 // HEIGHT-BANDED STRATA (strictly by elevation)
 // ---------------------------------------------------------------------------
-/** Three-tone masonry pick (no half-step mixes): mostly body stone with deliberate light + shadow blocks. */
 function stoneTone(base: number, light: number, dark: number, h: number): number {
   return h < 0.6 ? base : h < 0.82 ? light : dark;
 }
 
-/**
- * Layered strata, strictly by (gently warped) elevation. Every stratum reads top-down as:
- * a pale sunlit ledge course, the body masonry, then a crisp shadow seam above the next stratum.
- * Stones are 2 cells long; the deep keel uses double-height courses so it reads as great blocks.
- */
 function strataColor(gx: number, gy: number, gz: number, ultra: boolean): number {
   const x = gx * U;
   const z = gz * U;
   if (!ultra) {
-    // Tablet Cozy: five clean flat bands (no warp, no seam courses) so the keel merges into big slabs
     const yc = (gy + 0.5) * U;
-    return yc > 6.15 ? PAL.frost : yc > -1.65 ? PAL.cream : yc > -7.85 ? PAL.slate : yc > -15.85 ? PAL.ameth : PAL.indigo;
+    return yc > 4.5 ? PAL.frost : yc > -1.8 ? PAL.cream : yc > -7.2 ? PAL.slate : yc > -14.0 ? PAL.ameth : PAL.indigo;
   }
-  const y = (gy + 0.5) * U + 0.55 * Math.sin(x * 0.42 + z * 0.31) + 0.3 * Math.sin(x * 0.9 - z * 0.7);
-  const deep = y <= -15.85;
-  const course = deep ? gy >> 1 : gy;
-  const off = (course & 1) * 2;
-  const h = ultra ? hash3(Math.floor((gx + off) / 2), course, Math.floor((gz + off) / 2)) : 0;
-  if (y > 6.4) return stoneTone(PAL.frost, PAL.snowShade, PAL.frostDark, h);
-  if (y > 6.15) return PAL.frostDark;
-  if (y > 5.65) return PAL.creamLight;
-  if (y > -1.4) return stoneTone(PAL.cream, PAL.creamLight, PAL.creamDark, h);
-  if (y > -1.65) return PAL.slateDark;
-  if (y > -2.15) return PAL.slateLight;
-  if (y > -7.6) return stoneTone(PAL.slate, PAL.slateLight, PAL.slateDark, h);
-  if (y > -7.85) return PAL.amethDark;
-  if (y > -8.6) return PAL.amethLight;
-  if (y > -15.6) return stoneTone(PAL.ameth, PAL.amethLight, PAL.amethDark, h);
-  if (y > -15.85) return PAL.indigoDark;
-  if (y > -16.6) return PAL.indigoLight;
+  const y = (gy + 0.5) * U + 0.55 * Math.sin(x * 0.25 + z * 0.22) + 0.28 * Math.sin(x * 0.6 - z * 0.5);
+  const course = gy >> 2;
+  const h = hash3((gx >> 2) + (course & 1), course, (gz >> 2) + (course & 1));
+  if (y > 4.6) return stoneTone(PAL.frost, PAL.snowShade, PAL.frostDark, h);
+  if (y > -1.5) return stoneTone(PAL.cream, PAL.creamLight, PAL.creamDark, h);
+  if (y > -7.2) return stoneTone(PAL.slate, PAL.slateLight, PAL.slateDark, h);
+  if (y > -14.0) return stoneTone(PAL.ameth, PAL.amethLight, PAL.amethDark, h);
   return stoneTone(PAL.indigo, PAL.indigoLight, PAL.indigoDark, h);
 }
 
-/** Coherent diagonal geode seams inside the amethyst / indigo keel (never single-voxel confetti). */
+/** Coherent diagonal geode seams inside the amethyst / indigo keel. */
 function keelVein(gx: number, gy: number, gz: number): number {
   const x = gx * U;
   const y = gy * U;
   const z = gz * U;
-  if (y > -6.5) return 0;
-  if (vnoise2(x * 0.22 + 40.5, z * 0.22 + 20.5) < 0.5) return 0;
-  const v = (x * 0.33 + y * 0.52 - z * 0.27) * 0.42;
+  if (y > -4.5) return 0;
+  if (vnoise2(x * 0.16 + 40.5, z * 0.16 + 20.5) < 0.52) return 0;
+  const v = (x * 0.24 + y * 0.44 - z * 0.22) * 0.36;
   const band = Math.abs(v - Math.floor(v) - 0.5);
-  if (band > 0.085) return 0;
-  if (band < 0.023) return PAL.iceCrystal;
-  return vnoise2(x * 0.3 + 5.5, y * 0.3 + 8.5) > 0.5 ? PAL.crystal : PAL.rose;
+  if (band > 0.08) return 0;
+  if (band < 0.024) return PAL.iceCrystal;
+  return vnoise2(x * 0.22 + 5.5, y * 0.22 + 8.5) > 0.5 ? PAL.crystal : PAL.rose;
 }
 
 // ---------------------------------------------------------------------------
-// TERRAIN SHELL GENERATOR
+// HOLLOW-SHELL 1.0u TERRAIN GENERATOR (surface + exposed cliff/keel faces only)
 // ---------------------------------------------------------------------------
 const NB4: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const NO_WATER = -30000;
@@ -698,65 +638,57 @@ function terrainSolid(t: Terrain, gx: number, gy: number, gz: number): boolean {
   return t.lip.has(cellKey(ci, k, cj));
 }
 
-function surfaceTopColor(kind: number, gx: number, gz: number, h: number, deep: number, ultra: boolean): number {
+function surfaceTopColor(kind: number, gx: number, gz: number, _h: number, deep: number, ultra: boolean): number {
   const x = (gx + 0.5) * U;
   const z = (gz + 0.5) * U;
   switch (kind) {
     case K_PATH: {
       if (!ultra) return PAL.cobble;
-      // Carved stepping-stone tiles: 3x3 stones with packed-snow joints
-      const mx = ((gx % 4) + 4) % 4;
-      const mz = ((gz % 4) + 4) % 4;
-      if (mx === 3 || mz === 3) return PAL.snowShade;
       return tone3(PAL.cobble, PAL.cobbleLight, PAL.cobbleDark, hash2(gx >> 2, gz >> 2));
     }
     case K_PAD:
-      // Bedding stone hidden beneath the Build Terrace deck and its trim ring (kept uniform so it merges)
       return PAL.cream;
     case K_PLAZA: {
       const r = Math.hypot(x - PLAZA.x, z - PLAZA.z);
-      const ring = Math.floor(r / 0.5);
-      if (ring === Math.floor(PLAZA.r / 0.5) - 1) return PAL.roseLight;
+      if (r > PLAZA.r - 1.1) return PAL.roseLight;
       if (!ultra) return PAL.cobble;
-      const a = Math.floor(((Math.atan2(z - PLAZA.z, x - PLAZA.x) + Math.PI) / (Math.PI * 2)) * (6 + ring * 4));
-      return (ring + a) % 2 === 0 ? PAL.cobble : PAL.cobbleLight;
+      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.cobble : PAL.cobbleLight;
     }
     case K_STAIR:
-      return Math.round(h / U) % 2 === 0 ? PAL.creamLight : PAL.cream;
+      return PAL.creamLight;
     case K_CURB:
       return PAL.creamDark;
     case K_PARAPET:
-      return hash2(Math.floor(x / 0.75) + 5, Math.floor(z / 0.75) + 9) > 0.45 ? PAL.snow : PAL.creamLight;
+      return PAL.creamLight;
     case K_QUARRY: {
       if (!ultra) return PAL.slateLight;
-      return ((gx >> 1) + (gz >> 1)) % 2 === 0 ? PAL.slateLight : PAL.slate;
+      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.slateLight : PAL.slate;
     }
     case K_YARD: {
       if (!ultra) return PAL.yard;
-      const mx = ((gx % 3) + 3) % 3;
-      const mz = ((gz % 3) + 3) % 3;
-      return mx === 2 || mz === 2 ? PAL.yardDark : PAL.yard;
+      return ((gx >> 2) + (gz >> 2)) % 2 === 0 ? PAL.yard : PAL.yardDark;
     }
     case K_BED:
       return deep >= 2 ? PAL.bedDeep : deep === 1 ? PAL.bed : PAL.ice;
     case K_BANK:
-      return hash2(Math.floor(x / 0.5) + 77, Math.floor(z / 0.5) + 33) > 0.5 ? PAL.ice : PAL.snow;
+      return hash2(Math.floor(x) + 77, Math.floor(z) + 33) > 0.5 ? PAL.ice : PAL.snow;
     default: {
-      // Wind-combed snow drifts: broad coherent streaks, never speckle
-      const streak = Math.sin(x * 0.85 + z * 0.4 + vnoise2(x * 0.3, z * 0.3) * 4);
-      return streak > 0.78 ? PAL.snowShade : PAL.snow;
+      if (!ultra) return PAL.snow;
+      const streak = Math.sin(x * 0.35 + z * 0.22 + vnoise2(x * 0.16, z * 0.16) * 3.2);
+      return streak > 0.72 ? PAL.snowShade : PAL.snow;
     }
   }
 }
 
 function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz: number) => boolean): Terrain {
   const ultra = lod === 'ultra';
-  const s = ultra ? 1 : 2;
-  const cu = s * U;
-  const minI = Math.floor(-28.5 / cu);
-  const maxI = Math.ceil(30.5 / cu);
-  const minJ = Math.floor(-20.5 / cu);
-  const maxJ = Math.ceil(30 / cu);
+  // True 1.0u hollow-shell terrain blocks (4x fine 0.25u voxel pitch) across the ~148u archipelago
+  const s = 4;
+  const cu = s * U; // 1.0 world unit per terrain block
+  const minI = -69;
+  const maxI = 82;
+  const minJ = -94;
+  const maxJ = 70;
   const w = maxI - minI + 1;
   const d = maxJ - minJ + 1;
   const t: Terrain = {
@@ -781,17 +713,17 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     for (let ci = minI; ci <= maxI; ci++) {
       const x = (ci + 0.5) * cu;
       const z = (cj + 0.5) * cu;
-      const edge = outlineField(x, z);
-      if (edge <= 0) continue;
+      const hit = nearestIsland(x, z);
+      if (!hit.body || hit.edge <= 0) continue;
       const idx = terrainIndex(t, ci, cj);
       const sf = surfaceAt(x, z);
       let topC = Math.round(sf.h / cu);
       if (!Number.isNaN(sf.water)) {
-        const wc = Math.round(sf.water / cu);
-        t.waterTop[idx] = wc;
-        topC = wc - 1 - sf.deep;
+        // Carve 1.0u pond basin; crisp 0.25u turquoise water slabs are sculpted directly in vb
+        t.waterTop[idx] = 0;
+        topC = -1;
       }
-      const botC = Math.min(topC - 2, Math.floor(-keelDepth(x, z, edge, ultra) / cu));
+      const botC = Math.min(topC - 2, Math.floor((hit.body.y - keelDepth(x, z, hit.edge, hit.body, ultra)) / cu));
       t.exists[idx] = 1;
       t.top[idx] = topC;
       t.bot[idx] = botC;
@@ -806,37 +738,37 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     const idx = terrainIndex(t, ci, cj);
     if (idx >= 0 && t.exists[idx] && k >= t.bot[idx] && k < t.top[idx]) return true;
     if (t.lip.has(cellKey(ci, k, cj))) return true;
-    return ultra ? propSolid(ci, k, cj) : false;
+    return ultra ? propSolid(ci * s + 1, k * s + 1, cj * s + 1) : false;
   };
-  // --- Overhanging snowdrift lips (computed first so AO + trimming can see them)
+
+  // Subtle snowdrift overhang lips along outer snow cliffs in Ultra mode
   const lipCells: [number, number, number][] = [];
-  for (let cj = minJ - 1; cj <= maxJ + 1; cj++) {
-    for (let ci = minI - 1; ci <= maxI + 1; ci++) {
-      const idx = terrainIndex(t, ci, cj);
-      const own = idx >= 0 && t.exists[idx] === 1;
-      if (own && (t.kind[idx] !== K_SNOW || t.waterTop[idx] !== NO_WATER)) continue;
-      const x = (ci + 0.5) * cu;
-      const z = (cj + 0.5) * cu;
-      const ln = vnoise2(x * 0.6 + 50.5, z * 0.6 + 80.5);
-      if (ln < 0.4) continue;
-      for (const [dx, dz] of NB4) {
-        const nIdx = terrainIndex(t, ci + dx, cj + dz);
-        if (nIdx < 0 || !t.exists[nIdx] || t.kind[nIdx] !== K_SNOW) continue;
-        const nt = t.top[nIdx];
-        if (own && nt - t.top[idx] < Math.ceil(3 / s)) continue;
-        if (propSolid((ci * s) | 0, (nt - 1) * s, (cj * s) | 0)) continue;
-        lipCells.push([ci, nt - 1, cj]);
-        if (ln > 0.63 && ultra) lipCells.push([ci, nt - 2, cj]);
+  if (ultra) {
+    for (let cj = minJ - 1; cj <= maxJ + 1; cj++) {
+      for (let ci = minI - 1; ci <= maxI + 1; ci++) {
+        const idx = terrainIndex(t, ci, cj);
+        const own = idx >= 0 && t.exists[idx] === 1;
+        if (own) continue;
+        const x = (ci + 0.5) * cu;
+        const z = (cj + 0.5) * cu;
+        if (vnoise2(x * 0.42 + 50.5, z * 0.42 + 80.5) < 0.62) continue;
+        for (const [dx, dz] of NB4) {
+          const nIdx = terrainIndex(t, ci + dx, cj + dz);
+          if (nIdx < 0 || !t.exists[nIdx] || t.kind[nIdx] !== K_SNOW || t.waterTop[nIdx] !== NO_WATER) continue;
+          const nt = t.top[nIdx];
+          if (propSolid(ci * s + 1, (nt - 1) * s + 1, cj * s + 1)) continue;
+          lipCells.push([ci, nt - 1, cj]);
+          break;
+        }
       }
     }
+    for (const [ci, k, cj] of lipCells) t.lip.add(cellKey(ci, k, cj));
   }
-  for (const [ci, k, cj] of lipCells) t.lip.add(cellKey(ci, k, cj));
 
   const emit = (ci: number, k: number, cj: number, color: number, opts: VoxelAddOptions, shade: boolean): void => {
     let col = color;
     if (ultra && shade) {
       let open = 0;
-      // 18-neighbourhood openness (faces + edges)
       if (!solidT(ci + 1, k, cj)) open++;
       if (!solidT(ci - 1, k, cj)) open++;
       if (!solidT(ci, k + 1, cj)) open++;
@@ -860,9 +792,7 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     tvb.setCell(ci, k, cj, col, opts);
   };
 
-  const rockOpts: VoxelAddOptions = ultra ? MS : MI;
-  const snowDepth = Math.max(1, Math.ceil(2 / s));
-
+  // Hollow-shell pass: emit ONLY top surface + exposed cliff/keel faces (zero hidden interior fill)
   for (let cj = minJ; cj <= maxJ; cj++) {
     for (let ci = minI; ci <= maxI; ci++) {
       const idx = terrainIndex(t, ci, cj);
@@ -892,60 +822,34 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
         const gyF = k * s;
         if (depth === 0) {
           const col = surfaceTopColor(kind, gxF, gzF, surfH[idx], deepArr[idx], ultra);
-          const hero =
-            kind === K_PATH || kind === K_PLAZA || kind === K_STAIR || kind === K_CURB || kind === K_YARD;
+          const hero = kind === K_PATH || kind === K_PLAZA || kind === K_STAIR || kind === K_CURB || kind === K_YARD;
           emit(ci, k, cj, col, hero ? MH : MI, true);
           return;
         }
-        if (kind === K_SNOW && depth < snowDepth) {
-          emit(ci, k, cj, PAL.snow, MI, true);
-          return;
-        }
-        if (kind === K_STAIR || kind === K_CURB || kind === K_PARAPET) {
-          const h = ultra ? hash3((gxF + (gyF & 1)) >> 1, gyF, (gzF + (gyF & 1)) >> 1) : 0;
-          emit(ci, k, cj, tone3(PAL.cream, PAL.creamLight, PAL.creamDark, h), rockOpts, true);
-          return;
-        }
-        if (kind === K_QUARRY && gyF >= 0) {
-          // Cut quarry faces: alternating slate courses + one deliberate crystal seam
-          if (gyF === 4 || gyF === 5) {
-            emit(ci, k, cj, ((gxF + gzF) >> 2) % 2 === 0 ? PAL.crystal : PAL.crystalPale, CRM, false);
+        if (kind === K_QUARRY && k >= 0) {
+          if (k === 1) {
+            emit(ci, k, cj, (ci + cj) % 2 === 0 ? PAL.crystal : PAL.crystalPale, CRM, false);
           } else {
-            emit(ci, k, cj, Math.floor(gyF / 3) % 2 === 0 ? PAL.slate : PAL.slateDark, rockOpts, true);
+            emit(ci, k, cj, k % 2 === 0 ? PAL.slate : PAL.slateDark, MI, true);
           }
           return;
         }
-        if (kind === K_BED && depth <= 2) {
+        if (kind === K_BED && depth <= 1) {
           emit(ci, k, cj, PAL.bed, MI, true);
           return;
         }
         if (ultra) {
           const vein = keelVein(gxF, gyF, gzF);
           if (vein !== 0) {
-            emit(ci, k, cj, vein, vein === PAL.iceCrystal || gzF * U > 16.75 ? CRM : CR, false);
+            emit(ci, k, cj, vein, vein === PAL.iceCrystal ? CRM : CR, false);
             return;
           }
         }
-        emit(ci, k, cj, strataColor(gxF, gyF, gzF, ultra), rockOpts, true);
+        emit(ci, k, cj, strataColor(gxF, gyF, gzF, ultra), MI, true);
       };
 
       for (let k = T - 1; k >= upperLow; k--) emitCell(k);
       for (let k = lowerHigh; k >= B; k--) emitCell(k);
-
-      // Water surface slab + cascade curtains
-      const wt = t.waterTop[idx];
-      if (wt !== NO_WATER) {
-        tvb.setCell(ci, wt - 1, cj, PAL.water, WT);
-        for (const [dx, dz] of NB4) {
-          const nIdx = terrainIndex(t, ci + dx, cj + dz);
-          if (nIdx < 0 || !t.exists[nIdx]) continue;
-          const nw = t.waterTop[nIdx];
-          if (nw === NO_WATER || nw >= wt) continue;
-          for (let k = nw; k < wt; k++) {
-            if (!tvb.hasCell(ci + dx, k, cj + dz)) tvb.setCell(ci + dx, k, cj + dz, PAL.foam, WT);
-          }
-        }
-      }
     }
   }
 
@@ -953,7 +857,7 @@ function generateTerrain(lod: IslandLod, propSolid: (gx: number, gy: number, gz:
     if (!tvb.hasCell(ci, k, cj)) emit(ci, k, cj, PAL.snow, MI, true);
   }
 
-  // Greedy-merge on the LOD lattice clamped to spatial chunk borders, then express on the 0.25u grid
+  // Greedy-merge on the 1.0u lattice clamped strictly to WORLD_CHUNK_SIZE (16u x 16u) boundaries
   const merged = tvb.computeMergedBoxes(Math.max(1, Math.round(WORLD_CHUNK_SIZE / cu)));
   const shift = ((s - 1) * U) / 2;
   for (const b of merged) {
@@ -1265,7 +1169,7 @@ function sculptBeacon(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 1 — CRYSTAL ANVIL FORGE (geode cave-archway, hearth, anvil, ore, minecart)
 // ---------------------------------------------------------------------------
-const FORGE_Y = G(T1);
+const FORGE_Y = G(T_FORGE);
 
 function sculptForge(ctx: SculptCtx): void {
   const { vb, ultra } = ctx;
@@ -1386,7 +1290,7 @@ function sculptForge(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 2 — FROST-CLOCKTOWER & SNOW-VILLAGE MARKET
 // ---------------------------------------------------------------------------
-const TOWER_BASE_Y = G(T1);
+const TOWER_BASE_Y = G(T_TOWER);
 const TOWER_DIAL_Y = TOWER_BASE_Y + 33; // dial centre (cells)
 
 function sculptClockTower(ctx: SculptCtx): void {
@@ -1550,9 +1454,13 @@ function sculptQuarry(ctx: SculptCtx): void {
   };
   tenPillar(cx - 3, 0, cz - 3, PAL.crystal, PAL.crystalPale);
   tenPillar(cx + 1, 0, cz - 4, PAL.iceCrystalDeep, PAL.iceCrystal);
+  // Outer canyon pillars rest on cut stone plinths right on the y = 0 quarry floor
+  vb.fillGrid(cx - 9, 0, cz - 5, cx - 5, 3, cz - 1, PAL.slateDark, MS);
   tenPillar(cx - 8, 3, cz - 4, PAL.rose, PAL.roseLight);
+  vb.fillGrid(cx + 5, 0, cz - 8, cx + 9, 3, cz - 4, PAL.slateDark, MS);
   tenPillar(cx + 6, 3, cz - 7, PAL.crystalDeep, PAL.crystal);
-  tenPillar(cx - 2, 6, cz - 11, PAL.gold, PAL.goldPale);
+  vb.fillGrid(cx - 3, 0, cz - 12, cx + 1, 4, cz - 8, PAL.slateDark, MS);
+  tenPillar(cx - 2, 4, cz - 11, PAL.gold, PAL.goldPale);
 
   // Jewel-toned Ones-Gem crates (one hue per crate, framed by timber)
   const crate = (x: number, y: number, z: number, gem: number): void => {
@@ -1692,7 +1600,7 @@ function sculptDome(ctx: SculptCtx): void {
 // ---------------------------------------------------------------------------
 // LANDMARK 5 — COZY CABIN (static shell + dollhouse interior) & SLIDING ROOF
 // ---------------------------------------------------------------------------
-const CABIN = { x0: -80, x1: -58, z0: 6, z1: 24, wallTop: 13 };
+const CABIN = { x0: -215, x1: -193, z0: 151, z1: 169, wallTop: 13 };
 
 function sculptCabin(ctx: SculptCtx): void {
   const { vb } = ctx;
@@ -1907,7 +1815,7 @@ function sculptCabinRoof(vb: VoxelBuilder, ultra: boolean): void {
 }
 
 // ---------------------------------------------------------------------------
-// FOOTBRIDGES, TOYS & SMALL STREET FURNITURE
+// ARCHIPELAGO BRIDGES, GRAND STAIRS, GLIDE LEDGES, FROZEN PONDS & STREET FURNITURE
 // ---------------------------------------------------------------------------
 interface WalkPatch {
   x0: number;
@@ -1917,53 +1825,225 @@ interface WalkPatch {
   height: (x: number, z: number) => number;
 }
 
-const MAIN_BRIDGE = { x0: 24, len: 12, z0: 38, z1: 47, profile: [0, 1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 0] };
-const T1_BRIDGE = { x0: 19, len: 10, z0: -21, z1: -14, profile: [0, 1, 1, 1, 1, 1, 1, 1, 1, 0] };
+const GRAND_STAIRS = { x0: -2.5, x1: 2.5, walkX0: -2.0, walkX1: 2.0, z0: -19.0, z1: -11.0 };
 
-function sculptArchBridge(
-  ctx: SculptCtx,
-  spec: { x0: number; len: number; z0: number; z1: number; profile: number[] },
-  baseY: number,
-  openFrom: number,
-  openTo: number,
-): void {
+/** Analytic walkable height along the smooth 0.25u Grand North Stairs (Sanctuary Plaza -> North Bridgehead). */
+function grandStairsHeightAt(x: number, z: number): number {
+  if (x < GRAND_STAIRS.walkX0 || x >= GRAND_STAIRS.walkX1 || z < GRAND_STAIRS.z0 || z >= GRAND_STAIRS.z1) return -999;
+  const f = clamp((GRAND_STAIRS.z1 - z) / (GRAND_STAIRS.z1 - GRAND_STAIRS.z0), 0, 1);
+  return Math.round((f * T_BRIDGEHEAD) / U) * U;
+}
+
+function sculptGrandStairs(ctx: SculptCtx): void {
   const { vb } = ctx;
-  const { x0, len, z0, z1, profile } = spec;
-  for (let i = 0; i < len; i++) {
-    const gx = x0 + i;
-    const h = baseY + profile[i];
-    const lo = i >= openFrom && i <= openTo ? h : baseY;
-    vb.fillGrid(gx, lo, z0, gx + 1, h + 1, z1, i % 2 === 0 ? PAL.plank : PAL.timberLight, MI);
-    vb.fillGrid(gx, lo, z0, gx + 1, h + 1, z0 + 1, PAL.timber, MI);
-    vb.fillGrid(gx, lo, z1 - 1, gx + 1, h + 1, z1, PAL.timber, MI);
-    const post = i === 0 || i === len - 1 || i === Math.floor(len / 3) || i === len - 1 - Math.floor(len / 3);
-    for (const gz of [z0, z1 - 1]) {
-      vb.setCell(gx, h + 2, gz, PAL.timberDark, MI);
-      if (post) {
-        vb.fillGrid(gx, h + 1, gz, gx + 1, h + 4, gz + 1, PAL.timber, MI);
-        vb.setCell(gx, h + 4, gz, PAL.snow, MI);
-      } else if (i > 2 && i < len - 3) {
-        vb.setCell(gx, h + 3, gz, PAL.snow, MI); // snow-dusted hand rail
+  const gx0 = G(GRAND_STAIRS.x0);
+  const gx1 = G(GRAND_STAIRS.x1);
+  const gz0 = G(GRAND_STAIRS.z0);
+  const gz1 = G(GRAND_STAIRS.z1);
+  for (let gz = gz0; gz < gz1; gz++) {
+    const z = (gz + 0.5) * U;
+    const f = clamp((GRAND_STAIRS.z1 - z) / (GRAND_STAIRS.z1 - GRAND_STAIRS.z0), 0, 1);
+    const topCell = Math.max(0, Math.round((f * T_BRIDGEHEAD) / U)) - 1;
+    for (let gx = gx0; gx < gx1; gx++) {
+      const curb = gx < gx0 + 2 || gx >= gx1 - 2;
+      const top = curb ? topCell + 1 : topCell;
+      for (let gy = -1; gy <= top; gy++) {
+        const col = curb
+          ? PAL.creamDark
+          : gy === top
+            ? (gz & 2) === 0 ? PAL.creamLight : PAL.cream
+            : PAL.slateLight;
+        vb.setCell(gx, gy, gz, col, gy === top && !curb ? MH : MS);
       }
+    }
+  }
+  // Four warm frost-stone crystal lanterns guarding the foot and crest of the Grand Stairs
+  crystalLantern(vb, gx0, 0, gz1 - 1, 4, PAL.warmGlow);
+  crystalLantern(vb, gx1 - 1, 0, gz1 - 1, 4, PAL.warmGlow);
+  crystalLantern(vb, gx0, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
+  crystalLantern(vb, gx1 - 1, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
+}
+
+/** Exact analytic deck height of any of the 5 permanent archipelago bridges (matches sculpted voxels to 0.00u). */
+function archBridgeHeightAt(x: number, z: number): number {
+  let best = -999;
+  for (let i = 0; i < ARCH_BRIDGES.length; i++) {
+    const b = ARCH_BRIDGES[i];
+    const dx = b.bx - b.ax;
+    const dz = b.bz - b.az;
+    const len = Math.hypot(dx, dz);
+    const ux = dx / len;
+    const uz = dz / len;
+    const rx = x - b.ax;
+    const rz = z - b.az;
+    const proj = rx * ux + rz * uz;
+    if (proj < -0.5 || proj > len + 0.5) continue;
+    const perp = Math.abs(-rx * uz + rz * ux);
+    const halfDeck = b.width * 0.5 - U; // 1.75u walkable half-width (3.5u clear interior!)
+    if (perp > halfDeck) continue;
+    const t = clamp(proj / len, 0, 1);
+    const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
+    const h = Math.round(rawY / U) * U;
+    if (h > best) best = h;
+  }
+  return best;
+}
+
+/**
+ * Sculpts one solid, walkable lantern-lined stone-and-timber sky bridge between two islands.
+ * Iterates every 0.25u fine cell in the bridge's AABB so diagonal spans have zero holes.
+ */
+function sculptArchipelagoBridge(ctx: SculptCtx, b: ArchBridgeSpec): void {
+  const { vb } = ctx;
+  const dx = b.bx - b.ax;
+  const dz = b.bz - b.az;
+  const len = Math.hypot(dx, dz);
+  const ux = dx / len;
+  const uz = dz / len;
+  const pad = b.width * 0.5 + 1.0;
+  const minGx = Math.floor((Math.min(b.ax, b.bx) - pad) / U);
+  const maxGx = Math.ceil((Math.max(b.ax, b.bx) + pad) / U);
+  const minGz = Math.floor((Math.min(b.az, b.bz) - pad) / U);
+  const maxGz = Math.ceil((Math.max(b.az, b.bz) + pad) / U);
+  const halfTotal = b.width * 0.5;
+  const halfDeck = halfTotal - U;
+
+  for (let gz = minGz; gz <= maxGz; gz++) {
+    const wz = (gz + 0.5) * U;
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      const wx = (gx + 0.5) * U;
+      const rx = wx - b.ax;
+      const rz = wz - b.az;
+      const proj = rx * ux + rz * uz;
+      if (proj < -0.5 || proj > len + 0.5) continue;
+      const perp = Math.abs(-rx * uz + rz * ux);
+      if (perp > halfTotal) continue;
+      const t = clamp(proj / len, 0, 1);
+      const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
+      const topCell = Math.round(rawY / U) - 1;
+      const edge = perp > halfDeck;
+      const plankBand = Math.floor(proj / 0.5) & 1;
+
+      // Deck course (top face at (topCell + 1) * U == archBridgeHeightAt)
+      if (edge) {
+        vb.setCell(gx, topCell, gz, PAL.creamDark, MS);
+        vb.setCell(gx, topCell + 1, gz, plankBand === 0 ? PAL.creamLight : PAL.cream, MS);
+      } else {
+        const centerGuide = perp < 0.28;
+        const deckCol = centerGuide
+          ? PAL.crystalPale
+          : plankBand === 0
+            ? PAL.plank
+            : PAL.timberLight;
+        vb.setCell(gx, topCell, gz, deckCol, centerGuide ? CRM : MH);
+      }
+
+      // Stone soffit arch underneath (deeper near bridgeheads, light mid-span)
+      const endT = Math.min(t, 1 - t);
+      const soffit = endT < 0.14 ? 3 : endT < 0.28 ? 2 : 1;
+      for (let d = 1; d <= soffit; d++) {
+        if (d > 1 && !edge && perp < halfDeck - 0.5) continue;
+        vb.setCell(gx, topCell - d, gz, d === 1 ? PAL.slateLight : PAL.slateDark, MS);
+      }
+    }
+  }
+
+  // Warm frost-stone lantern posts spaced evenly along both outer kerbs (clear of walkable interior)
+  const postCount = Math.max(3, Math.round(len / 7.5));
+  for (let p = 1; p < postCount; p++) {
+    const t = p / postCount;
+    const rawY = b.ay + (b.by - b.ay) * t + b.arch * Math.sin(t * Math.PI);
+    const baseY = Math.round(rawY / U);
+    const cx = b.ax + dx * t;
+    const cz = b.az + dz * t;
+    for (const side of [-1, 1]) {
+      const lx = cx - uz * (halfTotal + 0.1) * side;
+      const lz = cz + ux * (halfTotal + 0.1) * side;
+      crystalLantern(vb, G(lx), baseY, G(lz), 3, b.lanternColor);
     }
   }
 }
 
-function bridgeWalkPatch(spec: { x0: number; len: number; z0: number; z1: number; profile: number[] }, baseY: number): WalkPatch {
-  return {
-    x0: spec.x0 * U,
-    x1: (spec.x0 + spec.len) * U,
-    z0: (spec.z0 + 1) * U,
-    z1: (spec.z1 - 1) * U,
-    height: (x) => {
-      const i = clamp(Math.floor(x / U) - spec.x0, 0, spec.len - 1);
-      return (baseY + spec.profile[i] + 1) * U;
-    },
-  };
+/** Elevated Crystal-Wing Glide Overlook platforms on Clocktower (y=6) & Forge (y=4) rims. */
+function sculptGlideLedges(ctx: SculptCtx): void {
+  const { vb } = ctx;
+  for (const ledge of GLIDE_LEDGES) {
+    const cx = G(ledge.x);
+    const cy = G(ledge.y);
+    const cz = G(ledge.z);
+    // Frosted stone takeoff apron with glowing crystal runway chevrons
+    octDisc(vb, cx, cz, cy - 1, 7, (dx, dz) => {
+      const r = Math.hypot(dx, dz);
+      if (r > 5.5) return PAL.creamDark;
+      return (Math.floor(dx + dz) & 1) === 0 ? PAL.creamLight : PAL.cobbleLight;
+    }, MH);
+    // Glowing takeoff chevron line pointing out across the sky bridge
+    for (let k = -2; k <= 3; k++) {
+      const gx = cx + Math.round(ledge.dx * k * 1.4);
+      const gz = cz + Math.round(ledge.dz * k * 1.4);
+      vb.setCell(gx, cy - 1, gz, ledge.color, EMH);
+    }
+    // Twin wind-pennant poles flanking the takeoff edge
+    const px = -ledge.dz;
+    const pz = ledge.dx;
+    for (const side of [-1, 1]) {
+      const bx = cx + Math.round(px * 5.2 * side);
+      const bz = cz + Math.round(pz * 5.2 * side);
+      vb.fillGrid(bx, cy, bz, bx + 1, cy + 7, bz + 1, PAL.timberDark, MI);
+      vb.setCell(bx, cy + 7, bz, PAL.gold, GD);
+      vb.setCell(bx + Math.round(ledge.dx), cy + 6, bz + Math.round(ledge.dz), ledge.color, CR);
+      vb.setCell(bx + Math.round(ledge.dx * 2), cy + 5, bz + Math.round(ledge.dz * 2), PAL.roseLight, CR);
+    }
+  }
 }
 
-const COCOA = { x: -79, z: 41 }; // grid centre of the Hot Cocoa Cart (west side of the forecourt)
-const MAILBOX = { x: -62, z: 46 };
+/** Crisp 0.25u turquoise frozen pond surfaces & short crystalline cascades on SE & SW islands. */
+function sculptPonds(ctx: SculptCtx): void {
+  const { vb } = ctx;
+  const wy = G(WATER_T0) - 1; // top face at -0.25u
+  const fillPondZone = (minX: number, maxX: number, minZ: number, maxZ: number) => {
+    for (let gz = G(minZ); gz <= G(maxZ); gz++) {
+      const z = (gz + 0.5) * U;
+      for (let gx = G(minX); gx <= G(maxX); gx++) {
+        const x = (gx + 0.5) * U;
+        if (outlineField(x, z) <= 0) continue;
+        const w = waterAt(x, z, 0);
+        if (!w) continue;
+        const col = w.deep >= 2 ? PAL.waterDeep : w.deep === 1 ? PAL.water : PAL.water;
+        vb.setCell(gx, wy, gz, col, WT);
+      }
+    }
+  };
+  fillPondZone(32, 46, 48, 66);
+  fillPondZone(-47, -35, 47, 63);
+
+  // Short stepped crystal cascades tumbling from the sheltered NE glade bluff into the SE pond
+  for (let step = 0; step < 8; step++) {
+    const sx = G(44.5 - step * 0.45);
+    const sz = G(46.0 + step * 0.55);
+    const sy = Math.max(wy, G(2.0 - step * 0.28));
+    vb.fillGrid(sx - 1, sy, sz - 1, sx + 2, sy + 1, sz + 2, step % 2 === 0 ? PAL.foam : PAL.water, WT);
+  }
+}
+
+/** Warm frosted-stone garden promenade connecting Central Sanctuary Plaza straight to Pip's Yard North Gate. */
+function sculptSanctuaryPaths(ctx: SculptCtx): void {
+  const { vb } = ctx;
+  const gx0 = G(-2.0);
+  const gx1 = G(2.0);
+  const gz0 = G(2.5);
+  const gz1 = G(9.25);
+  for (let gz = gz0; gz < gz1; gz++) {
+    for (let gx = gx0; gx < gx1; gx++) {
+      const edge = gx === gx0 || gx === gx1 - 1;
+      const col = edge ? PAL.creamLight : ((gx >> 1) + (gz >> 1)) % 2 === 0 ? PAL.cream : PAL.cobbleLight;
+      vb.setCell(gx, -1, gz, col, MH);
+    }
+  }
+}
+
+const COCOA = { x: G(-56.25), z: G(45.25) }; // grid centre of Hot Cocoa Cart on Cozy Cabin Island
+const MAILBOX = { x: G(-49.0), z: G(47.0) }; // Star Mailbox on Cozy Cabin forecourt
 const FOUNTAIN = { x: G(FOUNTAIN_POS.x), z: G(FOUNTAIN_POS.z), y: 2 };
 
 /** Slim frost-stone lantern: a slender post carrying a tall glowing crystal under an amethyst-and-snow cap. */
@@ -2030,72 +2110,17 @@ function sculptToys(ctx: SculptCtx): void {
   crystalLantern(vb, ex - 10, 0, ez + 2, 4, PAL.warmGlow);
   crystalLantern(vb, ex + 9, 0, ez + 2, 4, PAL.warmGlow);
 
-  // --- Wishing Fountain plinth: always present, the fountain itself is unlockable decor ---
+  // --- Wishing Fountain plinth: always present on Central Sanctuary west lawn ---
   octDisc(vb, FOUNTAIN.x, FOUNTAIN.z, 0, 7, PAL.creamDark, MS);
   octDisc(vb, FOUNTAIN.x, FOUNTAIN.z, 1, 6, (dx, dz) =>
     Math.max(Math.abs(dx), Math.abs(dz)) > 5 ? PAL.crystalPale : PAL.creamLight,
   MH);
 
-  // Frozen stepping stones across the east channel (conservatory lawn <-> quarry)
-  vb.fillGrid(58, -3, 19, 61, -1, 22, PAL.cream, MS);
-  vb.fillGrid(60, -3, 22, 63, -1, 25, PAL.creamLight, MS);
-  vb.fillGrid(59, -1, 20, 61, 0, 21, PAL.snow, MI);
-
-  // Plaza planters + lamp posts set back on the diagonals (clear of the wider promenade & patrol ring)
+  // Plaza planters framing the northern Central Sanctuary plaza
   const pcx = G(PLAZA.x);
   const pcz = G(PLAZA.z);
-  planter(ctx, pcx - 20, 0, pcz - 16, 6, false, [PAL.rose, PAL.crystalPale, PAL.roseLight]);
-  planter(ctx, pcx + 17, 0, pcz - 16, 6, false, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
-}
-
-/**
- * BUILDER'S WING — the stone-trimmed frame of Violet's Build Terrace and its crystal-lantern bridge.
- * The 24×24 deck itself is drawn by `buildTerrace.ts` (cells -25..24 around the wing centre, one
- * voxel proud of the shelf); everything here locks onto that same grid so her blocks sit INTO the world.
- */
-function sculptBuildersWing(ctx: SculptCtx): void {
-  const { vb } = ctx;
-  // Leave the entire meadow clear for real buildings. The outer snow bank
-  // carries clusters of frosted boulders beyond the editable grid.
-  for (const side of [-1, 1]) {
-    for (const offset of [-14, -4, 9, 16]) {
-      const x = G(WING.x) + (side < 0 ? -28 : 27);
-      const z = G(WING.z) + offset;
-      vb.fillGrid(x - 1, 0, z, x + 2, 1, z + 2, PAL.slateLight, MI);
-      vb.setCell(x, 1, z, PAL.snow, MI);
-    }
-  }
-
-  // --- Generous glowing crystal-lantern bridge back to the promenade ---
-  const bx0 = G(AX) - 4;
-  const bx1 = G(AX) + 4;
-  const bz0 = G(WING_BRIDGE.z0);
-  const bz1 = G(WING_BRIDGE.z1);
-  for (let gz = bz0; gz < bz1; gz++) {
-    for (let gx = bx0; gx < bx1; gx++) {
-      const edge = gx === bx0 || gx === bx1 - 1;
-      // Flush frosted-quartz deck: terrain trims it away wherever real ground already exists
-      vb.setCell(gx, -1, gz, edge ? PAL.cobbleLight : (gz & 1) === 0 ? PAL.creamLight : PAL.cream, MH);
-      vb.setCell(gx, -2, gz, PAL.creamDark, MS);
-      if (edge) vb.setCell(gx, 0, gz, (gz & 3) === 0 ? PAL.crystalPale : PAL.crystal, CRM); // glowing amethyst kerbs
-    }
-    vb.setCell(G(AX) - 1, -1, gz, PAL.crystalPale, CRM); // inlaid guide line down the centre
-    vb.setCell(G(AX), -1, gz, PAL.crystalPale, CRM);
-    if (gz > bz0 + 2 && gz < bz1 - 3) {
-      vb.setCell(bx0 + 1, -3, gz, PAL.slateDark, MS); // stone ribs under the span
-      vb.setCell(bx1 - 2, -3, gz, PAL.slateDark, MS);
-    }
-  }
-  const lanternZ = [bz0 + 1, (bz0 + bz1) >> 1, bz1 - 2];
-  lanternZ.forEach((gz, i) => {
-    const glow = i === 1 ? PAL.warmGlow : PAL.roseLight;
-    // Each lantern stands on its own corbelled pier budding from the deck edge
-    for (const lx of [bx0 - 1, bx1]) {
-      vb.fillGrid(lx - 1, -2, gz - 1, lx + 2, 0, gz + 2, PAL.creamDark, MS);
-      vb.fillGrid(lx, -4, gz, lx + 1, -2, gz + 1, PAL.slateDark, MS);
-      crystalLantern(vb, lx, 0, gz, 3, glow);
-    }
-  });
+  planter(ctx, pcx - 28, 0, pcz - 18, 6, false, [PAL.rose, PAL.crystalPale, PAL.roseLight]);
+  planter(ctx, pcx + 25, 0, pcz - 18, 6, false, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
 }
 
 // ---------------------------------------------------------------------------
@@ -2110,14 +2135,14 @@ interface ShardSpec {
   topper: 'pine' | 'crystal' | 'bare';
 }
 
-/** Static rock fragments tucked beneath the rim, clear of both waterfalls and all four orbital islets. */
+/** Static rock fragments drifting in the cloud-sea around the multi-island archipelago. */
 const SHARDS: ShardSpec[] = [
-  // Great low shards rising out of the cloud sea
-  { x: -31, y: -17, z: 13, r: 3.8, depth: 10, topper: 'pine' },
-  { x: 33, y: -18.5, z: -2, r: 3.6, depth: 9.5, topper: 'pine' },
-  { x: 17, y: -22, z: 25, r: 3.2, depth: 8, topper: 'crystal' },
-  { x: 31, y: -9, z: 14, r: 2.6, depth: 7, topper: 'pine' },
-  { x: -32, y: -8.5, z: -6, r: 2.6, depth: 7, topper: 'crystal' },
+  { x: -30, y: -12, z: 18,  r: 3.6, depth: 9.0, topper: 'pine' },
+  { x: 32,  y: -14, z: -18, r: 3.4, depth: 8.5, topper: 'pine' },
+  { x: 24,  y: -16, z: 28,  r: 3.0, depth: 7.5, topper: 'crystal' },
+  { x: -28, y: -10, z: -32, r: 2.8, depth: 7.0, topper: 'crystal' },
+  { x: 46,  y: -15, z: -18, r: 3.0, depth: 7.5, topper: 'pine' },
+  { x: -24, y: -14, z: -64, r: 2.8, depth: 7.0, topper: 'crystal' },
 ];
 
 function floatingShard(ctx: SculptCtx, sh: ShardSpec, seed: number): void {
@@ -2166,121 +2191,105 @@ function floatingShard(ctx: SculptCtx, sh: ShardSpec, seed: number): void {
 function isCalmSnow(x: number, z: number, radius: number): boolean {
   const c = surfaceAt(x, z);
   if (c.kind !== K_SNOW || !Number.isNaN(c.water)) return false;
-  if (outlineField(x, z) < 0.9) return false;
+  if (outlineField(x, z) < 1.8) return false;
   for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as [number, number][]) {
     const n = surfaceAt(x + dx * radius, z + dz * radius);
     if (Math.abs(n.h - c.h) > 0.25 || n.kind !== K_SNOW || !Number.isNaN(n.water)) return false;
   }
-  return waterAt(x, z, 1.1) === null;
+  return waterAt(x, z, 1.4) === null;
 }
 
 function treeAllowed(x: number, z: number): boolean {
-  if (z > 16.4) return false; // Builder's Wing + its bridge stay open to the sky
-  if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 1.6) return false;
-  if (inRect(x, z, -23.2, -6.6, -1.8, 12.9)) return false; // cabin, porch forecourt, easel dais
-  if (ell(x, z, FORGE.x + 0.8, FORGE.z + 1.4, 6.2, 5.4) > 0) return false; // forge + smithy yard
-  if (ell(x, z, 9, 4.6, 6.0, 5.4) > 0) return false; // cove lagoon + shore
-  if (inRect(x, z, -9.6, 13.6, 6.4, 16.4)) return false; // open promenade, fountain plinth, footbridge
-  if (Math.hypot(x - DOME.x, z - DOME.z) < 4.6) return false;
-  if (Math.hypot(x - QUARRY.x, z - QUARRY.z) < 5.2) return false;
-  if (inRect(x, z, 8.6, 18.6, -13.0, -3.0)) return false; // clocktower + market
-  if (inRect(x, z, AX - 4.4, AX + 4.4, -11.2, 1.4)) return false; // grand stairs + aurora arch overlook
-  if (Math.hypot(x - 3.2 - WX, z + 9.7) < 2.6) return false; // spring
-  if (inRect(x, z, WX + 1.6, WX + 5.4, -8.8, 1.4)) return false; // cascades
-  if (inRect(x, z, -11.1, -5.8, -3.3, 2.1)) return false; // snowman trio glade
-  if (inRect(x, z, -0.8, 4.8, -14.5, -10.6)) return false; // summit stairs
-  if (inRect(x, z, 12.4, 16.1, -4.4, 0.8)) return false; // east stairs
-  if (Math.hypot(x - SUMMIT.x, z - SUMMIT.z) < 3.1) return false; // summit crag
-  if (inRect(x, z, -12.0, -5.8, -17.2, -8.4)) return false; // Bridge to Completion landing + Hero Overlook sightline
-  for (const p of PATHS) if (polyDist(x, z, p) < 1.55) return false;
+  // Keep Pip's Yard, Plaza, Spawn, Grand North Stairs, Vault Island & every landmark clear of trees
+  if (z < -68) return false; // Far North Crown Vault Island stays open to the sky
+  if (Math.max(Math.abs(x - TERRACE_CENTER.x), Math.abs(z - TERRACE_CENTER.z)) < PIPS_YARD_DECK + 3.2) return false;
+  if (Math.hypot(x - PLAZA.x, z - PLAZA.z) < PLAZA.r + 3.0) return false;
+  if (Math.hypot(x - SPAWN.x, z - SPAWN.z) < 4.5) return false;
+  if (inRect(x, z, -7.5, 7.5, -25.5, -9.5)) return false; // Grand North Stairs + North Bridgehead + Aurora Arch
+  if (Math.hypot(x - FOUNTAIN_POS.x, z - FOUNTAIN_POS.z) < 3.4) return false;
+  if (Math.hypot(x + 11.0, z + 7.0) < 3.6) return false; // Snowman Trio glade
+  if (Math.hypot(x - FORGE.x, z - FORGE.z) < 7.2) return false;
+  if (inRect(x, z, TOWER.x - 4.0, TOWER.x + 10.0, TOWER.z - 4.0, TOWER.z + 6.5)) return false;
+  if (Math.hypot(x - QUARRY.x, z - QUARRY.z) < 9.5) return false;
+  if (Math.hypot(x - DOME.x, z - DOME.z) < 5.5) return false;
+  if (inRect(x, z, -58.5, -39.0, 35.0, 49.0)) return false; // Cozy Cabin, forecourt, Easel, Cocoa, Mailbox
+  for (const ledge of GLIDE_LEDGES) if (Math.hypot(x - ledge.x, z - ledge.z) < 4.2) return false;
+  for (const b of ARCH_BRIDGES) {
+    if (Math.hypot(x - b.ax, z - b.az) < 4.2 || Math.hypot(x - b.bx, z - b.bz) < 4.2) return false;
+  }
+  for (const hs of ARCHIPELAGO_ANCHORS.harvestSites) {
+    if (Math.hypot(x - hs.x, z - hs.z) < 2.6) return false;
+  }
+  for (const p of PATHS) if (polyDist(x, z, p) < 2.2) return false;
   return true;
 }
 
 function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
   const { vb, ultra } = ctx;
 
-  // --- Snow-laden pines grouped on ledges, shelves and the outer lobes ---
-  const cell = 2.3;
+  // --- Snow-laden pine groves across all 6 main islands ---
+  const cell = 3.8;
   const planted: [number, number][] = [];
-  for (let ix = -11; ix <= 12; ix++) {
-    for (let iz = -8; iz <= 7; iz++) {
-      const jx = hash3(ix, 11, iz);
-      const jz = hash3(ix, 13, iz);
-      const x = ix * cell + (jx - 0.5) * 1.5;
-      const z = iz * cell + (jz - 0.5) * 1.5;
-      if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.6)) continue;
-      const sf = surfaceAt(x, z);
-      const pick = hash3(ix, 17, iz);
-      const density = sf.h >= T3 - 1 ? 0.7 : sf.h >= T1 - 1 ? 0.92 : 0.72;
-      if (pick > density) continue;
-      if (!ultra && pick > density * 0.5) continue; // Tablet Cozy keeps roughly half of the grove
-      let size = 1 + Math.floor(hash3(ix, 19, iz) * 3);
-      if (sf.h >= T3 - 1) size = Math.min(size, 2);
-      // Sightlines: the camera-side rim only carries a sparse fringe of saplings
-      if (z > 7.5) {
-        if (hash3(ix, 83, iz) > 0.5) continue;
-        size = 1;
+  for (const body of ISLAND_BODIES) {
+    if (body.id === 'crown-vault') continue;
+    const minIx = Math.floor((body.cx - body.rx) / cell);
+    const maxIx = Math.ceil((body.cx + body.rx) / cell);
+    const minIz = Math.floor((body.cz - body.rz) / cell);
+    const maxIz = Math.ceil((body.cz + body.rz) / cell);
+    for (let ix = minIx; ix <= maxIx; ix++) {
+      for (let iz = minIz; iz <= maxIz; iz++) {
+        const jx = hash3(ix, 11, iz);
+        const jz = hash3(ix, 13, iz);
+        const x = ix * cell + (jx - 0.5) * 2.2;
+        const z = iz * cell + (jz - 0.5) * 2.2;
+        if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.9)) continue;
+        const pick = hash3(ix, 17, iz);
+        const density = body.id === 'sanctuary' ? 0.52 : body.id === 'insect-dome' || body.id === 'cozy-cabin' ? 0.72 : 0.58;
+        if (pick > density) continue;
+        if (!ultra && pick > density * 0.48) continue;
+        if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 2.6)) continue;
+        const size = 1 + Math.floor(hash3(ix, 19, iz) * (body.id === 'sanctuary' ? 2.2 : 2.8));
+        const top = terrainTopAt(t, x, z);
+        if (top < -100) continue;
+        pine(ctx, G(x), G(top), G(z), size);
+        planted.push([x, z]);
       }
-      const top = terrainTopAt(t, x, z);
-      if (top < -100) continue;
-      pine(ctx, G(x), G(top), G(z), size);
-      planted.push([x, z]);
-    }
-  }
-  // Second pass thickens the groves: pines only join where they stand clear of an existing trunk
-  for (let ix = -12; ix <= 12; ix++) {
-    for (let iz = -9; iz <= 2; iz++) {
-      const x = (ix + 0.5) * cell + (hash3(ix, 23, iz) - 0.5) * 1.4;
-      const z = (iz + 0.5) * cell + (hash3(ix, 29, iz) - 0.5) * 1.4;
-      if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.5)) continue;
-      if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 1.9)) continue;
-      if (hash3(ix, 31, iz) > (ultra ? 0.68 : 0.22)) continue;
-      const sf = surfaceAt(x, z);
-      let size = 1 + Math.floor(hash3(ix, 37, iz) * 2.6);
-      if (z > 7.5) continue;
-      if (sf.h >= T3 - 1) size = Math.min(size, 2);
-      const top = terrainTopAt(t, x, z);
-      if (top < -100) continue;
-      pine(ctx, G(x), G(top), G(z), size);
-      planted.push([x, z]);
     }
   }
 
-  // --- Upward crystal outcrops at deliberate focal spots ---
+  // --- Upward crystal outcrops at deliberate focal spots across the archipelago ---
   const outcrops: [number, number, number, number[]][] = [
-    [SUMMIT.x + 0.2, SUMMIT.z + 0.1, 2, [PAL.crystal, PAL.crystalPale, PAL.rose]],
-    [5.4 + WX, -10.6, 1, [PAL.iceCrystal, PAL.ice, PAL.iceCrystalDeep]],
-    [-20.6, -0.4, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
-    [20.6, 12.0, 1, [PAL.rose, PAL.roseLight, PAL.crystalPale]],
-    [-9.2, -8.6, 1, [PAL.crystal, PAL.rose, PAL.crystalPale]],
-    [25.4, -2.6, 1, [PAL.crystalPale, PAL.crystal, PAL.iceCrystal]],
+    [QUARRY.x - 10.5, QUARRY.z - 5.5, 2, [PAL.crystal, PAL.crystalPale, PAL.rose]],
+    [QUARRY.x + 11.0, QUARRY.z + 2.0, 2, [PAL.iceCrystal, PAL.ice, PAL.crystalPale]],
+    [QUARRY.x + 2.0, QUARRY.z - 11.5, 2, [PAL.rose, PAL.roseLight, PAL.crystal]],
+    [FORGE.x + 9.0, FORGE.z - 4.0, 2, [PAL.crystal, PAL.rose, PAL.goldPale]],
+    [TOWER.x - 8.0, TOWER.z + 6.0, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.ice]],
+    [DOME.x + 7.0, DOME.z + 6.0, 1, [PAL.rose, PAL.roseLight, PAL.crystalPale]],
+    [-58.0, 50.0, 1, [PAL.crystalPale, PAL.iceCrystal, PAL.roseLight]],
+    [-14.5, -13.0, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
+    [14.5, -13.0, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.rose]],
   ];
   outcrops.forEach(([x, z, size, cols], i) => {
     const top = terrainTopAt(t, x, z);
     if (top > -100) crystalCluster(ctx, G(x), G(top), G(z), size, 1, cols, 700 + i);
   });
 
-  // --- Glowing geode clusters hanging from the keel fangs ---
+  // --- Glowing geode clusters hanging from the deep keels of all 7 islands ---
   const hangers: [number, number, number][] = [
-    [-1.5, -2.5, 3],
-    [11, 3.5, 2],
-    [-15, 6, 2],
-    [4, -10.5, 2],
-    [-8, 3, 2],
-    [7, -4, 2],
-    [2, 3, 2],
-    [0, 9.5, 2],
-    [18, -6, 2],
-    [WING.x, WING.z, 2],
-    [-11, -7, 1],
-    [17, -1, 1],
-    [-20, 2, 1],
-    [17, 9, 1],
-    [-5, -13, 1],
-    [9, 12, 1],
-    [-18, 10, 1],
-    [-5, 12, 1],
-    [23, -9, 1],
+    [0, 0, 3],
+    [-8, 12, 2],
+    [8, -10, 2],
+    [44, -48, 3],
+    [-44, -49, 3],
+    [62, 2, 3],
+    [43, 50, 2],
+    [-48, 45, 2],
+    [0, -80, 2],
+    [38, -42, 1],
+    [-38, -44, 1],
+    [56, 8, 1],
+    [48, 54, 1],
+    [-54, 42, 1],
   ];
   hangers.forEach(([x, z, size], i) => {
     const bottom = terrainBottomAt(t, x, z);
@@ -2288,99 +2297,70 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
     crystalCluster(ctx, G(x), G(bottom) - 1, G(z), size, -1, cols, 900 + i);
   });
 
-  // --- Geode crystals budding from the tips of the longest keel fangs ---
-  let fangSeed = 0;
-  for (let ix = -13; ix <= 14; ix++) {
-    for (let iz = -10; iz <= 14; iz++) {
-      const f = keelFangAt(ix, iz);
-      if (!f || f.len < 5 || outlineField(f.x, f.z) < 2.6) continue;
-      fangSeed++;
-      if (!ultra && fangSeed % 2 === 0) continue;
-      const bottom = terrainBottomAt(t, f.x, f.z);
-      const cols =
-        fangSeed % 3 === 0
-          ? [PAL.crystal, PAL.crystalPale, PAL.rose]
-          : fangSeed % 3 === 1
-            ? [PAL.rose, PAL.roseLight, PAL.crystalPale]
-            : [PAL.iceCrystal, PAL.crystalPale, PAL.crystalDeep];
-      crystalCluster(ctx, G(f.x), G(bottom) - 1, G(f.z), f.len > 8 ? 2 : 1, -1, cols, 1300 + fangSeed);
-    }
-  }
-
-  // --- Drifting keel shards: snow-capped rock fragments that make the island an archipelago ---
+  // --- Drifting keel shards rising out of the cloud sea around the archipelago ---
   SHARDS.forEach((sh, i) => {
     floatingShard(ctx, sh, 1500 + i * 7);
   });
 
-  // --- Snow-capped boulder groups resting on the wild drifts (never on paths or lawns) ---
+  // --- Snow-capped boulder clusters resting on wild snow drifts (Ultra LOD) ---
   if (ultra) {
-    for (let ix = -12; ix <= 13; ix++) {
-      for (let iz = -9; iz <= 7; iz++) {
-        if (hash3(ix, 61, iz) > 0.2) continue;
-        const bx = (ix + 0.5) * 2.1 + (hash3(ix, 67, iz) - 0.5) * 1.2;
-        const bz = (iz + 0.5) * 2.1 + (hash3(ix, 71, iz) - 0.5) * 1.2;
-        if (!treeAllowed(bx, bz) || !isCalmSnow(bx, bz, 0.5)) continue;
-        if (planted.some(([px, pz]) => Math.hypot(px - bx, pz - bz) < 1.1)) continue;
+    for (const body of ISLAND_BODIES) {
+      if (body.id === 'crown-vault') continue;
+      for (let b = 0; b < 5; b++) {
+        const ang = (b / 5) * Math.PI * 2 + body.cx * 0.13;
+        const rad = Math.min(body.rx, body.rz) * (0.62 + 0.16 * hash3(b, 61, Math.round(body.cx)));
+        const bx = body.cx + Math.cos(ang) * rad;
+        const bz = body.cz + Math.sin(ang) * rad;
+        if (!treeAllowed(bx, bz) || !isCalmSnow(bx, bz, 0.8)) continue;
+        if (planted.some(([px, pz]) => Math.hypot(px - bx, pz - bz) < 1.8)) continue;
         const top = terrainTopAt(t, bx, bz);
         if (top < -100) continue;
-        const high = surfaceAt(bx, bz).h >= T1 - 1;
-        const base = high ? PAL.cream : PAL.slateLight;
-        const dark = high ? PAL.creamDark : PAL.slate;
+        const base = body.y >= 4 ? PAL.cream : PAL.slateLight;
+        const dark = body.y >= 4 ? PAL.creamDark : PAL.slate;
         boulder(ctx, G(bx), G(top), G(bz), 3, base, dark);
         boulder(ctx, G(bx) + 3, G(top), G(bz) + 2, 2, base, dark);
-        if (hash3(ix, 73, iz) > 0.5) boulder(ctx, G(bx) - 2, G(top), G(bz) + 3, 2, base, dark);
       }
     }
   }
 
-  // --- Translucent icicle curtains dripping from the rim snow lips ---
-  const s = t.s;
-  for (let cj = t.minJ - 1; cj <= t.minJ + t.d; cj++) {
-    for (let ci = t.minI - 1; ci <= t.minI + t.w; ci++) {
-      const idx = terrainIndex(t, ci, cj);
-      const overLand = idx >= 0 && t.exists[idx] === 1;
-      for (let k = Math.round(-1 / s); k <= Math.round(G(T3 + 3) / s); k++) {
-        if (!t.lip.has(cellKey(ci, k, cj))) continue;
-        // Over a lower terrace the icicles need clear air beneath the drift to hang in
-        const room = overLand ? (k - t.top[idx]) * s - 2 : 99;
-        if (room < 2 || (overLand && t.waterTop[idx] !== NO_WATER)) break;
-        for (let fx = 0; fx < s; fx++) {
-          for (let fz = 0; fz < s; fz++) {
-            const gx = ci * s + fx;
-            const gz = cj * s + fz;
-            const n = vnoise2(gx * U * 1.1 + 5.5, gz * U * 1.1 + 9.5);
-            if (n < (ultra ? 0.43 : 0.6)) continue;
-            const len = Math.min(room, 1 + Math.round((n - 0.5) * 18 + hash2(gx, gz) * 1.6));
-            for (let q = 1; q <= len; q++) {
-              vb.setCell(gx, k * s - q, gz, q > len - 2 ? PAL.glass : PAL.ice, GL);
-            }
-          }
-        }
-        break;
+  // --- Subtle icicle drapes beneath Ultra rim snow lips ---
+  if (ultra) {
+    const s = t.s;
+    for (const [ci, k, cj] of Array.from(t.lip).map((key) => {
+      const zOff = key % 4096;
+      const rem = (key - zOff) / 4096;
+      const yOff = rem % 4096;
+      const xOff = (rem - yOff) / 4096;
+      return [xOff - 2048, yOff - 2048, zOff - 2048] as [number, number, number];
+    })) {
+      if (((ci * 7 + cj * 13) & 3) !== 0) continue;
+      const gx = ci * s + 1;
+      const gz = cj * s + 1;
+      const len = 2 + Math.floor(hash2(ci, cj) * 4);
+      for (let q = 1; q <= len; q++) {
+        vb.setCell(gx, k * s - q, gz, q > len - 2 ? PAL.glass : PAL.ice, GL);
       }
     }
   }
 
-  // --- Overhanging stone spouts + two bold plunging rim waterfalls ---
+  // --- Overhanging stone spouts + two bold plunging rim waterfalls (SE Glade & SW Cabin) ---
   const falls: WaterfallSpec[] = [];
   const makeFall = (id: string, sx: number, sz: number, dx: number, dz: number): void => {
-    // March the channel centreline until the drawn terrain ends
     let px = sx;
     let pz = sz;
     for (let i = 0; i < 200; i++) {
       const idx = terrainIndex(t, Math.floor(px / t.cu), Math.floor(pz / t.cu));
       if (idx < 0 || !t.exists[idx]) break;
-      px += dx * 0.1;
-      pz += dz * 0.1;
+      px += dx * 0.15;
+      pz += dz * 0.15;
     }
     const gx = G(px);
     const gz = G(pz);
     const along = Math.abs(dz) > Math.abs(dx) ? 'z' : 'x';
     const sign = along === 'z' ? Math.sign(dz) : Math.sign(dx);
-    const wy = G(WATER_T0) - 1; // water surface cell
+    const wy = G(WATER_T0) - 1;
     const reach = 5;
     const fill = (a0: number, a1: number, c0: number, c1: number, y0: number, y1: number, col: number, o: VoxelAddOptions): void => {
-      // a = along-axis offset from the rim, c = cross-axis offset from the channel centre
       for (let a = a0; a < a1; a++) {
         for (let c = c0; c < c1; c++) {
           const cellX = along === 'z' ? gx + c : gx + sign * a;
@@ -2389,16 +2369,14 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
         }
       }
     };
-    fill(-4, reach, -4, 4, wy - 2, wy, PAL.cream, MS); // trough floor
-    fill(-4, reach, -4, -3, wy, wy + 3, PAL.creamLight, MS); // cheek walls
+    fill(-4, reach, -4, 4, wy - 2, wy, PAL.cream, MS);
+    fill(-4, reach, -4, -3, wy, wy + 3, PAL.creamLight, MS);
     fill(-4, reach, 3, 4, wy, wy + 3, PAL.creamLight, MS);
     fill(-2, reach, -4, -3, wy + 3, wy + 4, PAL.snow, MI);
     fill(-2, reach, 3, 4, wy + 3, wy + 4, PAL.snow, MI);
-    fill(-3, 3, -3, 3, wy - 4, wy - 2, PAL.creamDark, MS); // stepped corbels
-    fill(-3, 1, -2, 2, wy - 6, wy - 4, PAL.slate, MS);
+    fill(-3, 3, -3, 3, wy - 4, wy - 2, PAL.creamDark, MS);
     fill(0, reach, -3, 3, wy, wy + 1, PAL.water, WT);
-    // The plunge: a 6-wide, 2-deep voxel curtain with foam lanes, fraying into the mist
-    const bottom = G(-19);
+    const bottom = G(-18);
     for (let c = -3; c < 3; c++) {
       const lane = hash3(c, 5, gx + gz) > 0.45 ? PAL.foam : PAL.water;
       for (let y = wy; y > bottom; y--) {
@@ -2417,13 +2395,13 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
     falls.push({
       id,
       topPos: new THREE.Vector3(lipX, WATER_T0, lipZ),
-      bottomPos: new THREE.Vector3(lipX + dx * 0.4, -19.5, lipZ + dz * 0.4),
+      bottomPos: new THREE.Vector3(lipX + dx * 0.4, -18.5, lipZ + dz * 0.4),
       width: 1.5,
       color: PAL.foam,
     });
   };
-  makeFall('wf-south', 7.3, 12.0, -0.06, 0.998);
-  makeFall('wf-east', 17, 5.9, 1, 0);
+  makeFall('wf-se', 41.5, 59.5, 0.22, 0.975);
+  makeFall('wf-sw', -43.5, 57.5, -0.18, 0.984);
   return falls;
 }
 
@@ -2570,9 +2548,9 @@ function sculptIsletSteppingArch(ctx: SculptCtx): void {
 // UNLOCKABLE SANCTUARY DECOR (ids unchanged from Wave 1)
 // ---------------------------------------------------------------------------
 const SNOWMEN: { x: number; z: number; kind: 0 | 1 | 2 }[] = [
-  { x: -37, z: -7, kind: 0 },
-  { x: -30, z: -6, kind: 1 },
-  { x: -34, z: 1, kind: 2 },
+  { x: -49, z: -32, kind: 0 },
+  { x: -42, z: -31, kind: 1 },
+  { x: -46, z: -24, kind: 2 },
 ];
 
 function sculptLanternGarlands(vb: VoxelBuilder): void {
@@ -2593,29 +2571,28 @@ function sculptLanternGarlands(vb: VoxelBuilder): void {
     vb.setCell(gx, base + h, gz, PAL.gold, GDM);
     vb.fillGrid(gx, base + h - 2, gz, gx + 1, base + h, gz + 1, PAL.roseGold, EM);
   };
-  // Plaza ring (tall airy festival lanterns framing the widened plaza well above Violet & chase camera)
+  // Central Plaza festival ring (tall airy lanterns framing Sanctuary Plaza well above Violet & chase camera)
   const pcx = G(PLAZA.x);
   const pcz = G(PLAZA.z);
-  const c: [number, number][] = [[pcx - 19, pcz - 19], [pcx + 18, pcz - 19], [pcx + 18, pcz + 18], [pcx - 19, pcz + 18]];
+  const c: [number, number][] = [[pcx - 21, pcz - 21], [pcx + 20, pcz - 21], [pcx + 20, pcz + 20], [pcx - 21, pcz + 20]];
   for (const [gx, gz] of c) post(gx, gz, 0, 17);
   for (let i = 0; i < 4; i++) {
     const a = c[i];
     const b = c[(i + 1) % 4];
     garland(a[0], a[1], b[0], b[1], 16, 2);
   }
-  // Lagoon footbridge rails (raised overhead for clear Explore sightlines)
-  const { x0, len, z0, z1 } = MAIN_BRIDGE;
-  for (const gz of [z0 - 1, z1]) {
-    post(x0 - 1, gz, 0, 13);
-    post(x0 + len, gz, 0, 13);
-    garland(x0 - 1, gz, x0 + len, gz, 12, 2);
+  // Welcoming overhead lantern swag framing the garden walk into Pip's Yard
+  for (const gx of [-12, 11]) {
+    post(gx, 22, 0, 14);
+    post(gx, 34, 0, 14);
+    garland(gx, 22, gx, 34, 13, 2);
   }
 }
 
 function sculptAuroraArch(vb: VoxelBuilder): void {
-  const cx = G(AX);
-  const cz = G(-9.5);
-  const y0 = G(T2);
+  const cx = G(0);
+  const cz = G(-19.5);
+  const y0 = G(T_BRIDGEHEAD);
   const prism = [PAL.rose, 0xf9a8d4, PAL.crystalPale, PAL.crystal, PAL.iceCrystal, 0xa5f3fc, PAL.mint, 0xbbf7d0, PAL.goldPale];
   for (let gx = -13; gx < 13; gx++) {
     for (let gy = 0; gy < 13; gy++) {
@@ -2770,36 +2747,37 @@ function sculptEasel(vb: VoxelBuilder): void {
 }
 
 // ---------------------------------------------------------------------------
-// PASS 5A — 5-SPAN "BRIDGE TO COMPLETION", CROWN VAULT ISLET & STATION PROGRESSION FX
+// PASS 5A — SWEEPING NORTHWARD 5-SPAN RAINBOW BRIDGE, FAR NORTH CROWN VAULT & PROGRESSION FX
 // ---------------------------------------------------------------------------
 /**
- * The bridge leaves the summit's upper shelf due WEST, so all five spans read side-on from the
- * Hero Overlook, and arches over the sky gap to the Frostcrystal Crown Vault islet in the clear north-west sky.
- * Everything is authored in grid cells; span `i` is earned by Arena Star `i + 1`.
+ * The 5-Span Rainbow Bridge leaves Central Sanctuary's North Bridgehead due NORTH (-Z),
+ * arching 45u over the sky-sea to the Far North Crown Vault Island at (0, 4, -80).
+ * Everything is authored on the 0.25u voxel grid; span `i` is earned by Arena Star `i + 1`.
  */
 const CV = {
   spanCount: 5,
-  /** East face of span 0 (cells): the lip of the summit landing at x = -9.0u. */
-  x0: -36,
-  spanLen: 13,
-  /** Centre cell row of the 9-voxel deck (z = -14.5u). */
-  zc: -58,
-  halfW: 4,
-  /** Top cell of the summit landing (top face at 10.0u). */
-  topY: 39,
-  /** Voxel steps climbed by each span: a true rainbow arch, cresting at the middle span. */
-  rise: [3, 2, 0, -2, -3],
-  isletR: 13,
-  isletDepth: 10,
+  /** South face of span 0 (cells): lip of the Central Sanctuary North Bridgehead at z = -23.5u. */
+  z0: -94,
+  /** 36 fine cells = 9.0u per span -> 45.0u total bridge length (-23.5u to -68.5u). */
+  spanLen: 36,
+  /** Centre cell column of the 11-voxel deck (x = 0.0u). */
+  xc: 0,
+  halfW: 5,
+  /** Top cell of the North Bridgehead (top face at y = 4.0u). */
+  topY: G(T_BRIDGEHEAD) - 1,
+  /** Symmetric rainbow arch cresting at span 2 (y = 6.0u) and landing flush at y = 4.0u on Vault Island. */
+  rise: [5, 3, 0, -3, -5],
+  /** Fine-cell distance from north end of span 4 (-274) to Vault center (-320 = -80.0u). */
+  isletR: 46,
 } as const;
 const CV_TOTAL_RISE = CV.rise.reduce((a: number, b: number) => a + b, 0);
-/** Ghost-outline dash pattern along a span: three dashes with two gaps (dash, gap, dash, gap, dash). */
-const cvGhostDash = (k: number): boolean => k % 5 < 3;
-/** Top cell of the Vault islet's snow cap (flush with the last bridge step). */
+/** Ghost-outline dash pattern along a span. */
+const cvGhostDash = (k: number): boolean => k % 6 < 4;
+/** Top cell of the Vault Island snow cap (flush with the last bridge step, y = 4.0u). */
 const CV_VAULT_TOP = CV.topY + CV_TOTAL_RISE;
-/** Islet centre on a cell corner, directly beyond the fifth span. */
-const CV_VAULT_X = CV.x0 - CV.spanCount * CV.spanLen - CV.isletR;
-const CV_VAULT_Z = CV.zc + 0.5;
+/** Vault dais centre in fine cells: (0, -80.0u). */
+const CV_VAULT_X = CV.xc;
+const CV_VAULT_Z = CV.z0 - CV.spanCount * CV.spanLen - CV.isletR;
 
 /** One prism hue per span: rose -> honey -> mint -> ice -> amethyst (deck tile, pale tile). */
 const CV_SPAN_HUES: readonly [number, number][] = [
@@ -2810,30 +2788,27 @@ const CV_SPAN_HUES: readonly [number, number][] = [
   [PAL.crystal, PAL.crystalPale],
 ];
 
-/** Top deck cell of span `i` at local column `k` (0 = east end, toward the summit). */
+/** Top deck cell of span `i` at local row `k` (0 = south end, toward Sanctuary). */
 function cvDeckTop(i: number, k: number): number {
   let base = CV.topY;
   for (let s = 0; s < i; s++) base += CV.rise[s];
   return base + Math.round((CV.rise[i] * (k + 0.5)) / CV.spanLen);
 }
 
-/** Solid stepped crystal-and-gold arch segment (absolute cells, authored into a side builder). */
+/** Solid stepped crystal-and-gold arch segment running due North (-Z). */
 function sculptBridgeSpan(vb: VoxelBuilder, i: number): void {
   const [hue, pale] = CV_SPAN_HUES[i];
-  const xe = CV.x0 - i * CV.spanLen;
+  const zs = CV.z0 - i * CV.spanLen;
   const last = CV.spanLen - 1;
   for (let k = 0; k < CV.spanLen; k++) {
-    const gx = xe - 1 - k;
+    const gz = zs - 1 - k;
     const top = cvDeckTop(i, k);
     const pier = k === 0 || k === last;
-    // Stepped arch soffit: deep piers at both ends, a slim keystone run between them
-    const soffit = pier ? 3 : k === 1 || k === last - 1 ? 2 : 1;
-    for (let dz = -CV.halfW; dz <= CV.halfW; dz++) {
-      const gz = CV.zc + dz;
-      const edge = Math.abs(dz) === CV.halfW;
+    const soffit = pier ? 3 : k <= 2 || k >= last - 2 ? 2 : 1;
+    for (let dx = -CV.halfW; dx <= CV.halfW; dx++) {
+      const gx = CV.xc + dx;
+      const edge = Math.abs(dx) === CV.halfW;
       if (edge) {
-        // Prism kerb: a bold band of the span's own hue under a gold rail, so each built span
-        // reads as one rainbow colour from the Hero Overlook; tall gold finial posts on every pier
         vb.setCell(gx, top, gz, hue, CRM);
         vb.setCell(gx, top + 1, gz, (k & 1) === 0 ? hue : pale, CRM);
         vb.setCell(gx, top + 2, gz, (k & 1) === 0 ? PAL.gold : PAL.goldPale, GDM);
@@ -2842,14 +2817,14 @@ function sculptBridgeSpan(vb: VoxelBuilder, i: number): void {
           vb.setCell(gx, top + 5, gz, hue, EM);
           vb.setCell(gx, top + 6, gz, pale, EM);
         }
-      } else if (dz === 0) {
-        vb.setCell(gx, top, gz, pale, EM); // luminous guide line down the walkway
+      } else if (dx === 0) {
+        vb.setCell(gx, top, gz, pale, EM);
       } else {
-        vb.setCell(gx, top, gz, ((k + dz) & 1) === 0 ? hue : pale, CRM);
+        vb.setCell(gx, top, gz, ((k + dx) & 1) === 0 ? hue : pale, CRM);
       }
       for (let d = 1; d <= soffit; d++) {
         const col = d === 1 ? PAL.amethLight : d === 2 ? PAL.ameth : PAL.amethDark;
-        if (d > 1 && !edge && Math.abs(dz) < CV.halfW - 1 && !pier) continue;
+        if (d > 1 && !edge && Math.abs(dx) < CV.halfW - 1 && !pier) continue;
         if (edge && d === 1) vb.setCell(gx, top - d, gz, pale, CRM);
         else vb.setCell(gx, top - d, gz, col, MI);
       }
@@ -2857,62 +2832,47 @@ function sculptBridgeSpan(vb: VoxelBuilder, i: number): void {
   }
 }
 
-/** Static summit landing + the jewel-like Crown Vault islet, authored into the island's own voxel buckets. */
+/** Static North Bridgehead + Far North Crown Vault receiving landing, dais, Mystery Chest & prism pylons. */
 function sculptCrownVault(ctx: SculptCtx): void {
-  const { vb, ultra } = ctx;
+  const { vb } = ctx;
 
-  // --- Summit landing: a frost-stone bridgehead with an amethyst inlay and two warm lanterns ---
-  const lx0 = CV.x0;
-  const lx1 = CV.x0 + 7;
-  const lz0 = CV.zc - CV.halfW - 1;
-  const lz1 = CV.zc + CV.halfW + 2;
+  // --- Sanctuary North Bridgehead landing (z = -23.5u..-21.5u, y = 4.0u) ---
+  const lx0 = CV.xc - CV.halfW - 2;
+  const lx1 = CV.xc + CV.halfW + 3;
+  const lz0 = CV.z0;
+  const lz1 = CV.z0 + 8;
   for (let gx = lx0; gx < lx1; gx++) {
     for (let gz = lz0; gz < lz1; gz++) {
       const ring = Math.min(gx - lx0, lx1 - 1 - gx, gz - lz0, lz1 - 1 - gz);
       if (ring === 1) vb.setCell(gx, CV.topY, gz, ((gx + gz) & 3) === 0 ? PAL.crystalPale : PAL.crystal, CRM);
       else vb.setCell(gx, CV.topY, gz, ring === 0 ? PAL.cobbleLight : ((gx + gz) & 1) === 0 ? PAL.creamLight : PAL.cream, MI);
-      // Masonry footing (the terrain trims away whatever is already inside the crag)
-      const drop = 2 + Math.max(0, 3 - (gx - lx0));
-      for (let d = 1; d <= drop; d++) {
-        if (gx - lx0 < d - 2) continue; // corbelled lip stepping back under the bridgehead
-        vb.setCell(gx, CV.topY - d, gz, d < 3 ? PAL.creamDark : PAL.slateDark, MS);
-      }
     }
   }
-  for (const gz of [lz0, lz1 - 1]) crystalLantern(vb, lx0 + 1, CV.topY + 1, gz, 3, PAL.warmGlow);
+  for (const gx of [lx0, lx1 - 1]) crystalLantern(vb, gx, CV.topY + 1, lz0 + 1, 3, PAL.warmGlow);
 
-  // --- Crown Vault islet: snow cap over cream -> slate -> amethyst -> indigo strata ---
+  // --- Receiving causeway on Far North Crown Vault Island (connects span 4 north tip cleanly onto terrain) ---
+  const northEnd = CV.z0 - CV.spanCount * CV.spanLen;
+  for (let gz = northEnd - 12; gz < northEnd; gz++) {
+    for (let dx = -CV.halfW; dx <= CV.halfW; dx++) {
+      const gx = CV.xc + dx;
+      const edge = Math.abs(dx) === CV.halfW;
+      vb.setCell(gx, CV_VAULT_TOP, gz, edge ? PAL.cobbleLight : ((gx + gz) & 1) === 0 ? PAL.creamLight : PAL.cream, MH);
+      vb.setCell(gx, CV_VAULT_TOP - 1, gz, PAL.creamDark, MS);
+    }
+  }
+  for (const gx of [CV.xc - CV.halfW, CV.xc + CV.halfW]) crystalLantern(vb, gx, CV_VAULT_TOP + 1, northEnd - 2, 3, PAL.crystalPale);
+
+  // --- Frost-stone Royal Dais ringed with glowing amethyst inlay atop the Vault Island ---
   const cx = CV_VAULT_X;
   const cz = CV_VAULT_Z;
   const top = CV_VAULT_TOP;
-  for (let d = 0; d < CV.isletDepth; d++) {
-    const y = top - d;
-    const f = d / CV.isletDepth;
-    const rad = CV.isletR * (1 - Math.pow(f, 1.25)) + 0.6;
-    roundDisc(vb, cx, cz, y, 0, rad + 1, (dx, dz, rr) => {
-      const gx = Math.floor(dx);
-      const gz = Math.floor(dz);
-      const wob = (hash3(gx >> 1, 977 + (y >> 1), gz >> 1) - 0.5) * (d === 0 ? 0.5 : 1.8);
-      if (rr > rad + wob) return null;
-      if (d === 0) return PAL.snow;
-      if (d === 1 && rr > rad - 1.6) return PAL.snow;
-      const h = ultra ? hash3((gx + (y & 1)) >> 1, y + 977, (gz + (y & 1)) >> 1) : 0;
-      if (f < 0.26) return tone3(PAL.cream, PAL.creamLight, PAL.creamDark, h);
-      if (f < 0.56) return tone3(PAL.slate, PAL.slateLight, PAL.slateDark, h);
-      if (f < 0.84) return tone3(PAL.ameth, PAL.amethLight, PAL.amethDark, h);
-      return tone3(PAL.indigo, PAL.indigoLight, PAL.indigoDark, h);
-    });
-  }
-  crystalCluster(ctx, Math.round(cx), top - CV.isletDepth, Math.round(cz), 1, -1, [PAL.crystal, PAL.crystalPale, PAL.rose], 977);
-
-  // Frost-stone dais ringed with a glowing amethyst inlay
-  roundDisc(vb, cx, cz, top + 1, 0, 9.4, (dx, dz, rr) => {
-    if (rr >= 8.2) return null;
+  roundDisc(vb, cx, cz, top + 1, 0, 12.0, (dx, dz, rr) => {
+    if (rr >= 10.4) return null;
     return ((Math.floor(dx) + Math.floor(dz)) & 1) === 0 ? PAL.creamLight : PAL.cream;
   });
-  roundDisc(vb, cx, cz, top + 1, 8.2, 9.4, (dx, dz) => (((Math.floor(dx) + Math.floor(dz)) & 3) === 0 ? PAL.crystalPale : PAL.crystal), CRM);
+  roundDisc(vb, cx, cz, top + 1, 10.4, 12.0, (dx, dz) => (((Math.floor(dx) + Math.floor(dz)) & 3) === 0 ? PAL.crystalPale : PAL.crystal), CRM);
 
-  // Mystery Chest: amethyst body, gold bands, glowing keyhole facing the Hero Overlook
+  // Mystery Chest: amethyst body, gold bands, glowing keyhole facing South (+z toward Sanctuary)
   const bx = Math.round(cx) - 3;
   const bz = Math.round(cz) - 2;
   const by = top + 2;
@@ -2923,19 +2883,19 @@ function sculptCrownVault(ctx: SculptCtx): void {
   vb.fillGrid(bx + 2, by + 1, bz + 3, bx + 4, by + 3, bz + 4, PAL.goldPale, GDM);
   vb.fillGrid(bx + 2, by + 1, bz + 4, bx + 4, by + 2, bz + 5, PAL.warmGlow, EM);
 
-  // Four prism pylons standing guard just outside the crystal dome
+  // Four prism pylons standing guard around the Crown Vault crystal dome
   const pylons: [number, number, number][] = [
-    [-9, -9, PAL.rose],
-    [8, -9, PAL.iceCrystal],
-    [-9, 8, PAL.mint],
-    [8, 8, PAL.crystal],
+    [-11, -11, PAL.rose],
+    [10, -11, PAL.iceCrystal],
+    [-11, 10, PAL.mint],
+    [10, 10, PAL.crystal],
   ];
   for (const [ox, oz, hue] of pylons) {
     const px = Math.round(cx) + ox;
     const pz = Math.round(cz) + oz;
     vb.fillGrid(px - 1, top + 1, pz - 1, px + 2, top + 2, pz + 2, PAL.creamDark, MS);
-    vb.fillGrid(px, top + 2, pz, px + 1, top + 6, pz + 1, hue, CRM);
-    vb.setCell(px, top + 6, pz, PAL.goldPale, EM);
+    vb.fillGrid(px, top + 2, pz, px + 1, top + 7, pz + 1, hue, CRM);
+    vb.setCell(px, top + 7, pz, PAL.goldPale, EM);
   }
 }
 
@@ -3023,6 +2983,7 @@ const PROGRESSION_FX_VERTEX = /* glsl */ `
   varying float vShade;
   varying vec3 vN;
   varying vec3 vView;
+  varying vec2 vWorldXZ;
   void main() {
     vPartColor = uPart[int(aPart + 0.5)];
     vFx = aFx;
@@ -3030,7 +2991,9 @@ const PROGRESSION_FX_VERTEX = /* glsl */ `
     vShade = 0.84 + 0.16 * normal.y;
     vec3 lifted = position;
     if (int(aPart + 0.5) == DOME_PART) lifted.y += 5.0 * smoothstep(0.0, 0.9, uVaultOpen);
-    vec4 mv = modelViewMatrix * vec4(lifted, 1.0);
+    vec4 wp = modelMatrix * vec4(lifted, 1.0);
+    vWorldXZ = wp.xz;
+    vec4 mv = viewMatrix * wp;
     vN = normalMatrix * normal;
     vView = -mv.xyz;
     // Hidden parts collapse outside the clip volume: zero fill cost for unbuilt/awakened pieces
@@ -3040,12 +3003,15 @@ const PROGRESSION_FX_VERTEX = /* glsl */ `
 
 const PROGRESSION_FX_FRAGMENT = /* glsl */ `
   uniform float uTime;
+  uniform vec2 uFxOrigin;
+  uniform vec2 uFxFadeRange;
   varying vec4 vPartColor;
   varying vec4 vFx;
   varying float vAdd;
   varying float vShade;
   varying vec3 vN;
   varying vec3 vView;
+  varying vec2 vWorldXZ;
   void main() {
     float a = vPartColor.a * vFx.x;
     float ndv = abs(dot(normalize(vN), normalize(vView)));
@@ -3056,6 +3022,9 @@ const PROGRESSION_FX_FRAGMENT = /* glsl */ `
     if (vFx.z >= 0.0) a *= pow(1.0 - vFx.z, 1.3) * (0.84 + 0.16 * sin(vFx.z * 18.0 - uTime * 2.6));
     // aFx.y > 0: twinkling glint (ghost shimmer dots, frost facets)
     if (vFx.y > 0.0) a *= 0.3 + 1.5 * pow(0.5 + 0.5 * sin(uTime * 2.3 + vFx.y * 6.2832), 4.0);
+    // Respect Explore Mode horizon mist so distant island beacons & ghost spans dissolve cleanly in Near 4x fog
+    float distXZ = length(vWorldXZ - uFxOrigin);
+    a *= 1.0 - smoothstep(uFxFadeRange.x, uFxFadeRange.y, distXZ);
     a = clamp(a, 0.0, 1.0);
     if (a < 0.004) discard;
     gl_FragColor = vec4(vPartColor.rgb * vShade, a);
@@ -3104,7 +3073,7 @@ function buildProgressionWorld(args: {
 }): ProgressionWorldSpec {
   const { ultra, pb, rootGroup, landmarks, stationVeils, disposables } = args;
   const vaultCenter = new THREE.Vector3(CV_VAULT_X * U, (CV_VAULT_TOP + 1) * U, CV_VAULT_Z * U);
-  const bridgeEast = CV.x0 * U;
+  const bridgeSouth = CV.z0 * U;
   const bridgeLen = CV.spanCount * CV.spanLen * U;
 
   const partColors: THREE.Vector4[] = [];
@@ -3156,41 +3125,40 @@ function buildProgressionWorld(args: {
     const pos = geo.getAttribute('position');
     const aSpan = new Float32Array(pos.count).fill(i);
     const aAlong = new Float32Array(pos.count);
-    for (let v = 0; v < pos.count; v++) aAlong[v] = clamp((bridgeEast - pos.getX(v)) / bridgeLen, 0, 1);
+    for (let v = 0; v < pos.count; v++) aAlong[v] = clamp((bridgeSouth - pos.getZ(v)) / bridgeLen, 0, 1);
     geo.setAttribute('aSpan', new THREE.BufferAttribute(aSpan, 1));
     geo.setAttribute('aAlong', new THREE.BufferAttribute(aAlong, 1));
     spanGeos.push(geo);
     const bb = geo.boundingBox as THREE.Box3;
     spanCenters.push(bb.getCenter(new THREE.Vector3()));
     const midTop = (cvDeckTop(i, CV.spanLen >> 1) + 1) * U;
-    spanAnchors.push(new THREE.Vector3((CV.x0 - (i + 0.5) * CV.spanLen) * U, midTop + 0.1, (CV.zc + 0.5) * U));
+    spanAnchors.push(new THREE.Vector3((CV.xc + 0.5) * U, midTop + 0.1, (CV.z0 - (i + 0.5) * CV.spanLen) * U));
 
-    // Ghost twin: a dashed frosted outline of the missing piece — dashed kerbs down both flanks,
-    // four corner posts and a faint deck pane between them (never the full solid silhouette)
+    // Ghost twin: a dashed frosted outline of the missing piece along -Z
     const ghost = addPart(0xdff1ff, 0.62);
     ghostParts.push(ghost);
-    const xEast = CV.x0 - i * CV.spanLen;
-    for (let k = 0; k < CV.spanLen; k++) {
+    const zSouth = CV.z0 - i * CV.spanLen;
+    for (let k = 0; k < CV.spanLen; k += 2) {
       const top = cvDeckTop(i, k);
-      const cxk = (xEast - k - 0.5) * U;
-      const post = k === 0 || k === CV.spanLen - 1;
-      for (const dz of [-CV.halfW, CV.halfW]) {
-        const czk = (CV.zc + dz + 0.5) * U;
-        if (cvGhostDash(k)) fxBox(cxk, (top + 1.5) * U, czk, U, 3 * U, U, ghost, { alpha: 0.9, add: 0.12 });
+      const czk = (zSouth - k - 1) * U;
+      const post = k === 0 || k >= CV.spanLen - 2;
+      for (const dx of [-CV.halfW, CV.halfW]) {
+        const cxk = (CV.xc + dx + 0.5) * U;
+        if (cvGhostDash(k)) fxBox(cxk, (top + 1.5) * U, czk, U, 3 * U, U * 2, ghost, { alpha: 0.9, add: 0.12 });
         if (post) fxBox(cxk, (top + 4.5) * U, czk, U, 3 * U, U, ghost, { alpha: 0.9, add: 0.12 });
       }
-      fxBox(cxk, (top + 0.5) * U, (CV.zc + 0.5) * U, U, U, (2 * CV.halfW - 1) * U, ghost, { alpha: 0.2, add: 0.1 });
+      fxBox((CV.xc + 0.5) * U, (top + 0.5) * U, czk, (2 * CV.halfW - 1) * U, U, U * 2, ghost, { alpha: 0.2, add: 0.1 });
     }
     // Gentle shimmer dots drifting where the missing piece belongs
     for (let d = 0; d < 7; d++) {
       const fx = hash3(i * 13 + d, 5, 71);
       const fz = hash3(i * 13 + d, 9, 71);
       const fy = hash3(i * 13 + d, 3, 71);
-      const s = 0.13 + 0.08 * hash3(i * 13 + d, 1, 71);
+      const s = 0.14 + 0.08 * hash3(i * 13 + d, 1, 71);
       fxBox(
-        (CV.x0 - (i + 0.08 + 0.84 * fx) * CV.spanLen) * U,
+        (CV.xc + 0.5 + (fx - 0.5) * 9.0) * U,
         midTop + 0.35 + fy * 1.1,
-        (CV.zc + 0.5 + (fz - 0.5) * 8.4) * U,
+        (CV.z0 - (i + 0.08 + 0.84 * fz) * CV.spanLen) * U,
         s, s, s,
         ghost,
         { alpha: 1.5, twinkle: 0.07 + 0.9 * hash3(i * 13 + d, 7, 71), add: 0.85 },
@@ -3266,19 +3234,19 @@ function buildProgressionWorld(args: {
     const extent = new THREE.Vector3(sv.extent[0], sv.extent[1], sv.extent[2]);
     stations.push({ arenaIndex: sv.arenaIndex, base, gem: lm.worldPos.clone(), extent });
 
-    // Dormant: a faceted frost-crystal veil domed over the whole station
+    // Dormant: compact faceted crystal frost-sheath tightly enclosing ONLY the floating spire gem
+    // (eliminates the oversized gray translucent dome that used to loom behind the Clocktower!)
     const veil = addPart(0xdcefff, 0.5);
     veilParts.push(veil);
-    const dome = crystalDomeGeometry(ultra ? 2 : 1, extent.x, extent.y, extent.z);
-    dome.translate(base.x, base.y - 0.1, base.z);
-    // Sparse glinting facets: every vertex of a facet shares one twinkle phase
-    const facets = dome.getAttribute('position').count / 3;
+    const sheath = crystalDomeGeometry(ultra ? 1 : 0, Math.min(0.9, extent.x), Math.min(1.3, extent.y), Math.min(0.9, extent.z));
+    sheath.translate(lm.worldPos.x, lm.worldPos.y - 0.42, lm.worldPos.z);
+    const facets = sheath.getAttribute('position').count / 3;
     const tw = new Float32Array(facets * 3);
     for (let f = 0; f < facets; f++) {
-      const glint = hash3(sv.arenaIndex * 31 + f, 17, 5) > 0.82 ? 0.05 + 0.95 * hash3(sv.arenaIndex * 31 + f, 19, 5) : 0;
+      const glint = hash3(sv.arenaIndex * 31 + f, 17, 5) > 0.78 ? 0.05 + 0.95 * hash3(sv.arenaIndex * 31 + f, 19, 5) : 0;
       tw[f * 3] = tw[f * 3 + 1] = tw[f * 3 + 2] = glint;
     }
-    pushFx(dome, veil, { alpha: 1, fresnel: 0.9 });
+    pushFx(sheath, veil, { alpha: 0.85, fresnel: 0.9 });
     const veilFx = fxGeos[fxGeos.length - 1].getAttribute('aFx') as THREE.BufferAttribute;
     for (let v = 0; v < veilFx.count; v++) veilFx.setY(v, tw[v]);
 
@@ -3351,6 +3319,8 @@ function buildProgressionWorld(args: {
     uPart: { value: partColors },
     uVaultOpen: { value: 0 },
     uTime: voxelSharedUniforms.uTime,
+    uFxOrigin: voxelSharedUniforms.uFxOrigin,
+    uFxFadeRange: voxelSharedUniforms.uFxFadeRange,
   };
   const fxMat = new THREE.ShaderMaterial({
     uniforms: fxUniforms,
@@ -3381,7 +3351,7 @@ function buildProgressionWorld(args: {
   hitCollider.userData = { crownVault: true };
   rootGroup.add(hitCollider);
 
-  const bridgeMid = new THREE.Vector3(bridgeEast - bridgeLen * 0.62, vaultCenter.y - 0.6, vaultCenter.z);
+  const bridgeMid = new THREE.Vector3(CV.xc * U, vaultCenter.y + 0.6, bridgeSouth - bridgeLen * 0.56);
   return {
     spanCount: CV.spanCount,
     spanMesh,
@@ -3400,7 +3370,7 @@ function buildProgressionWorld(args: {
     spanColors: CV_SPAN_HUES.map(([hue]) => hue),
     stations,
     beaconHeight: BEACON_HEIGHT,
-    landing: new THREE.Vector3((CV.x0 + 3.5) * U, (CV.topY + 1) * U, (CV.zc + 0.5) * U),
+    landing: new THREE.Vector3((CV.xc + 0.5) * U, (CV.topY + 1) * U, (CV.z0 + 4) * U),
     vault: {
       center: vaultCenter,
       crownLockedY: vaultCenter.y + 1.75,
@@ -3410,7 +3380,7 @@ function buildProgressionWorld(args: {
       domeHeight,
       hitCollider,
     },
-    cameraPos: new THREE.Vector3(bridgeMid.x + 5.5, bridgeMid.y + 6.2, bridgeMid.z + 21),
+    cameraPos: new THREE.Vector3(bridgeMid.x + 42, bridgeMid.y + 16, bridgeMid.z + 24),
     cameraTarget: bridgeMid,
   };
 }
@@ -3419,50 +3389,35 @@ function buildProgressionWorld(args: {
 // ASSEMBLY
 // ---------------------------------------------------------------------------
 const PATROL_NODES: [number, number][] = [
-  [-4.9, 4.5], // 0 plaza W
-  [-4.05, 6.55], // 1 plaza SW
-  [-2, 7.4], // 2 plaza S
-  [0.05, 6.55], // 3 plaza SE
-  [0.9, 4.5], // 4 plaza E
-  [0.05, 2.45], // 5 plaza NE
-  [-2, 1.6], // 6 plaza N
-  [-4.05, 2.45], // 7 plaza NW
-  [-2, 9.0], // 8 promenade
-  [-2, 10.625], // 9 promenade crossing
-  [-2, 13.0], // 10 promenade south
-  [-2, 14.9], // 11 Builder's bridge head
-  [-2, 17.4], // 12 Builder's bridge
-  [1.0, 10.625], // 13 lagoon walk
-  [4.4, 10.625], // 14 lagoon walk east
-  [5.8, 10.625], // 15 footbridge approach W
-  [6.75, 10.625], // 16 footbridge west span
-  [8.25, 10.625], // 17 footbridge east span
-  [9.6, 10.625], // 18 footbridge approach E
-  [11.5, 10.5], // 19 conservatory path
-  [12.9, 10.5], // 20 conservatory door
-  [-5.6, 8.0], // 21 sanctuary path
-  [-7.4, 9.6], // 22 path bend
-  [-10.0, 10.9], // 23 forecourt gate
-  [-13.6, 10.5], // 24 forecourt
-  [-16.6, 10.3], // 25 forecourt west
-  [-17.25, 8.6], // 26 porch approach
-  [-17.25, 6.5], // 27 porch centre
-  [-15.3, 6.5], // 28 porch east
-  [-18.2, 6.5], // 29 porch west
+  [-4.4, -3.0], // 0 plaza W
+  [-3.2, 0.2],  // 1 plaza SW
+  [0.0, 2.0],   // 2 plaza S
+  [3.2, 0.2],   // 3 plaza SE
+  [4.4, -3.0],  // 4 plaza E
+  [3.2, -6.2],  // 5 plaza NE
+  [0.0, -7.8],  // 6 plaza N
+  [-3.2, -6.2], // 7 plaza NW
+  [0.0, 4.2],   // 8 spawn promenade (Pip beside Violet!)
+  [0.0, 6.8],   // 9 Pip's Yard North walk
+  [0.0, 8.2],   // 10 Pip's Yard North Gate threshold
+  [5.2, 3.5],   // 11 east lawn
+  [9.2, 1.5],   // 12 East Bridge approach
+  [-5.2, 3.5],  // 13 west lawn
+  [-7.5, 2.2],  // 14 Wishing Fountain view
 ];
 const PATROL_EDGES: [number, number][] = [
   [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 0],
-  [2, 8], [8, 9], [9, 10], [10, 11], [11, 12],
-  [9, 13], [13, 14], [14, 15], [15, 16], [16, 17], [17, 18], [18, 19], [19, 20],
-  [1, 21], [21, 22], [22, 23], [23, 24], [24, 25], [25, 26], [26, 27], [27, 28], [27, 29],
+  [2, 8], [8, 9], [9, 10],
+  [3, 11], [11, 12],
+  [1, 13], [13, 14],
 ];
 const PET_PAD_NODES: Record<string, number> = {
-  pip: 2,
-  mochi: 4,
-  luna: 0,
-  waddles: 15,
-  clover: 23,
-  sparkle: 27,
+  pip: 8,
+  mochi: 3,
+  luna: 1,
+  waddles: 11,
+  clover: 13,
+  sparkle: 9,
 };
 
 function invisibleBox(w: number, h: number, d: number): THREE.Mesh {
@@ -3493,37 +3448,39 @@ export function buildFrostcrystalIsland(
     return mesh;
   };
 
-  // ===== 1) Fixed landmark & street sculpts (authored before terrain so AO can see them) =====
+  // ===== 1) Fixed landmark, bridge & street sculpts (authored before terrain so AO can see them) =====
   sculptBeacon(ctx);
   sculptForge(ctx);
   sculptClockTower(ctx);
   sculptQuarry(ctx);
   sculptDome(ctx);
   sculptCabin(ctx);
-  sculptArchBridge(ctx, MAIN_BRIDGE, 0, 3, 8);
-  sculptArchBridge(ctx, T1_BRIDGE, G(T1), 2, 7);
+  sculptGrandStairs(ctx);
+  for (const bridge of ARCH_BRIDGES) sculptArchipelagoBridge(ctx, bridge);
+  sculptGlideLedges(ctx);
+  sculptSanctuaryPaths(ctx);
   sculptToys(ctx);
-  sculptBuildersWing(ctx);
   sculptCrownVault(ctx);
 
-  // ===== 2) Terrain shell (strata, tiers, lagoon, cascade, keel) =====
+  // ===== 2) Hollow-shell 1.0u multi-island terrain =====
   const terrain = generateTerrain(lod, (gx, gy, gz) => vb.isOpaqueAt(gx, gy, gz));
   const solidExt = (gx: number, gy: number, gz: number): boolean => terrainSolid(terrain, gx, gy, gz);
 
-  // ===== 3) Terrain-aware dressing =====
+  // ===== 3) Frozen ponds + terrain-aware dressing =====
+  sculptPonds(ctx);
   const waterfalls = dressTerrain(ctx, terrain);
   vb.removeCellsWhere(solidExt);
 
   // ===== 4) Walkable surfaces + verified pet patrol graph =====
   const { x0: cx0, x1: cx1, z1: cz1 } = CABIN;
   const walkPatches: WalkPatch[] = [
-    bridgeWalkPatch(MAIN_BRIDGE, 0),
-    bridgeWalkPatch(T1_BRIDGE, G(T1)),
     { x0: cx0 * U, x1: cx1 * U, z0: cz1 * U, z1: (cz1 + 4) * U, height: () => U },
-    // Builder's crystal-lantern bridge: flush deck between the amethyst kerbs
-    { x0: AX - 0.75, x1: AX + 0.75, z0: WING_BRIDGE.z0, z1: WING_BRIDGE.z1, height: () => 0 },
   ];
   const walkHeightAt = (x: number, z: number): number => {
+    const stairH = grandStairsHeightAt(x, z);
+    if (stairH > -100) return stairH;
+    const bridgeH = archBridgeHeightAt(x, z);
+    if (bridgeH > -100) return bridgeH;
     for (const p of walkPatches) {
       if (x >= p.x0 && x < p.x1 && z >= p.z0 && z < p.z1) return p.height(x, z);
     }
@@ -3534,25 +3491,48 @@ export function buildFrostcrystalIsland(
     ...SNOWMEN.map((sm): [number, number, number] => [(sm.x + 2.5) * U, (sm.z + 2.5) * U, 0.8]),
   ];
   const spanAt = (x: number, z: number) => {
-    const k = CV.x0 - 1 - Math.floor(x / U);
-    return k >= 0 && k < CV.spanLen * CV.spanCount && Math.abs(z / U - CV_VAULT_Z) < 3.5
+    const k = CV.z0 - 1 - Math.floor(z / U);
+    return k >= 0 && k < CV.spanLen * CV.spanCount && Math.abs(x / U - (CV.xc + 0.5)) < CV.halfW - 0.5
       ? 1 + Math.floor(k / CV.spanLen) : 0;
   };
   const walkMap = new WalkMap((x, z) => {
     const gx = Math.floor(x / U);
     const gz = Math.floor(z / U);
     const span = spanAt(x, z);
-    if (span) return (cvDeckTop(span - 1, (CV.x0 - 1 - gx) % CV.spanLen) + 1) * U;
+    if (span) return (cvDeckTop(span - 1, (CV.z0 - 1 - gz) % CV.spanLen) + 1) * U;
+
+    // Permanent walkable bridges & Grand North Stairs stay cleanly unobstructed by adjacent kerb lanterns
+    const bridgeH = archBridgeHeightAt(x, z);
+    if (bridgeH > -100) return bridgeH;
+    const stairH = grandStairsHeightAt(x, z);
+    if (stairH > -100) return stairH;
+
     let y = walkHeightAt(x, z);
-    if (gx >= CV.x0 && gx < CV.x0 + 7 && Math.abs(gz - CV.zc) <= 4) y = (CV.topY + 1) * U;
-    const r = Math.hypot(x / U - CV_VAULT_X, z / U - CV_VAULT_Z);
-    if (r <= CV.isletR) y = (CV_VAULT_TOP + (r < 9.4 ? 2 : 1)) * U;
-    if (Math.max(Math.abs(x - WING.x), Math.abs(z - WING.z)) < WING.deck) y = TERRACE_CENTER.y;
-    if (y < -100 || decorKeepOut.some(([a,b,r]) => Math.hypot(x-a,z-b) < r)) return -999;
-    // Keep shoulders clear of tall walls without narrowing the low bridge kerbs.
+    // North Bridgehead & Far North Crown Vault receiving deck + royal dais
+    if (Math.abs(gx - CV.xc) <= CV.halfW + 1 && gz >= CV.z0 && gz < CV.z0 + 8) y = (CV.topY + 1) * U;
+    const northEnd = CV.z0 - CV.spanCount * CV.spanLen;
+    if (Math.abs(gx - CV.xc) <= CV.halfW && gz >= northEnd - 12 && gz < northEnd) y = (CV_VAULT_TOP + 1) * U;
+    const vr = Math.hypot(x / U - CV_VAULT_X, z / U - CV_VAULT_Z);
+    if (vr < 11.8) y = (CV_VAULT_TOP + 2) * U;
+
+    // Pip's Yard deck (y = 0.25) + perimeter split-rail timber fence with 4 wide open gates (N, S, E, W)
+    const ydx = Math.abs(x - TERRACE_CENTER.x);
+    const ydz = Math.abs(z - TERRACE_CENTER.z);
+    const maxYard = Math.max(ydx, ydz);
+    if (maxYard <= PIPS_YARD_DECK) {
+      y = TERRACE_CENTER.y;
+    } else if (maxYard <= PIPS_YARD_DECK + 0.55) {
+      const inNorthGate = z < TERRACE_CENTER.z && ydx < 2.35;
+      const inSouthGate = z > TERRACE_CENTER.z && ydx < 1.85;
+      const inSideGate = ydx > PIPS_YARD_DECK && ydz < 1.6;
+      if (!inNorthGate && !inSouthGate && !inSideGate) return -999;
+    }
+
+    if (y < -100 || decorKeepOut.some(([a, b, r]) => Math.hypot(x - a, z - b) < r)) return -999;
+    // Keep shoulders clear of tall landmark walls without narrowing bridges or Pip's Yard
     const base = G(y);
     for (let dy = 0; dy < 8; dy++) if (vb.hasCell(gx, base + dy, gz)) return -999;
-    for (const [dx,dz] of NB4) if (vb.hasCell(gx+dx,base+5,gz+dz)) return -999;
+    for (const [dx, dz] of NB4) if (vb.hasCell(gx + dx, base + 5, gz + dz)) return -999;
     return y;
   }, spanAt);
   const issues: string[] = [];
@@ -3780,7 +3760,7 @@ export function buildFrostcrystalIsland(
     hats.push(hat);
   }
   const snowCollider = invisibleBox(3.8, 3.2, 3.8);
-  snowCollider.position.set(-7.9, 1.6, -0.2);
+  snowCollider.position.set(-10.8, 1.6, -6.6);
   snowCollider.userData = { toyId: 'snowman_trio' };
   snowmen.add(snowCollider);
   toys.push({
@@ -3788,7 +3768,7 @@ export function buildFrostcrystalIsland(
     kind: 'snowmen',
     decorId: 'snowman_trio',
     hitCollider: snowCollider,
-    anchor: new THREE.Vector3(-7.9, 2.6, -0.2),
+    anchor: new THREE.Vector3(-10.8, 2.6, -6.6),
     animParts: hats,
   });
 
@@ -3852,22 +3832,21 @@ export function buildFrostcrystalIsland(
     satellites.push({ id, group: g, basePos: g.position.clone(), bobAmp, bobSpeed, phase });
     return g;
   };
-  const shrine = makeIslet('lantern-shrine', [-24.5, 2.5, -5.5], sculptIsletLanternShrine, 0.34, 0.62, 0);
-  makeIslet('twin-spire', [27.5, 8, -15], sculptIsletTwinSpire, 0.42, 0.5, 1.7);
-  // (Pass 5A: the star-gazer's islet drifted north-east so the Bridge to Completion owns the north-west sky)
-  makeIslet('telescope', [6, 12.5, -25.5], sculptIsletTelescope, 0.3, 0.56, 3.1);
-  makeIslet('stepping-arch', [27.5, -1, 12.5], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
+  const shrine = makeIslet('lantern-shrine', [-34, 6.0, 4.0], sculptIsletLanternShrine, 0.34, 0.62, 0);
+  makeIslet('twin-spire', [36, 12.0, -20.0], sculptIsletTwinSpire, 0.42, 0.5, 1.7);
+  makeIslet('telescope', [30, 14.0, -64.0], sculptIsletTelescope, 0.3, 0.56, 3.1);
+  makeIslet('stepping-arch', [16, 4.0, 34.0], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
 
   // ===== 12) Purposeful point lights (9 here + the engine's beacon light = 10) =====
-  addLight(rootGroup, cabinX, 2.8, CABIN.z1 * U + 1.4, 0xffb060, 6, 32, 14, 0.2, true); // cabin hearth & windows
-  addLight(rootGroup, FORGE.x + 0.3, T1 + 2.2, FORGE.z + 0.4, 0xff6a2a, 10, 70, 14, 0.35, true); // forge ember coals
-  addLight(rootGroup, dialCenter.x, dialCenter.y, dialCenter.z + 1.4, 0xffe2a8, 0, 26, 10, 0, false); // backlit clockface
-  addLight(rootGroup, TOWER.x + 4.6, T1 + 2.0, TOWER.z + 3.4, 0xffb48f, 4, 45, 11, 0.12, true); // market lantern
-  addLight(rootGroup, DOME.x, 2.8, DOME.z, 0xfff0b8, 6, 42, 11, 0, true); // conservatory glow
-  addLight(rootGroup, EASEL_POS.x + 0.4, 2.9, EASEL_POS.z + 1.9, 0xffe9c4, 0, 18, 7, 0, false); // lantern-lit art easel
-  addLight(rootGroup, QUARRY.x - 0.4, 2.6, QUARRY.z - 0.4, 0xc084fc, 3, 40, 11, 0, false); // ten-pillars
-  addLight(shrine, 0, 1.5, 1.1, 0xffb48f, 4, 40, 10, 0.15, false); // shrine lantern
-  addLight(rootGroup, AX, 2.4, 13.4, 0xffc58a, 0, 30, 13, 0.08, false); // promenade + Builder's bridge lanterns
+  addLight(rootGroup, cabinX, 2.8, CABIN.z1 * U + 1.4, 0xffb060, 6, 32, 16, 0.2, true); // cabin hearth & windows
+  addLight(rootGroup, FORGE.x + 0.3, T_FORGE + 2.2, FORGE.z + 0.4, 0xff6a2a, 10, 70, 16, 0.35, true); // forge ember coals
+  addLight(rootGroup, dialCenter.x, dialCenter.y, dialCenter.z + 1.4, 0xffe2a8, 0, 26, 12, 0, false); // backlit clockface
+  addLight(rootGroup, TOWER.x + 4.6, T_TOWER + 2.0, TOWER.z + 3.4, 0xffb48f, 4, 45, 13, 0.12, true); // market lantern
+  addLight(rootGroup, DOME.x, 2.8, DOME.z, 0xfff0b8, 6, 42, 13, 0, true); // conservatory glow
+  addLight(rootGroup, EASEL_POS.x + 0.4, 2.9, EASEL_POS.z + 1.9, 0xffe9c4, 0, 18, 8, 0, false); // lantern-lit art easel
+  addLight(rootGroup, QUARRY.x - 0.4, 2.6, QUARRY.z - 0.4, 0xc084fc, 3, 40, 13, 0, false); // ten-pillars
+  addLight(shrine, 0, 1.5, 1.1, 0xffb48f, 4, 40, 11, 0.15, false); // shrine lantern
+  addLight(rootGroup, TERRACE_CENTER.x, 2.6, TERRACE_CENTER.z - 6.2, 0xffd28a, 4, 34, 15, 0.08, false); // Pip's Yard North Gate & signpost lanterns
 
   // ===== 13) Landmark registry (ids + arena indices identical to Wave 1) =====
   pb.reset();
@@ -3913,9 +3892,9 @@ export function buildFrostcrystalIsland(
       icon: '⚒️',
       color: '#c084fc',
       hex: PAL.crystal,
-      pos: [FORGE.x, T1 + 6.0, FORGE.z + 0.2],
-      box: [FORGE.x + 0.4, T1 + 2.4, FORGE.z, 8, 5, 6.4],
-      look: [FORGE.x + 0.5, T1 + 1.6, FORGE.z - 0.4],
+      pos: [FORGE.x, T_FORGE + 6.0, FORGE.z + 0.2],
+      box: [FORGE.x + 0.4, T_FORGE + 2.4, FORGE.z, 8, 5, 6.4],
+      look: [FORGE.x + 0.5, T_FORGE + 1.6, FORGE.z - 0.4],
       az: 0.3,
       dist: 20,
     },
@@ -3927,9 +3906,9 @@ export function buildFrostcrystalIsland(
       icon: '🕰️',
       color: '#fbbf24',
       hex: PAL.gold,
-      pos: [TOWER.x + 4.6, T1 + 5.6, TOWER.z + 2.8],
-      box: [TOWER.x + 2.1, T1 + 7.8, TOWER.z + 1.2, 8.6, 15.8, 5.8],
-      look: [TOWER.x + 1.4, T1 + 5.8, TOWER.z + 1.0],
+      pos: [TOWER.x + 4.6, T_TOWER + 5.6, TOWER.z + 2.8],
+      box: [TOWER.x + 2.1, T_TOWER + 7.8, TOWER.z + 1.2, 8.6, 15.8, 5.8],
+      look: [TOWER.x + 1.4, T_TOWER + 5.8, TOWER.z + 1.0],
       az: 0.24,
       dist: 27,
     },
@@ -3977,8 +3956,9 @@ export function buildFrostcrystalIsland(
     },
   ];
 
-  const closeupCameraPos = new THREE.Vector3(9.5, 9.0, 23.5);
-  const closeupCameraTarget = new THREE.Vector3(0.2, 0.4, 7.2);
+  const closeupCameraPos = new THREE.Vector3(10.5, 9.5, 19.5);
+  const closeupCameraTarget = new THREE.Vector3(0.0, 0.8, 2.0);
+  const spireGroups: { group: THREE.Group; x: number; z: number }[] = [];
   const landmarks: IslandLandmark[] = landmarkDefs.map((def) => {
     const spireMat = new THREE.MeshStandardMaterial({
       color: def.hex,
@@ -3995,6 +3975,7 @@ export function buildFrostcrystalIsland(
     spireMesh.userData = { landmarkId: def.id, arenaIndex: def.arenaIndex };
     spireGroup.add(spireMesh);
     rootGroup.add(spireGroup);
+    spireGroups.push({ group: spireGroup, x: def.pos[0], z: def.pos[2] });
 
     // Generous invisible landmark hitbox for forgiving taps on Fire tablets
     const hitCollider = invisibleBox(def.box[3], def.box[4], def.box[5]);
@@ -4034,47 +4015,67 @@ export function buildFrostcrystalIsland(
     facingY: [0.28, -0.45, 0.5, -0.3, 0.2, 0.0][i] ?? 0,
   }));
 
-  // ===== 15) Cascade + splash anchors for engine FX =====
+  // ===== 15) Cascade + splash anchors for engine FX (SE Snow-Dome Glade & SW Cozy Cabin ponds) =====
   const cascades: WaterfallSpec[] = [
     {
-      id: 'cascade-upper',
-      topPos: new THREE.Vector3(3.3 + WX, T2 - 0.5, -7.1),
-      bottomPos: new THREE.Vector3(3.3 + WX, T1 - 0.5, -4.85),
+      id: 'cascade-se-glade',
+      topPos: new THREE.Vector3(44.5, 2.0, 46.0),
+      bottomPos: new THREE.Vector3(41.2, WATER_T0, 50.0),
       width: 0.9,
       color: PAL.foam,
     },
     {
-      id: 'cascade-lower',
-      topPos: new THREE.Vector3(3.5 + WX, T1 - 0.5, -2.5),
-      bottomPos: new THREE.Vector3(3.5 + WX, WATER_T0, -0.25),
+      id: 'cascade-sw-lakeside',
+      topPos: new THREE.Vector3(-42.0, WATER_T0 + 0.1, 54.0),
+      bottomPos: new THREE.Vector3(-43.8, WATER_T0, 58.5),
       width: 0.9,
       color: PAL.foam,
     },
   ];
   const splashRings: THREE.Vector3[] = [
-    new THREE.Vector3(3.3 + WX, T2 - 1.45, -6.6),
-    new THREE.Vector3(3.3 + WX, T2 - 2.45, -5.85),
-    new THREE.Vector3(3.3 + WX, T1 - 0.45, -4.6),
-    new THREE.Vector3(3.5 + WX, T1 - 1.45, -2.0),
-    new THREE.Vector3(3.5 + WX, T1 - 2.45, -1.25),
-    new THREE.Vector3(3.6 + WX, WATER_T0 + 0.05, 0.1),
+    new THREE.Vector3(43.0, 1.0, 47.6),
+    new THREE.Vector3(41.2, WATER_T0 + 0.06, 50.2),
+    new THREE.Vector3(38.0, WATER_T0 + 0.06, 53.5),
+    new THREE.Vector3(41.5, WATER_T0 + 0.06, 59.5),
+    new THREE.Vector3(-41.0, WATER_T0 + 0.06, 51.5),
+    new THREE.Vector3(-43.5, WATER_T0 + 0.06, 57.5),
   ];
 
-  // ===== 16) PASS 5A — Bridge to Completion, Crown Vault lock, station frost veils & sky-beacons =====
+  // ===== 16) PASS 5A — Northward 5-Span Rainbow Bridge, Crown Vault lock, compact gem frost-sheaths & sky-beacons =====
   const progression = buildProgressionWorld({
     ultra,
     pb,
     rootGroup,
     landmarks,
     stationVeils: [
-      { arenaIndex: 1, base: [FORGE.x + 0.4, T1, FORGE.z + 0.2], extent: [4.8, 8.8, 4.2] },
-      { arenaIndex: 2, base: [TOWER.x + 1.6, T1, TOWER.z + 1.0], extent: [5.4, 17.0, 4.2] },
-      { arenaIndex: 3, base: [QUARRY.x, 0, QUARRY.z - 0.4], extent: [4.3, 5.0, 3.9] },
-      { arenaIndex: 4, base: [DOME.x, 0, DOME.z], extent: [3.9, 5.2, 3.9] },
-      { arenaIndex: 5, base: [cabinX, 0, cabinZ + 0.3], extent: [4.5, 8.0, 4.3] },
+      { arenaIndex: 1, base: [FORGE.x, T_FORGE + 6.0, FORGE.z + 0.2], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 2, base: [TOWER.x + 4.6, T_TOWER + 5.6, TOWER.z + 2.8], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 3, base: [QUARRY.x, 5.7, QUARRY.z - 0.6], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 4, base: [DOME.x, 6.9, DOME.z], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 5, base: [cabinX, 8.5, cabinZ - 0.3], extent: [0.85, 1.25, 0.85] },
     ],
     disposables,
   });
+
+  // Non-chunked distant prop meshes culled cleanly alongside spatial chunks during Explore Mode
+  const distanceCullProps: DistanceCullProp[] = [
+    { object: roofGroup, x: cabinX, z: cabinZ, radius: 7.0 },
+    { object: clockGroup, x: dialCenter.x, z: dialCenter.z, radius: 4.0 },
+    { object: easelGroup, x: EASEL_POS.x, z: EASEL_POS.z, radius: 4.0 },
+    { object: crownGroup, x: CV_VAULT_X * U, z: CV_VAULT_Z * U, radius: 6.0 },
+    { object: beaconBeamRef, x: PLAZA.x, z: PLAZA.z, radius: 4.0 },
+    ...spireGroups.map((s): DistanceCullProp => ({ object: s.group, x: s.x, z: s.z, radius: 3.0 })),
+    ...satellites.map((sat): DistanceCullProp => ({
+      object: sat.group,
+      x: sat.basePos.x,
+      z: sat.basePos.z,
+      radius: 5.0,
+    })),
+    { object: lanterns, x: PLAZA.x, z: PLAZA.z + 4, radius: 14.0, respectUnlock: 'lanterns' },
+    { object: auroraArch, x: 0, z: -19.5, radius: 7.0, respectUnlock: 'aurora_arch' },
+    { object: fountain, x: FOUNTAIN.x * U, z: FOUNTAIN.z * U, radius: 4.0, respectUnlock: 'wishing_fountain' },
+    { object: snowmen, x: -10.8, z: -6.6, radius: 5.0, respectUnlock: 'snowman_trio' },
+  ];
 
   // Honest batch count: instanced buckets + every drawable prop mesh in the island group
   let propBatches = 0;
@@ -4136,8 +4137,8 @@ export function buildFrostcrystalIsland(
     cascades,
     fx: {
       chimneySmoke: new THREE.Vector3((CABIN.x0 + 12) * U, 8.2, (CABIN.z0 - 1.5) * U),
-      forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T1 + 8.15, FORGE.z - 1.6),
-      forgeHearth: new THREE.Vector3(FORGE.x + 0.3, T1 + 1.9, FORGE.z + 0.4),
+      forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T_FORGE + 8.15, FORGE.z - 1.6),
+      forgeHearth: new THREE.Vector3(FORGE.x + 0.3, T_FORGE + 1.9, FORGE.z + 0.4),
       cocoaSteam,
       fireflyCenter: new THREE.Vector3(DOME.x, 1.5, DOME.z),
       fireflyRadius: 1.9,
@@ -4146,10 +4147,13 @@ export function buildFrostcrystalIsland(
     },
     lights,
     voxelMaterials: built.materialsByKind,
-    heroCameraPos: new THREE.Vector3(14.4, 28.9, 68.6),
-    heroCameraTarget: new THREE.Vector3(1, -4, 2.5),
+    // Sky-Map (M) bird's-eye overview cleanly framing all 6 islands + Far North Crown Vault with zero overlapping pins
+    heroCameraPos: new THREE.Vector3(10, 126, 136),
+    heroCameraTarget: new THREE.Vector3(2, 0, -2),
     closeupCameraPos,
     closeupCameraTarget,
+    anchors: ARCHIPELAGO_ANCHORS,
+    distanceCullProps,
     progression,
   };
 }

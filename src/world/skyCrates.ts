@@ -9,7 +9,7 @@ import { Box3, Ray, Vector3, type Camera } from 'three';
 
 export const SKY_CRATE_HITS = 3;
 const SIZE = 0.8;
-const PLAZA = { x: -2, z: 4.5 };
+const DEFAULT_PLAZA = { x: 0, z: -3 };
 const SEAT_RADIUS = 3.85;
 const FALL_SECONDS = 0.95;
 /** Bearings from the plaza centre (radians from south, toward east): one seat per station 1–5. */
@@ -36,9 +36,16 @@ export interface CratePen {
   beam(color: number, x: number, y: number, z: number, width: number, height: number, camera: Camera): void;
 }
 
-export function skyCrateSeat(arena: number): { x: number; z: number; yaw: number } {
+export function skyCrateSeatAt(
+  arena: number,
+  center: { x: number; z: number } = DEFAULT_PLAZA,
+): { x: number; z: number; yaw: number } {
   const bearing = SEAT_BEARINGS[(((arena - 1) % 5) + 5) % 5];
-  return { x: PLAZA.x + Math.sin(bearing) * SEAT_RADIUS, z: PLAZA.z + Math.cos(bearing) * SEAT_RADIUS, yaw: bearing };
+  return { x: center.x + Math.sin(bearing) * SEAT_RADIUS, z: center.z + Math.cos(bearing) * SEAT_RADIUS, yaw: bearing };
+}
+
+export function skyCrateSeat(arena: number): { x: number; z: number; yaw: number } {
+  return skyCrateSeatAt(arena, DEFAULT_PLAZA);
 }
 
 export const skyCrateConfetti = (): readonly number[] => CONFETTI;
@@ -46,16 +53,21 @@ export const skyCrateConfetti = (): readonly number[] => CONFETTI;
 export class SkyCrateField {
   readonly crates: SkyCrate[] = [];
   private height: (x: number, z: number) => number = () => 0;
+  private center: { x: number; z: number } = { ...DEFAULT_PLAZA };
 
-  /** Seat crates on the plaza's real sculpted footing. */
-  seat(height: (x: number, z: number) => number): void {
+  /** Seat crates on Central Sanctuary Plaza using IslandSpec anchors. */
+  seat(height: (x: number, z: number) => number, center?: { x: number; z: number }): void {
     this.height = height;
-    for (const c of this.crates) c.base.y = this.ground(c.base.x, c.base.z);
+    if (center) this.center = { x: center.x, z: center.z };
+    for (const c of this.crates) {
+      const seat = skyCrateSeatAt(c.arena, this.center);
+      c.base.set(seat.x, this.ground(seat.x, seat.z), seat.z);
+    }
   }
 
   private ground(x: number, z: number): number {
     const y = this.height(x, z);
-    return y < -100 ? this.height(PLAZA.x, PLAZA.z + 2.9) : y;
+    return y < -100 ? this.height(this.center.x, this.center.z + 2.9) : y;
   }
 
   /**
@@ -67,7 +79,7 @@ export class SkyCrateField {
     for (let i = this.crates.length - 1; i >= 0; i--) if (!want.has(this.crates[i].arena)) this.crates.splice(i, 1);
     for (const arena of [...want].sort((a, b) => a - b)) {
       if (this.crates.some(c => c.arena === arena)) continue;
-      const seat = skyCrateSeat(arena);
+      const seat = skyCrateSeatAt(arena, this.center);
       this.crates.push({
         arena,
         base: new Vector3(seat.x, this.ground(seat.x, seat.z), seat.z),

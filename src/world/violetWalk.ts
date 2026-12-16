@@ -6,16 +6,27 @@ const BODY = 1.91;
 const RADIUS = 0.18;
 const EPS = 0.001;
 const top = (b: PlacedBlock) => TERRACE_CENTER.y + (b.y + 1) * BLOCK_SIZE;
-const STEP = 0.25;
-const WIDTH = 256;
+const STEP = 0.5;
+const HALF = 208;
+const WIDTH = HALF * 2; // 416 cells * 0.5u = 208u x 208u navigable envelope ([-104, +104])
 const COUNT = WIDTH * WIDTH;
 const VOID = -999;
 const index = (x: number, z: number) =>
-  Math.abs(x) >= 32 || Math.abs(z) >= 32 ? -1 :
-    Math.floor(x / STEP) + 128 + WIDTH * (Math.floor(z / STEP) + 128);
-const world = (n: number) => (n - 127.5) * STEP;
+  Math.abs(x) >= HALF * STEP || Math.abs(z) >= HALF * STEP ? -1 :
+    Math.floor(x / STEP) + HALF + WIDTH * (Math.floor(z / STEP) + HALF);
+const world = (n: number) => (n - HALF + 0.5) * STEP;
 const xAt = (i: number) => world(i % WIDTH);
 const zAt = (i: number) => world(Math.floor(i / WIDTH));
+
+export interface NavigableBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly spanX: number;
+  readonly spanZ: number;
+  readonly walkableCells: number;
+}
 
 /** Bake before culling the sculpt. The pet graph and Violet use the same dry top faces. */
 export class WalkMap {
@@ -70,6 +81,27 @@ export class WalkMap {
     return this.floor[i];
   }
 
+  /** Bounding envelope of all currently walkable cells (respects active Rainbow Bridge spans). */
+  getNavigableBounds(includeLockedSpans = false): NavigableBounds {
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    let walkableCells = 0;
+    for (let i = 0; i < COUNT; i++) {
+      if (this.floor[i] === VOID) continue;
+      if (!includeLockedSpans && this.span[i] && !this.solid[this.span[i] - 1]) continue;
+      const x = xAt(i);
+      const z = zAt(i);
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+      walkableCells++;
+    }
+    if (!walkableCells) {
+      return { minX: 0, maxX: 0, minZ: 0, maxZ: 0, spanX: 0, spanZ: 0, walkableCells: 0 };
+    }
+    return { minX, maxX, minZ, maxZ, spanX: maxX - minX, spanZ: maxZ - minZ, walkableCells };
+  }
+
   height(x: number, z: number, maxTop = Infinity): number {
     const y = this.terrainHeight(x,z);
     if (y === VOID || !this.deck.size) return y;
@@ -106,43 +138,93 @@ export class WalkMap {
 
   pick(ray: Ray): Vector3 | null {
     const p = new Vector3();
-    for (let d = 0; d < 80; d += 0.06) {
+    for (let d = 0; d < 120; d += 0.08) {
       ray.at(d, p);
       const y = this.height(p.x, p.z, p.y + 0.1);
-      if (p.y < -1) break;
-      if (p.y <= y && p.y >= y - 0.1) return p.setY(y);
+      if (p.y < -2) break;
+      if (p.y <= y && p.y >= y - 0.14) return p.setY(y);
     }
     return null;
   }
 
-  /** Search on taps only. Cardinal links keep paths out of diagonally touching walls. */
+  /** Search on taps only. Cardinal A* keeps paths out of diagonally touching walls while staying instant across 150u+ bridges. */
   route(from: Vector3, goal: Vector3, body = BODY, radius = RADIUS): Vector3[] {
     const start = index(from.x, from.z), end = index(goal.x, goal.z);
     if (start < 0 || end < 0 || this.height(from.x, from.z) === VOID || this.height(goal.x, goal.z) === VOID) return [];
+    const endCol = end % WIDTH, endRow = Math.floor(end / WIDTH);
+    const heuristic = (cell: number) =>
+      Math.abs((cell % WIDTH) - endCol) + Math.abs(Math.floor(cell / WIDTH) - endRow);
     // A roof and the space below it are different vertices at the same X/Z.
-    const queue = [start], levels = [from.y], prev = [-1];
+    const cells = [start], levels = [from.y], prev = [-1], gCost = [0];
+    const heapNodes = [0], heapF = [heuristic(start)];
+    const heapPush = (node: number, f: number) => {
+      let idx = heapNodes.length;
+      heapNodes.push(node);
+      heapF.push(f);
+      while (idx > 0) {
+        const parent = (idx - 1) >> 1;
+        if (heapF[parent] <= f) break;
+        heapNodes[idx] = heapNodes[parent];
+        heapF[idx] = heapF[parent];
+        idx = parent;
+      }
+      heapNodes[idx] = node;
+      heapF[idx] = f;
+    };
+    const heapPop = (): number => {
+      const topNode = heapNodes[0];
+      const lastNode = heapNodes.pop()!;
+      const lastF = heapF.pop()!;
+      if (heapNodes.length > 0) {
+        let idx = 0;
+        const len = heapNodes.length;
+        while (true) {
+          const left = idx * 2 + 1;
+          const right = left + 1;
+          let smallest = idx;
+          if (left < len && heapF[left] < lastF) smallest = left;
+          if (right < len && heapF[right] < (smallest === idx ? lastF : heapF[left])) smallest = right;
+          if (smallest === idx) break;
+          heapNodes[idx] = heapNodes[smallest];
+          heapF[idx] = heapF[smallest];
+          idx = smallest;
+        }
+        heapNodes[idx] = lastNode;
+        heapF[idx] = lastF;
+      }
+      return topNode;
+    };
     const key = (i: number, y: number) => i + COUNT * Math.round(y / STEP);
-    const seen = new Set([key(start,from.y)]);
-    for (let k = 0; k < queue.length; k++) {
-      const i = queue[k], y = levels[k];
+    const bestG = new Map<number, number>([[key(start, from.y), 0]]);
+    while (heapNodes.length > 0) {
+      const k = heapPop();
+      const i = cells[k], y = levels[k], g = gCost[k];
+      if (g > (bestG.get(key(i, y)) ?? Infinity)) continue;
       if (i === end && Math.abs(goal.y - y) < 0.51) {
         const path = [goal.clone()];
         for (let n = k; prev[n] > 0; n = prev[n]) {
-          const p = prev[n], cell = queue[p];
-          if (queue[n] - cell !== cell - queue[prev[p]] || levels[n] !== levels[p]) {
-            path.push(new Vector3(xAt(cell),levels[p],zAt(cell)));
+          const p = prev[n], cell = cells[p];
+          if (cells[n] - cell !== cell - cells[prev[p]] || levels[n] !== levels[p]) {
+            path.push(new Vector3(xAt(cell), levels[p], zAt(cell)));
           }
         }
         return path.reverse();
       }
-      for (const n of [i-1, i+1, i-WIDTH, i+WIDTH]) {
-        if (n < 0 || n >= COUNT || seen.has(key(n,y))) continue;
-        const h = this.cross(xAt(n),zAt(n),y,false,body,radius);
-        if (h === VOID || Math.abs(y-h) > 1 || seen.has(key(n,h))) continue;
-        seen.add(key(n,h));
-        prev.push(k);
-        queue.push(n);
+      const col = i % WIDTH;
+      const nextG = g + 1;
+      for (const n of [col > 0 ? i - 1 : -1, col + 1 < WIDTH ? i + 1 : -1, i - WIDTH, i + WIDTH]) {
+        if (n < 0 || n >= COUNT) continue;
+        const h = this.cross(xAt(n), zAt(n), y, false, body, radius);
+        if (h === VOID || Math.abs(y - h) > 1) continue;
+        const nk = key(n, h);
+        if (nextG >= (bestG.get(nk) ?? Infinity)) continue;
+        bestG.set(nk, nextG);
+        const nodeIdx = cells.length;
+        cells.push(n);
         levels.push(h);
+        prev.push(k);
+        gCost.push(nextG);
+        heapPush(nodeIdx, nextG + heuristic(n));
       }
     }
     return [];

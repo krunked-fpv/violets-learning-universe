@@ -210,7 +210,7 @@ describe('v3.0 Pillar 3 — Sky-Crate, Wardrobe & Sky Mood state (Path A storage
 describe('v3.0 Pillar 3 — Sky-Crate field, living-landmark maths & Pip zoomies (pure)', () => {
   it('seats one crate per station on the plaza, drops it in, takes 3 hits and then is gone', () => {
     const seats = [1, 2, 3, 4, 5].map(skyCrateSeat);
-    for (const seat of seats) expect(Math.hypot(seat.x + 2, seat.z - 4.5)).toBeCloseTo(3.85, 2);
+    for (const seat of seats) expect(Math.hypot(seat.x - 0, seat.z + 3)).toBeCloseTo(3.85, 2);
     for (let i = 0; i < seats.length; i++) {
       for (let j = i + 1; j < seats.length; j++) {
         expect(Math.hypot(seats[i].x - seats[j].x, seats[i].z - seats[j].z)).toBeGreaterThan(1.5);
@@ -617,7 +617,12 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
   const priv = () => engine as unknown as {
     walker: { position: THREE.Vector3; heading: number };
     scene: THREE.Scene;
-    island: { clockHands: { minutePivot: THREE.Group; hourPivot: THREE.Group }; lights: { light: THREE.PointLight }[] };
+    island: {
+      clockHands: { minutePivot: THREE.Group; hourPivot: THREE.Group };
+      lights: { light: THREE.PointLight }[];
+      anchors: { plaza: THREE.Vector3 };
+      fx: { fireflyCenter: THREE.Vector3 };
+    };
     particles: { kind?: string }[];
     particleMesh: THREE.InstancedMesh;
     hearts: unknown[];
@@ -703,7 +708,8 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     const crates = engine.getSkyCrates();
     expect(crates).toHaveLength(1);
     expect(crates[0]).toMatchObject({ arena: 4, hits: 0, hitsToSmash: 3, landed: true });
-    expect(Math.hypot(crates[0].x + 2, crates[0].z - 4.5)).toBeCloseTo(3.85, 1); // central plaza ring
+    const plaza = priv().island.anchors.plaza;
+    expect(Math.hypot(crates[0].x - plaza.x, crates[0].z - plaza.z)).toBeCloseTo(3.85, 1); // central plaza ring
     expect(crates[0].y).toBeGreaterThan(-5);
     expect(crates[0].y).toBeLessThan(3);
     expect(scene().skyCrates).toEqual(crates);
@@ -727,7 +733,8 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     step(70);
     expect(fresh().landed).toBe(true);
     expect(crateHit).toHaveBeenCalledWith(0, 2); // touchdown thump
-    expect(Math.hypot(fresh().x + 2, fresh().z - 4.5)).toBeCloseTo(3.85, 1);
+    const plaza = priv().island.anchors.plaza;
+    expect(Math.hypot(fresh().x - plaza.x, fresh().z - plaza.z)).toBeCloseTo(3.85, 1);
     expect(engine.getTelemetry().batchCount).toBe(sceneBatches);
     expect(sceneBatches).toBeLessThanOrEqual(BASELINE_BATCHES - 4); // two crates + beams: still 0 new batches
   });
@@ -735,8 +742,7 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
   it('Violet whacks it with the pickaxe in 3P and 1P: wobble, sparkles, then shatter → Gems, blocks and the Starlight Cape', () => {
     const canvas = host.querySelector('canvas')!;
     vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 720));
-    engine.toggleExplore();
-    step(65);
+    // Grounded boot already puts Violet in explore-3p beside Pip
     expect(engine.getTelemetry().gear).toBe('explore-3p');
     const target = engine.getSkyCrates().find(c => c.arena === 2)!;
     priv().walker.position.set(target.x + 0.3, target.y, target.z + 1.3); // walk up to it
@@ -1004,7 +1010,8 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     step(20);
     mesh.getMatrixAt(mesh.count - 2, firefly);
     const p1 = at.setFromMatrixPosition(firefly).clone();
-    expect(Math.hypot(p1.x - 16.5, p1.z - 10.5)).toBeLessThan(1.9); // inside the dome
+    const domeCenter = priv().island.fx.fireflyCenter;
+    expect(Math.hypot(p1.x - domeCenter.x, p1.z - domeCenter.z)).toBeLessThan(1.9); // inside the dome
     expect(p0.distanceTo(p1)).toBeGreaterThan(0.02); // and moving
   });
 

@@ -34,7 +34,10 @@ import {
   BUILD_CAMERA_POS,
   BUILD_CAMERA_TARGET,
   BuildTerrace3D,
+  STATION_YARD_TOYS,
+  buildStationYardToys,
   cellCenter,
+  mergeYardBlocks,
   type BuildPickHit,
   TERRACE_CENTER,
 } from './buildTerrace';
@@ -115,14 +118,14 @@ export function chimePitch(x: number, z: number): number {
 
 export const FIRST_PERSON_FOV = 88;
 export const EXPLORE_CULL_RADIUS: Record<RenderDistanceSetting, number> = {
-  4: 15.5,
-  8: 27.5,
-  16: 120,
+  4: 28,
+  8: 56,
+  16: 160,
 };
 export const EXPLORE_FOG_RANGE: Record<RenderDistanceSetting, readonly [number, number]> = {
-  4: [7, 20],
-  8: [17, 35],
-  16: [48, 135],
+  4: [12, 32],
+  8: [32, 66],
+  16: [78, 134],
 };
 
 /** Euclidean distance in XZ from point (x, z) to the closest point on a chunk's AABB (0 when inside). */
@@ -195,6 +198,8 @@ export interface VoxelEngineQaSceneSnapshot {
   readonly dripPixels: { readonly ghostDrips: number; readonly spanSparkles: number; readonly vaultShower: number };
   /** Pass 5B Ghost Blueprint hologram cubes drawn right now (Build Mode only). */
   readonly buildHolograms: number;
+  /** Track A — automatic Pip's Yard station toys materialized from completed stations (1-5). */
+  readonly yardToys?: readonly string[];
   readonly meadow?: {
     nodes: (QaProjectedPoint & {kind: string; hits: number; cooldown: number; base: number[]})[];
     shards: number;
@@ -391,7 +396,7 @@ const SKY: Record<SkyGrade, SkyPalette> = {
     horizon: 0xffe3b0,
     below: 0xf5c6b8,
     fog: 0xfbdcc0,
-    fogDensity: 0.0036,
+    fogDensity: 0.0015,
     hemiSky: 0xffe6c7,
     hemiGround: 0xc79ad8,
     hemiIntensity: 0.98,
@@ -412,7 +417,7 @@ const SKY: Record<SkyGrade, SkyPalette> = {
     horizon: 0xf09ab0,
     below: 0x7a4f9e,
     fog: 0x6b4a9c,
-    fogDensity: 0.0038,
+    fogDensity: 0.0016,
     hemiSky: 0xa893ea,
     hemiGround: 0x3a2260,
     hemiIntensity: 0.78,
@@ -433,7 +438,7 @@ const SKY: Record<SkyGrade, SkyPalette> = {
     horizon: 0xe6e8ff,
     below: 0xbccdfa,
     fog: 0xd7e0fd,
-    fogDensity: 0.0034,
+    fogDensity: 0.0014,
     hemiSky: 0xe4f0ff,
     hemiGround: 0xb9a8e8,
     hemiIntensity: 1.05,
@@ -454,7 +459,7 @@ const SKY: Record<SkyGrade, SkyPalette> = {
     horizon: 0x47298a,
     below: 0x2b1a60,
     fog: 0x2c1b62,
-    fogDensity: 0.0040,
+    fogDensity: 0.0017,
     hemiSky: 0x7a6fd6,
     hemiGround: 0x160c3a,
     hemiIntensity: 0.6,
@@ -472,9 +477,9 @@ const SKY: Record<SkyGrade, SkyPalette> = {
 };
 
 const MIST_Y = [-31, -39];
-const HERO_HALF_WIDTH = 33.5;
+const HERO_HALF_WIDTH = 86;
 const MIN_CAM_DISTANCE = 11;
-const MAX_CAM_DISTANCE = 128;
+const MAX_CAM_DISTANCE = 280;
 const ROOF_SLIDE_SECONDS = 0.95;
 
 function mulberry32(seed: number): () => number {
@@ -1637,14 +1642,15 @@ export class VoxelEngine {
   private buildTool: 'place' | 'mine' = 'place';
   private focusModeHidden = false;
   private pointerButton = 0;
-  private gear: CameraGear = 'gods-eye';
+  private gear: CameraGear = 'explore-3p';
+  private preBuildGear: CameraGear = 'explore-3p';
   private walker?: Walker;
   private characters?: CharacterBatch;
   private rewards: WorldRewards = {};
   private keys = new Set<string>();
-  private yaw = 0;
-  private pitch = 0.08;
-  private zoom = 5.6;
+  private yaw = -0.60;
+  private pitch = -0.20;
+  private zoom = 5.8;
   private drag?: { x: number; y: number };
   private prompt?: HTMLButtonElement;
   private touchWalk?: HTMLDivElement;
@@ -2124,6 +2130,7 @@ export class VoxelEngine {
       },
       dripPixels: this.countDripPixels(),
       buildHolograms: this.buildTerrace?.getHologramSlots().length ?? 0,
+      yardToys: STATION_YARD_TOYS.filter((t) => this.completedArenas.has(t.arenaIndex)).map((t) => t.id),
       meadow: {
         nodes: this.harvest.nodes.map(n => ({
           ...projectWorld(n.base.clone().add(new THREE.Vector3(0,0.81,0))),
@@ -2250,6 +2257,20 @@ export class VoxelEngine {
     return crate ? this.strikeCrate(crate, true) : 0;
   }
 
+  /** User-placed blocks combined with non-overlapping automatic Pip's Yard station toys. */
+  private getEffectiveYardBlocks(): PlacedBlock[] {
+    return mergeYardBlocks(this.placedBlocks, Array.from(this.completedArenas));
+  }
+
+  /** Sync both user-placed blocks and automatic Pip's Yard station toys to mesh & collision. */
+  private syncYardBlocksToWorld(): void {
+    const autoToys = buildStationYardToys(Array.from(this.completedArenas));
+    this.buildTerrace?.syncBlocks(this.placedBlocks);
+    this.buildTerrace?.syncAutoToys(autoToys);
+    this.island?.walkMap.setBlocks(this.getEffectiveYardBlocks());
+    this.walker?.unstick();
+  }
+
   public syncProgress(state: WorldRewards & {
     completedArenas: number[];
     unlockedPets: string[];
@@ -2268,10 +2289,8 @@ export class VoxelEngine {
     this.mosaicPixels = state.mosaicPixels;
     if (state.placedBlocks) {
       this.placedBlocks = state.placedBlocks.map((b) => ({ ...b }));
-      this.buildTerrace?.syncBlocks(this.placedBlocks);
-      this.island?.walkMap.setBlocks(this.placedBlocks);
-      this.walker?.unstick();
     }
+    this.syncYardBlocksToWorld();
     // The Golden Beacon defaults to the first unfinished station (syncProgression can re-aim it)
     const keepNext = this.progression.nextArenaIndex;
     const next = keepNext !== null && !this.completedArenas.has(keepNext) ? keepNext : firstUnfinishedArena(state.completedArenas);
@@ -2289,6 +2308,7 @@ export class VoxelEngine {
    */
   public syncProgression(completedArenas: number[], nextArenaIndex: number | null): void {
     this.completedArenas = new Set(completedArenas);
+    this.syncYardBlocksToWorld();
     this.progression = computeProgressionState(completedArenas, nextArenaIndex);
     this.applyProgressToScene();
     this.loop.requestFrame();
@@ -2393,15 +2413,20 @@ export class VoxelEngine {
   }
 
   public setBuildMode(active: boolean): void {
+    const wasActive = this.buildMode;
     this.buildMode = active;
     this.hover = null;
     this.buildTerrace?.setBuildMode(active);
     if (active) {
       this.finishCelebrationsNow();
       this.toggleCabinCutaway(false);
-      if (!this.exploring) this.overview();
+      if (!wasActive || !this.exploring) {
+        if (this.gear !== 'build') this.preBuildGear = this.gear === 'gods-eye' ? 'gods-eye' : 'explore-3p';
+        this.overview();
+      }
     } else if (!this.exploring) {
-      this.resetCameraView();
+      if (this.preBuildGear === 'gods-eye') this.resetCameraView();
+      else this.toggleExplore();
     }
     this.refreshPinVisibility();
   }
@@ -2556,7 +2581,7 @@ export class VoxelEngine {
     this.onLanded = undefined;
     this.afterRender = undefined;
     this.ignition = undefined;
-    this.gear = this.buildMode ? 'build' : 'gods-eye';
+    this.gear = this.buildMode ? 'build' : 'explore-3p';
     this.petDestination = '';
     this.petRoute = [];
     this.clearInput();
@@ -2759,11 +2784,11 @@ export class VoxelEngine {
       dirLight.castShadow = true;
       dirLight.shadow.mapSize.set(2048, 2048);
       dirLight.shadow.camera.near = 4;
-      dirLight.shadow.camera.far = 150;
-      dirLight.shadow.camera.left = -29;
-      dirLight.shadow.camera.right = 29;
-      dirLight.shadow.camera.top = 30;
-      dirLight.shadow.camera.bottom = -34;
+      dirLight.shadow.camera.far = 220;
+      dirLight.shadow.camera.left = -36;
+      dirLight.shadow.camera.right = 36;
+      dirLight.shadow.camera.top = 36;
+      dirLight.shadow.camera.bottom = -36;
       dirLight.shadow.bias = -0.0006;
       dirLight.shadow.normalBias = 0.045;
     }
@@ -2782,10 +2807,9 @@ export class VoxelEngine {
     this.totalChunks = island.chunkController.totalChunks;
     this.visibleChunks = island.chunkController.totalChunks;
 
-    this.harvest.seat((x,z) => island.walkMap.height(x,z));
+    this.harvest.seat((x, z) => island.walkMap.height(x, z), island.anchors.harvestSites);
     this.meadow = new MeadowBatch(scene);
     const terrace = new BuildTerrace3D(ultra);
-    terrace.syncBlocks(this.placedBlocks);
     terrace.setBlueprintSlots(this.blueprintSlots);
     terrace.setBuildMode(this.buildMode);
     scene.add(terrace.group);
@@ -2803,8 +2827,18 @@ export class VoxelEngine {
       scene.add(pet.root);
       return pet;
     });
-    island.walkMap.setBlocks(this.placedBlocks);
-    this.walker = new Walker(island.walkMap, island.patrolGraph.nodes[13]);
+    this.walker = new Walker(island.walkMap, island.anchors.spawn);
+    this.yaw = -0.60;
+    this.pitch = -0.20;
+    this.zoom = 5.8;
+    this.walker.heading = Math.PI + this.yaw;
+    this.syncYardBlocksToWorld();
+    // Seat active companion (Pip) right beside Violet's feet on Frame 1 of grounded boot
+    const activePet = this.pets.find((p) => p.id === (this.rewards.activePetId ?? 'pip'));
+    if (activePet) {
+      activePet.root.position.copy(companionTarget(this.walker));
+      activePet.root.rotation.y = this.walker.heading;
+    }
     this.characters = new CharacterBatch(this.pets);
     this.addFx(scene, this.characters.mesh);
     scene.add(this.characters.firstPersonMesh, this.characters.wingsMesh);
@@ -2814,8 +2848,8 @@ export class VoxelEngine {
       this.characters.wingsMesh,
       this.characters.wingsMesh.material,
     );
-    // v3.0 Pillar 3: waiting Sky-Crates sit on the plaza's real footing; Violet wears her Wardrobe
-    this.crates.seat((x,z) => island.walkMap.height(x,z));
+    // v3.0 Pillar 3: waiting Sky-Crates sit on Central Sanctuary Plaza; Violet wears her Wardrobe
+    this.crates.seat((x, z) => island.walkMap.height(x, z), island.anchors.plaza);
     this.applyWardrobeAndCrates(false);
     this.forgeLight = island.lights.reduce<THREE.PointLight | null>((best, spec) =>
       !best || spec.light.position.distanceToSquared(island.fx.forgeHearth) < best.position.distanceToSquared(island.fx.forgeHearth)
@@ -2862,15 +2896,45 @@ export class VoxelEngine {
     this.buildPeekPill();
     this.buildStationPins();
 
-    const hero = this.computeHeroPose();
-    if (hero) {
-      camera.position.copy(hero.pos);
-      controls.target.copy(hero.target);
+    // Grounded boot directly onto Violet's feet in 3rd-Person Explore right beside Pip (never floating-cake orbit!)
+    if (!this.buildMode) {
+      this.gear = 'explore-3p';
+      this.yaw = -0.60;
+      this.pitch = -0.20;
+      this.zoom = 5.8;
+      this.walker.heading = Math.PI + this.yaw;
+      this.viewIsHero = false;
+      this.targetIsHero = false;
+      controls.enabled = false;
+      const pose = this.walkPose(false);
+      camera.position.copy(pose.pos);
+      controls.target.copy(pose.target);
+      camera.lookAt(pose.target);
+      this.container.closest('.universe-stage')?.classList.add('walking');
+    } else {
+      this.gear = 'build';
+      camera.position.copy(BUILD_CAMERA_POS);
+      controls.target.copy(BUILD_CAMERA_TARGET);
+      controls.update();
     }
-    controls.update();
 
     this.applySkyAppearance();
     this.applyProgressToScene();
+    this.updateChunkCulling();
+    this.applyExploreFog();
+    this.characters.update(
+      this.walker,
+      0,
+      false,
+      !!this.rewards.crownEquipped,
+      !!this.rewards.petHome,
+      this.gear === 'build',
+      camera,
+      0,
+      true,
+      undefined,
+      0,
+    );
 
     renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     renderer.domElement.addEventListener('pointermove', this.onPointerMove);
@@ -3008,9 +3072,9 @@ export class VoxelEngine {
     // Tall translucent curtains on wide rings behind the island; only inner faces render,
     // so the far side always glows behind the archipelago and never veils it.
     const rings = [
-      { r: 128, y0: -24, h: 52, seed: 0.0 },
-      { r: 150, y0: -15, h: 64, seed: 2.4 },
-      { r: 172, y0: -30, h: 76, seed: 4.9 },
+      { r: 210, y0: -26, h: 64, seed: 0.0 },
+      { r: 240, y0: -16, h: 78, seed: 2.4 },
+      { r: 270, y0: -32, h: 92, seed: 4.9 },
     ];
     const parts: THREE.BufferGeometry[] = [];
     for (const ring of ultra ? rings : rings.slice(0, 2)) {
@@ -3094,15 +3158,15 @@ export class VoxelEngine {
     // billboarded around its own axis in the vertex shader, so it can never be seen edge-on as a hard
     // streak; the fragment shader feathers it to nothing on all four sides.
     const sunPoint = new THREE.Vector3(-42, 56, 30).normalize().multiplyScalar(240);
-    // [base x, y, z, half-width]: broad shafts fanned across all three wings
+    // [base x, y, z, half-width]: broad sunbeam fans across Central Sanctuary & the archipelago islands
     const shafts: [number, number, number, number][] = [
-      [-24, -2, 6, 7.5],
-      [-11, 3, -10, 9.5],
-      [1, -3, 13, 6.5],
-      [13, 2, -8, 10.5],
-      [-33, -7, -5, 6.0],
-      [25, -5, 8, 8.0],
-      [35, -2, -12, 6.5],
+      [0, -1, -2, 9.0],
+      [44, 4, -48, 10.5],
+      [-44, 6, -49, 10.5],
+      [62, 1, 2, 9.5],
+      [43, 0, 50, 9.5],
+      [-48, 0, 45, 9.5],
+      [0, 4, -80, 9.0],
     ];
     const SEG = 6;
     const positions: number[] = [];
@@ -3216,8 +3280,8 @@ export class VoxelEngine {
     }
     boxGeo.setAttribute('color', new THREE.BufferAttribute(shade, 3));
     const layerCfg = [
-      { clusters: ultra ? 64 : 30, rMax: 104, seed: 11, spin: 0.011 },
-      { clusters: ultra ? 50 : 24, rMax: 138, seed: 29, spin: -0.007 },
+      { clusters: ultra ? 64 : 30, rMax: 185, seed: 11, spin: 0.008 },
+      { clusters: ultra ? 50 : 24, rMax: 240, seed: 29, spin: -0.005 },
     ];
     layerCfg.forEach((cfg, li) => {
       const rand = mulberry32(cfg.seed);
@@ -3586,7 +3650,12 @@ export class VoxelEngine {
     const pick = (list: readonly number[]): number => list[Math.floor(Math.random() * list.length)];
     const night = (): boolean => this.skyMode === 'aurora';
     const anchors = P.spanAnchors;
-    const spanHalf = anchors.length > 1 ? Math.abs(anchors[1].x - anchors[0].x) * 0.46 : 1.4;
+    const alongZ = anchors.length > 1 && Math.abs(anchors[1].z - anchors[0].z) > Math.abs(anchors[1].x - anchors[0].x);
+    const spanHalf = anchors.length > 1
+      ? Math.hypot(anchors[1].x - anchors[0].x, anchors[1].z - anchors[0].z) * 0.46
+      : 4.1;
+    const halfX = alongZ ? 0.85 : spanHalf;
+    const halfZ = alongZ ? spanHalf : 0.45;
     const ICE_NIGHT = [0x9be7ff, 0xc4b5fd, 0xe0f2fe, 0xd8b4fe, 0xa5f3fc];
     const ICE_DAY = [0x38bdf8, 0x8b5cf6, 0x60a5fa, 0xa78bfa, 0x22d3ee];
     const PRISM = [0xffd45e, 0xffe9a8, 0xffb86b, 0xff9cc8, 0xc9a6ff, 0x8be9ff, 0x9ff5c4];
@@ -3599,7 +3668,7 @@ export class VoxelEngine {
         enabled: ghost,
         emit: () =>
           this.spawnParticle(
-            anchor.x + rnd(-spanHalf, spanHalf), anchor.y - rnd(0.25, 0.55), anchor.z + rnd(-0.42, 0.42),
+            anchor.x + rnd(-halfX, halfX), anchor.y - rnd(0.25, 0.55), anchor.z + rnd(-halfZ, halfZ),
             rnd(-0.03, 0.03), -rnd(0.05, 0.3), rnd(-0.03, 0.03),
             rnd(1.8, 2.8), rnd(0.11, 0.17),
             pick(night() ? ICE_NIGHT : ICE_DAY),
@@ -3614,7 +3683,7 @@ export class VoxelEngine {
         enabled: () => !ghost(),
         emit: () =>
           this.spawnParticle(
-            anchor.x + rnd(-spanHalf, spanHalf), anchor.y + rnd(0.05, 0.4), anchor.z + rnd(-0.5, 0.5),
+            anchor.x + rnd(-halfX, halfX), anchor.y + rnd(0.05, 0.4), anchor.z + rnd(-halfZ, halfZ),
             rnd(-0.06, 0.06), rnd(0.35, 0.75), rnd(-0.06, 0.06),
             rnd(1.4, 2.3), rnd(0.09, 0.14),
             Math.random() < 0.35 ? P.spanColors[i] ?? 0xffd45e : pick(PRISM),
@@ -3629,7 +3698,7 @@ export class VoxelEngine {
         enabled: () => !ghost(),
         emit: () =>
           this.spawnParticle(
-            anchor.x + rnd(-spanHalf, spanHalf), anchor.y - rnd(0.35, 0.6), anchor.z + rnd(-0.45, 0.45),
+            anchor.x + rnd(-halfX, halfX), anchor.y - rnd(0.35, 0.6), anchor.z + rnd(-halfZ, halfZ),
             rnd(-0.04, 0.04), -rnd(0.1, 0.3), rnd(-0.04, 0.04),
             rnd(1.6, 2.4), rnd(0.1, 0.15),
             pick(PRISM),
@@ -4352,6 +4421,7 @@ export class VoxelEngine {
 
     // Update 3D Mosaic Easel
     this.island.easelCanvasRef.updateFromGrid(this.mosaicPixels);
+    this.updateChunkCulling();
   }
 
   // =========================================================================
@@ -4372,11 +4442,11 @@ export class VoxelEngine {
 
   public toggleExplore(): void {
     if (!this.walker || this.inFlight || this.loop.isPaused() || this.isCelebrating()) return;
+    const yardGate = new THREE.Vector3(TERRACE_CENTER.x, 0, TERRACE_CENTER.z - 7.5);
     if (this.exploring) {
-      // Leave a sealed room via the bridge even when there's no path back out.
+      // Leave a sealed room via Pip's Yard North Gate even when there's no path back out.
       if (this.placedBlocks.length && this.walker.position.distanceTo(TERRACE_CENTER) < 12) {
-        const bridge = new THREE.Vector3(TERRACE_CENTER.x,0,16);
-        if (!this.walker.map.route(this.walker.position,bridge).length) this.walker.relocate(bridge);
+        if (!this.walker.map.route(this.walker.position, yardGate).length) this.walker.relocate(yardGate);
       }
       if (this.buildMode) this.overview();
       else this.resetCameraView();
@@ -4385,10 +4455,9 @@ export class VoxelEngine {
     if (this.buildMode) {
       const landing = TERRACE_CENTER.clone();
       landing.z += 4.25;
-      landing.y = this.walker.map.height(landing.x,landing.z);
-      const bridge = new THREE.Vector3(TERRACE_CENTER.x,0,16);
-      if (this.placedBlocks.length && !this.walker.map.route(bridge,landing).length) {
-        landing.copy(bridge);
+      landing.y = this.walker.map.height(landing.x, landing.z);
+      if (this.placedBlocks.length && !this.walker.map.route(yardGate, landing).length) {
+        landing.copy(yardGate);
         this.yaw = Math.PI;
       } else this.yaw = 0;
       this.walker.relocate(landing);
@@ -4417,7 +4486,7 @@ export class VoxelEngine {
     const scale = first ? far / 640 : 1;
     this.skyDome?.scale.setScalar(scale);
     this.starPoints?.scale.setScalar(scale);
-    this.auroraMesh?.scale.setScalar(first ? far/205 : 1);
+    this.auroraMesh?.scale.setScalar(first ? far / 295 : 1);
     return true;
   }
 
@@ -4433,6 +4502,7 @@ export class VoxelEngine {
       } else {
         this.scene.fog = new THREE.Fog(pal.fog, near, far);
       }
+      voxelSharedUniforms.uFxFadeRange.value.set(near, far);
     } else {
       if (this.scene.fog instanceof THREE.FogExp2) {
         this.scene.fog.color.setHex(pal.fog);
@@ -4440,6 +4510,7 @@ export class VoxelEngine {
       } else {
         this.scene.fog = new THREE.FogExp2(pal.fog, pal.fogDensity);
       }
+      voxelSharedUniforms.uFxFadeRange.value.set(900, 1000);
     }
   }
 
@@ -4455,17 +4526,27 @@ export class VoxelEngine {
     if (!this.exploring || !this.walker) {
       const res = cc.showAll();
       this.visibleChunks = res.visibleChunks;
-      for (const sat of island.satellites) sat.group.visible = true;
+      for (const prop of island.distanceCullProps) {
+        prop.object.visible = prop.respectUnlock ? this.unlockedDecor.has(prop.respectUnlock) : true;
+      }
+      voxelSharedUniforms.uFxFadeRange.value.set(900, 1000);
       return;
     }
     const radius = EXPLORE_CULL_RADIUS[this.renderDistance];
+    const [fogNear, fogFar] = EXPLORE_FOG_RANGE[this.renderDistance];
     const vx = this.walker.position.x;
     const vz = this.walker.position.z;
     const res = cc.applyVisibility((chunk) => chunkDistanceToPoint(chunk, vx, vz) <= radius);
     this.visibleChunks = res.visibleChunks;
-    for (const sat of island.satellites) {
-      sat.group.visible = Math.hypot(sat.basePos.x - vx, sat.basePos.z - vz) <= radius + 8;
+    for (const prop of island.distanceCullProps) {
+      if (prop.respectUnlock && !this.unlockedDecor.has(prop.respectUnlock)) {
+        prop.object.visible = false;
+        continue;
+      }
+      prop.object.visible = Math.hypot(prop.x - vx, prop.z - vz) <= radius + prop.radius;
     }
+    voxelSharedUniforms.uFxOrigin.value.set(vx, vz);
+    voxelSharedUniforms.uFxFadeRange.value.set(fogNear, fogFar);
   }
 
   private walkPose(first: boolean) {
@@ -4576,8 +4657,8 @@ export class VoxelEngine {
     if (this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
       label = 'Frostcrystal Mystery Chest';
       this.interact = () => this.tapVault();
-    } else if (near(TERRACE_CENTER,7)) {
-      label = "Builder’s Meadow";
+    } else if (near(TERRACE_CENTER, 7)) {
+      label = "Pip's Yard";
       this.interact = this.callbacks.onToggleBuildMode;
     } else if (lm) {
       label = lm.shortLabel;
@@ -4609,17 +4690,18 @@ export class VoxelEngine {
     let nap: THREE.Vector3 | undefined;
     const feet = w.position.clone();
     feet.y += w.lift;
-    for (const b of this.placedBlocks) {
+    const yardBlocks = this.getEffectiveYardBlocks();
+    for (const b of yardBlocks) {
       if (b.type !== 'cozy_pet_bed' && b.type !== 'crackling_hearth') continue;
-      const at = cellCenter(b.x,b.y,b.z);
+      const at = cellCenter(b.x, b.y, b.z);
       at.y += 0.25;
       const distance = at.distanceTo(feet);
       if (b.type === 'cozy_pet_bed') {
-        if ((overview || distance < 4.8 || this.bedInvitation > t) &&
+        if ((overview || distance < 6.0 || (this.bedInvitation > t && distance < 10.5)) &&
             (!bed || bed.distanceTo(feet) > distance)) bed = at;
-      } else if (this.exploring && distance < 3.25 && t > this.nextCrackle) {
+      } else if (this.exploring && distance < 3.5 && t > this.nextCrackle) {
         this.callbacks.onHearth?.();
-        this.nextCrackle = t + 0.51 + 0.3*Math.random();
+        this.nextCrackle = t + 0.51 + 0.3 * Math.random();
       }
     }
     this.petLift = Math.max(0,this.petLift-dt);
@@ -4691,8 +4773,8 @@ export class VoxelEngine {
     if (this.camera) {
       const pack = this.characters!.root.position.clone();
       pack.y += 0.88;
-      this.harvest.advance(dt,pack,loot => this.callbacks.onCollect?.(loot));
-      this.meadow?.draw(this.harvest,this.placedBlocks,this.hover,nap,t,this.camera,this.drawLivingWorld);
+      this.harvest.advance(dt, pack, loot => this.callbacks.onCollect?.(loot));
+      this.meadow?.draw(this.harvest, yardBlocks, this.hover, nap, t, this.camera, this.drawLivingWorld);
     }
   }
 
@@ -4811,15 +4893,16 @@ export class VoxelEngine {
     this.setGear('gods-eye');
     if (this.controls) this.controls.enabled = false;
     this.refreshPinVisibility();
-    this.glideCamera(new THREE.Vector3(8,16,36),new THREE.Vector3(5,7,0),650);
-    if (this.progression.nextArenaIndex) this.beaconShown[this.progression.nextArenaIndex-1] = 0;
+    const p = this.island.anchors.plaza;
+    this.glideCamera(new THREE.Vector3(p.x + 10, 15, p.z + 25), new THREE.Vector3(p.x, 6, p.z), 650);
+    if (this.progression.nextArenaIndex) this.beaconShown[this.progression.nextArenaIndex - 1] = 0;
   }
 
   private updateFestival(island: FrostcrystalIslandSpec, now: number): void {
     if (this.rewards.vaultClaimed && this.elapsed >= this.nextMeteor) {
       this.nextMeteor = this.elapsed + 4;
-      for (let i=0; i<12; i++) this.spawnParticle(-29-i*0.44,20+i*0.1,-18,30,-7,0,
-        1.8,0.38-i*0.026,i%2 ? 0xffe888 : 0xffffff,0,0,0);
+      for (let i = 0; i < 12; i++) this.spawnParticle(-36 - i * 0.44, 26 + i * 0.1, -30, 30, -7, 0,
+        1.8, 0.38 - i * 0.026, i % 2 ? 0xffe888 : 0xffffff, 0, 0, 0);
     }
     if (!this.ignition) return;
     const p = Math.min(1,(now-this.ignition.start)/1600);
@@ -5244,6 +5327,7 @@ export class VoxelEngine {
   // 2D SAFE FALLBACK CANVAS — Charming 2.5D Illustrated Floating Island
   // =========================================================================
   private init2DSafeCanvas(): void {
+    this.gear = 'gods-eye';
     const canvas = document.createElement('canvas');
     canvas.style.width = '100%';
     canvas.style.height = '100%';
@@ -5657,10 +5741,32 @@ export class VoxelEngine {
     // Sky follows the camera so the gradient and stars never parallax
     if (this.auroraMesh) {
       if (this.gear === 'explore-1p') this.auroraMesh.position.copy(camera.position);
-      else this.auroraMesh.position.set(0,0,0);
+      else this.auroraMesh.position.set(0, 0, 0);
     }
     if (this.skyDome) this.skyDome.position.copy(camera.position);
     if (this.starPoints) this.starPoints.position.copy(camera.position);
+
+    // Keep shadow frustum crisp around Violet in Explore Mode, and wide across all 7 islands in Sky-Map
+    if (this.dirLight && this.dirLight.castShadow) {
+      const sCam = this.dirLight.shadow.camera;
+      if (this.exploring && this.walker) {
+        const qx = Math.round(this.walker.position.x / 4) * 4;
+        const qz = Math.round(this.walker.position.z / 4) * 4;
+        this.dirLight.target.position.set(qx, this.walker.position.y, qz);
+        this.dirLight.position.set(qx - 42, this.walker.position.y + 54, qz + 30);
+        if (sCam.right !== 36) {
+          sCam.left = -36; sCam.right = 36; sCam.top = 36; sCam.bottom = -36;
+          sCam.updateProjectionMatrix();
+        }
+      } else {
+        this.dirLight.target.position.set(3, 0, -14);
+        this.dirLight.position.set(-45, 76, 36);
+        if (sCam.right !== 92) {
+          sCam.left = -92; sCam.right = 92; sCam.top = 92; sCam.bottom = -92;
+          sCam.updateProjectionMatrix();
+        }
+      }
+    }
 
     // Gently hover & spin landmark spires
     for (let i = 0; i < island.landmarks.length; i++) {
@@ -5707,8 +5813,13 @@ export class VoxelEngine {
       layer.position.y = (layer.userData.baseY as number) + Math.sin(elapsed * 0.32 + idx * 1.9) * 0.45;
     });
 
-    // Floating snow sparkles
+    // Floating snow sparkles follow Violet across the multi-island archipelago
     if (this.snowPoints) {
+      if (this.exploring && this.walker) {
+        this.snowPoints.position.set(this.walker.position.x, this.walker.position.y, this.walker.position.z);
+      } else {
+        this.snowPoints.position.set(0, 0, 0);
+      }
       const posAttr = this.snowPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
       // v3.0 Pillar 3: gentle drifting snowfall. Each flake sways on its own slow zero-mean breeze
       // (so the cloud never wanders off) and the Sky Mood sets how lazily it falls.

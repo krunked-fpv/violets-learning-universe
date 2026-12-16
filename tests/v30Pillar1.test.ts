@@ -219,13 +219,19 @@ describe('v3.0 Pillar 1 — Spatial Chunks, 88° 1st-Person Body & Crystal-Wing 
     vi.restoreAllMocks();
   });
 
-  it('shows full island overview in God-Eye and culls strictly fewer chunks at Near 4x vs Far 16x in Explore Mode (<= 80 batches)', () => {
+  it('shows full island overview in Sky-Map (M) and culls strictly fewer chunks at Near 4x vs Far 16x in Explore Mode (<= 80 batches)', () => {
+    // Fresh boot starts directly in grounded 3P Explore (not floating-cake orbit)
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
+    // Toggle Sky-Map (M) to view all 7 islands unculled
+    engine.resetCameraView();
+    step(4);
     const godsEye = engine.getTelemetry();
+    expect(godsEye.gear).toBe('gods-eye');
     expect(godsEye.batchCount).toBeLessThanOrEqual(80);
     expect(godsEye.totalChunks).toBeGreaterThan(20);
     expect(godsEye.visibleChunks).toBe(godsEye.totalChunks);
 
-    // Dive into Explore Mode (750ms swoop -> explore-3p)
+    // Dive back into Explore Mode (750ms swoop -> explore-3p)
     engine.toggleExplore();
     step(65, 16);
     expect(engine.getTelemetry().gear).toBe('explore-3p');

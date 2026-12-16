@@ -306,6 +306,8 @@ describe('v2.5 Wave B — real engine: pins step aside for the Vault reveal; bat
   });
 
   it('setVaultRevealOpen hides the pin layer immediately and restores it on close (idempotent)', () => {
+    // Grounded boot starts in explore-3p; switch to Sky-Map where Station Pins are active
+    engine.resetCameraView();
     const layer = host.querySelector<HTMLElement>('.station-pin-layer');
     expect(layer).not.toBeNull();
     const hidden = (): boolean => engine.getProgressionSnapshot().pinsHidden && Boolean(layer?.hidden);

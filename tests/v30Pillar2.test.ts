@@ -5,7 +5,7 @@ import {
   saveUniverseState, sanitizeState, type PlacedBlock,
 } from '../src/state/storage';
 import { BLUEPRINTS } from '../src/world/blueprints';
-import { cellCenter, placeBuildBlock, mineBuildBlock } from '../src/world/buildTerrace';
+import { cellCenter, placeBuildBlock, mineBuildBlock, TERRACE_CENTER } from '../src/world/buildTerrace';
 import { HarvestField, REGROW_SECONDS } from '../src/world/harvest';
 import { chimePitch } from '../src/world/voxelEngine';
 import { createVoxelPet, PetBedVisit } from '../src/world/voxelPets';
@@ -57,8 +57,8 @@ describe('Builder’s Meadow', () => {
 
   it('walks into the house under its skylight and cannot jump through the roof', () => {
     const map = deck(BLUEPRINTS.crystal_pet_house.slots);
-    const w = new Walker(map,new Vector3(-2,0.25,24.8));
-    const inside = new Vector3(-2,0.25,23);
+    const w = new Walker(map, new Vector3(TERRACE_CENTER.x, 0.25, TERRACE_CENTER.z + 1.55));
+    const inside = new Vector3(TERRACE_CENTER.x, 0.25, TERRACE_CENTER.z - 0.25);
     expect(w.walkTo(inside)).toBe(true);
     for (let i=0;i<70;i++) w.step(1/60,0,0,false);
     expect(w.position.distanceTo(inside)).toBeLessThan(0.01);

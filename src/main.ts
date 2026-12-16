@@ -245,9 +245,9 @@ function bootUniverse(): void {
   let mountedModalCleanup: (() => void) | null = null;
   let activeModal: 'quests' | 'shop' | 'chapters' | 'settings' | null = null;
 
-  // Minecraft 2.0 Build Mode state
+  // Minecraft 2.0 Build Mode state — fresh boot lands directly in grounded 3P Explore beside Pip
   let buildMode = false;
-  let gear: CameraGear = 'gods-eye';
+  let gear: CameraGear = 'explore-3p';
   let selectedBuildSlot = 0;
   let buildTool: 'place' | 'mine' = 'place';
   let buildUndoStack: BuildUndoEntry[] = [];
@@ -306,7 +306,7 @@ function bootUniverse(): void {
         buildMode,
         focusMode: activeArena !== null,
         overlayOpen: activeArena !== null || activeModal !== null,
-        cutawayOpen: cutawayOpen || gear !== 'gods-eye' || engine.inFlight,
+        cutawayOpen: cutawayOpen || (gear !== 'gods-eye' && gear !== 'explore-3p') || engine.inFlight,
       }),
     );
   };
@@ -914,6 +914,7 @@ function bootUniverse(): void {
       placedBlocks: state.placedBlocks,
     },
   );
+  gear = engine.getTelemetry().gear;
 
   // Boot flattened visionOS Floating Glass HUD & 4-Action Dock / Build Hotbar
   const hud = new TopHudController(

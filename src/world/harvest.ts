@@ -47,38 +47,60 @@ interface Drop {
   pieces: Pickup[];
 }
 
-const sites: [Resource, number, number][] = [
-  ['geode', -8.72, 24.8], ['log', -5.2, 29.96], ['geode', 4.72, 24.55],
-  ['vein', 0.7, 29.96], ['log', 4.65, 20.8],
-  ['geode', 16.4, 1.4], ['vein', 20.5, 4.7], ['vein', 24.5, -0.5],
+const defaultSites: [Resource, number, number][] = [
+  // Five nodes ringing Pip's Yard & Sanctuary outer lawn
+  ['geode', TERRACE_CENTER.x - 6.8, TERRACE_CENTER.z + 1.55],
+  ['vein', TERRACE_CENTER.x + 8.2, TERRACE_CENTER.z - 4.0],
+  ['log', TERRACE_CENTER.x - 8.5, TERRACE_CENTER.z + 4.5],
+  ['geode', TERRACE_CENTER.x + 8.2, TERRACE_CENTER.z + 3.5],
+  ['log', TERRACE_CENTER.x + 9.5, -7.0],
+  // Three glowing canyon geodes & veins on Number-Block Quarry Island
+  ['geode', 56.0, -3.5],
+  ['vein', 68.5, -2.5],
+  ['geode', 67.5, 7.5],
 ];
 
 export class HarvestField {
-  readonly nodes: ResourceNode[] = sites.map(([kind,x,z]) => ({
-    kind, base: new Vector3(x,0,z), hits: 0, flash: 0, cooldown: 0, growth: 1,
+  readonly nodes: ResourceNode[] = defaultSites.map(([kind, x, z]) => ({
+    kind, base: new Vector3(x, 0, z), hits: 0, flash: 0, cooldown: 0, growth: 1,
   }));
   readonly shards: Shard[] = [];
   readonly drops: Drop[] = [];
   readonly ripples: { origin: Vector3; age: number; star: boolean }[] = [];
   swing = 0;
 
-  /** Find the nearest dry ledge at each quarry site, using the actual tier's sculpt. */
-  seat(height: (x: number, z: number) => number): void {
-    this.nodes.forEach(({ base },i) => {
-      const [,x,z] = sites[i];
-      for (let r = 0; r <= 2; r += 0.25) {
+  /** Find the nearest dry ledge at each archipelago site, driven by IslandSpec anchors. */
+  seat(
+    height: (x: number, z: number) => number,
+    anchorSites?: readonly { x: number; z: number; kind: Resource }[],
+  ): void {
+    const src: [Resource, number, number][] = anchorSites?.length
+      ? anchorSites.map((s) => [s.kind, s.x, s.z])
+      : defaultSites;
+    if (this.nodes.length !== src.length) {
+      this.nodes.length = 0;
+      for (const [kind, x, z] of src) {
+        this.nodes.push({ kind, base: new Vector3(x, 0, z), hits: 0, flash: 0, cooldown: 0, growth: 1 });
+      }
+    }
+    this.nodes.forEach((node, i) => {
+      const [kind, x, z] = src[i];
+      node.kind = kind;
+      for (let r = 0; r <= 2.5; r += 0.25) {
         for (let k = 0; k < 12; k++) {
-          const a = k * Math.PI / 6;
-          const px = x + Math.cos(a)*r, pz = z + Math.sin(a)*r;
-          const radius = this.nodes[i].kind === 'log' ? 0.65 : 0.7;
-          if (Math.max(Math.abs(px-TERRACE_CENTER.x),Math.abs(pz-TERRACE_CENTER.z)) <
-              BUILD_GRID_X*BLOCK_SIZE/2+radius) continue;
-          const y = height(px,pz);
+          const a = (k * Math.PI) / 6;
+          const px = x + Math.cos(a) * r;
+          const pz = z + Math.sin(a) * r;
+          const radius = node.kind === 'log' ? 0.65 : 0.7;
+          if (Math.max(Math.abs(px - TERRACE_CENTER.x), Math.abs(pz - TERRACE_CENTER.z)) <
+              (BUILD_GRID_X * BLOCK_SIZE) / 2 + radius + 0.2) continue;
+          const y = height(px, pz);
           if (y < -100) continue;
-          base.set(px,y,pz);
+          node.base.set(px, y, pz);
           return;
         }
       }
+      node.base.set(x, Math.max(0, height(x, z)), z);
     });
   }
 

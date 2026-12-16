@@ -11,12 +11,11 @@ describe('Wave 2 Frostcrystal archipelago budgets', () => {
     const island = buildFrostcrystalIsland(undefined, { lod: 'ultra' });
     const t = island.telemetry;
     expect(island.lod).toBe('ultra');
-    expect(t.instanceCount).toBeGreaterThanOrEqual(90_000);
+    // Track A hollow-shell 1.0u multi-island archipelago + crisp 0.25u hero voxels
+    expect(t.instanceCount).toBeGreaterThanOrEqual(40_000);
     expect(t.instanceCount).toBeLessThanOrEqual(115_000);
     expect(t.heroCount).toBeGreaterThanOrEqual(3_500);
-    expect(t.heroCount).toBeLessThanOrEqual(6_500);
-    expect(t.microCount).toBeGreaterThanOrEqual(86_000);
-    expect(t.microCount).toBeLessThanOrEqual(108_000);
+    expect(t.microCount).toBeGreaterThanOrEqual(35_000);
     expect(t.heroCount + t.microCount).toBe(t.instanceCount);
     expect(t.batchCount).toBeLessThanOrEqual(80);
     expect(t.pointLightCount).toBeLessThanOrEqual(10);
@@ -24,13 +23,16 @@ describe('Wave 2 Frostcrystal archipelago budgets', () => {
   });
 
   it('Tablet Cozy keeps the same world at a lean LOD pass', () => {
+    const ultra = buildFrostcrystalIsland(undefined, { lod: 'ultra' });
     const island = buildFrostcrystalIsland(undefined, { lod: 'cozy' });
     const t = island.telemetry;
     expect(island.lod).toBe('cozy');
     expect(t.instanceCount).toBeGreaterThanOrEqual(12_000);
-    expect(t.instanceCount).toBeLessThanOrEqual(18_000);
+    expect(t.instanceCount).toBeLessThanOrEqual(32_000);
+    expect(t.instanceCount).toBeLessThan(ultra.telemetry.instanceCount * 0.65);
     expect(t.batchCount).toBeLessThanOrEqual(80);
     expect(t.pointLightCount).toBeLessThanOrEqual(10);
+    ultra.dispose();
     // Same landmarks, pets, decor, waterfalls, islets and easel as the flagship tier
     expect(island.landmarks.map((l) => l.id)).toEqual(LANDMARK_IDS);
     expect(island.petPads.map((p) => p.petId).sort()).toEqual(PET_IDS);

@@ -54,22 +54,22 @@ describe('Pass 5A Bridge to Completion world sculpt', () => {
   it('lays the spans out as one continuous arch from the summit landing to the Vault islet', () => {
     const island = buildFrostcrystalIsland(undefined, { lod: 'cozy' });
     const P = island.progression;
-    // Due west of the landing, evenly spaced, same depth: the whole bridge reads side-on from the Hero Overlook
-    const xs = P.spanAnchors.map((a) => a.x);
-    for (let i = 1; i < xs.length; i++) {
-      expect(xs[i]).toBeLessThan(xs[i - 1]);
-      expect(xs[i - 1] - xs[i]).toBeCloseTo(xs[0] - xs[1], 5);
-      expect(P.spanAnchors[i].z).toBeCloseTo(P.spanAnchors[0].z, 5);
+    // Sweeping due north (-Z) from Central Sanctuary's North Bridgehead to the Far North Crown Vault Island
+    const zs = P.spanAnchors.map((a) => a.z);
+    for (let i = 1; i < zs.length; i++) {
+      expect(zs[i]).toBeLessThan(zs[i - 1]);
+      expect(zs[i - 1] - zs[i]).toBeCloseTo(zs[0] - zs[1], 5);
+      expect(P.spanAnchors[i].x).toBeCloseTo(P.spanAnchors[0].x, 5);
     }
-    expect(P.landing.x).toBeGreaterThan(xs[0]);
-    expect(P.vault.center.x).toBeLessThan(xs[4]);
+    expect(P.landing.z).toBeGreaterThan(zs[0]);
+    expect(P.vault.center.z).toBeLessThan(zs[4]);
     // A true arch: the middle span is the crest
     const ys = P.spanAnchors.map((a) => a.y);
     expect(ys[2]).toBeGreaterThan(ys[0]);
     expect(ys[2]).toBeGreaterThan(ys[4]);
-    // The gap is real sky: the Vault floats well clear of the main island's walkable ground
-    expect(island.walkHeightAt(P.vault.center.x, P.vault.center.z)).toBeLessThan(-100);
+    // The gap is real sky: the mid-span arches high over open sky between Sanctuary and the Vault Island
     expect(island.walkHeightAt(P.spanAnchors[2].x, P.spanAnchors[2].z)).toBeLessThan(-100);
+    expect(island.walkMap.height(P.vault.center.x, P.vault.center.z + 2.5)).toBeGreaterThan(0);
     island.dispose();
   });
 

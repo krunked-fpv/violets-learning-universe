@@ -4,7 +4,7 @@ import { applyCalendarDayRollover, claimVault, createDefaultState, CROWN_BLOCKS,
   sanitizeState, switchDeck, type PlacedBlock } from '../src/state/storage';
 import { decodeSyncCode, encodeSyncCode } from '../src/state/syncCode';
 import { buildFrostcrystalIsland } from '../src/world/frostcrystalIsland';
-import { BuildTerrace3D, placeBuildBlock } from '../src/world/buildTerrace';
+import { BuildTerrace3D, cellCenter, placeBuildBlock, TERRACE_CENTER } from '../src/world/buildTerrace';
 import { Walker, WalkMap } from '../src/world/violetWalk';
 
 vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -13,18 +13,19 @@ describe('Wave A movement', () => {
   for (const lod of ['ultra','cozy'] as const) it(lod + ' walks real stairs, solid spans and the lantern bridge', () => {
     const island = buildFrostcrystalIsland('', { lod });
     const map = island.walkMap;
-    const spawn = island.patrolGraph.nodes[13];
-    const vault = new Vector3(-26.75, 10.25, -14.5);
-    const deck = new Vector3(-2, 0.25, 23);
+    const spawn = island.anchors.spawn.clone();
+    const vault = new Vector3(island.anchors.vault.x, island.anchors.vault.y, island.anchors.vault.z + 2.5);
+    const deck = new Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z);
+    const forgeShore = new Vector3(36.0, 4.0, -40.5);
     expect(map.height(spawn.x, spawn.z)).toBe(spawn.y);
     const walker = new Walker(map, spawn);
     map.solid = [true,true,false,true,true];
     expect(walker.walkTo(vault)).toBe(false);
     map.solid.fill(true);
-    for (const target of [vault, deck]) {
+    for (const target of [vault, deck, forgeShore]) {
       expect(walker.walkTo(target)).toBe(true);
       let lowest = Infinity;
-      for (let i = 0; i < 1700; i++) {
+      for (let i = 0; i < 3200; i++) {
         walker.step(1/60,0,0,false);
         const {x,z} = walker.position;
         lowest = Math.min(lowest, map.height(x,z));
@@ -53,7 +54,8 @@ describe('Wave A movement', () => {
   it('chimes once per contact and launches on the bounce pad', () => {
     const map = new WalkMap(() => 0.25);
     map.setBlocks([{x:6,y:0,z:6,type:'chime_note'}, {x:7,y:0,z:6,type:'star_bounce'}]);
-    const w = new Walker(map,new Vector3(-2.2,0.25,23.4));
+    const start = cellCenter(5, 0, 6);
+    const w = new Walker(map, new Vector3(start.x + 0.05, 0.25, start.z));
     const hits: string[] = [];
     for (let i=0;i<20;i++) {
       const hit = w.step(0.01,1,0,false);

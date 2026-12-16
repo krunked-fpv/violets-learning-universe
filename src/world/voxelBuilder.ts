@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MOSAIC_PALETTE } from '../state/storage';
 
 export const VOXEL_UNIT = 0.25;
-export const WORLD_CHUNK_SIZE = 6; // 6.0 world units = 24 fine voxels per X/Z spatial chunk
+export const WORLD_CHUNK_SIZE = 16; // 16.0 world units = 64 fine voxels (16 terrain blocks) per X/Z spatial chunk
 export const MAX_MASONRY_VOXELS = 3; // <= 0.75u cap for stone/cliff masonry feel
 export const MAX_MERGE_VOXELS = 16;
 /** Cells are authored min-corner style: cell g spans [g, g+1] * VOXEL_UNIT once this shift is applied. */
@@ -48,6 +48,10 @@ export const voxelSharedUniforms = {
   uGlowScale: { value: 1 },
   /** v3.0 Pillar 3 — strength of the crawling water caustics (set per Sky Mood). */
   uCaustics: { value: 0.5 },
+  /** Character-centered XZ origin for horizon-mist fade on custom progression FX shaders. */
+  uFxOrigin: { value: new THREE.Vector2(0, 0) },
+  /** [near, far] fade range (world units) for custom progression FX shaders. */
+  uFxFadeRange: { value: new THREE.Vector2(900, 1000) },
 };
 
 export type VoxelMaterialKind = 'matte' | 'crystal' | 'gold' | 'emissive' | 'glass' | 'water';
@@ -196,6 +200,43 @@ export interface IslandTelemetry {
   pointLightCount: number;
 }
 
+export interface ArchipelagoIslandAnchor {
+  readonly id: string;
+  readonly arenaIndex: number | null; // 0 = Sanctuary, 1..5 = station islands, null = Crown Vault
+  readonly name: string;
+  readonly center: THREE.Vector3;
+  readonly rx: number;
+  readonly rz: number;
+  readonly elevation: number;
+}
+
+export interface ArchipelagoBridgeAnchor {
+  readonly id: string;
+  readonly toIsland: string;
+  readonly start: THREE.Vector3;
+  readonly end: THREE.Vector3;
+  readonly arch: number;
+  readonly width: number;
+}
+
+export interface ArchipelagoAnchors {
+  readonly spawn: THREE.Vector3;
+  readonly plaza: THREE.Vector3;
+  readonly pipsYard: THREE.Vector3;
+  readonly vault: THREE.Vector3;
+  readonly islands: readonly ArchipelagoIslandAnchor[];
+  readonly bridges: readonly ArchipelagoBridgeAnchor[];
+  readonly harvestSites: readonly { x: number; z: number; kind: 'geode' | 'vein' | 'log' }[];
+}
+
+export interface DistanceCullProp {
+  readonly object: THREE.Object3D;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly respectUnlock?: string;
+}
+
 export interface IslandSpec {
   group: THREE.Group;
   heroMeshes: THREE.InstancedMesh[];
@@ -225,6 +266,9 @@ export interface IslandSpec {
   heroCameraTarget: THREE.Vector3;
   closeupCameraPos: THREE.Vector3;
   closeupCameraTarget: THREE.Vector3;
+  // ---- Track A multi-island archipelago anchors & distance-cullable props ----
+  anchors: ArchipelagoAnchors;
+  distanceCullProps: readonly DistanceCullProp[];
 }
 
 const MATERIAL_KINDS: VoxelMaterialKind[] = [
