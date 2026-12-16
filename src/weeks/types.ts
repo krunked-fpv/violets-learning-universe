@@ -1,5 +1,19 @@
 export type AwPattern = 'au' | 'aw' | 'augh';
 
+export const EVENT_OVERLAY_LABELS = {
+  classic: 'Classic Clear',
+  holiday: 'Holiday Spirit',
+  winter: 'Winter Snow',
+  spring: 'Spring Sakura',
+  celebration: 'Celebration Confetti',
+} as const;
+
+export type EventOverlay = keyof typeof EVENT_OVERLAY_LABELS;
+
+export function isEventOverlay(value: unknown): value is EventOverlay {
+  return typeof value === 'string' && Object.hasOwn(EVENT_OVERLAY_LABELS, value);
+}
+
 export interface SpiritWeekDay {
   day: 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri';
   theme: string;
@@ -171,6 +185,8 @@ export interface WeeklyCartridge {
   chapterNumber: number;
   chapterTitle: string;
   dateRange: string;
+  eventOverlay?: EventOverlay;
+  calendarBanner?: string;
   themeAccent: string;
   rewardPetId: string;
   rewardTrophyName: string;

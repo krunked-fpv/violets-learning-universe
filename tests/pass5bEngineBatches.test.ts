@@ -318,7 +318,7 @@ describe('Pass 5B VoxelEngine: holograms + Dripping Pixels inside the 80-batch c
     step(65);
     expect(engine.getTelemetry().gear).toBe('build');
     expect(meadow()).toMatchObject({near:0.5,far:900});
-    expect(harvest).toHaveBeenCalledWith({blocks:['amethyst','rose_glow','crystal_glass'],gems:2});
+    expect(harvest).toHaveBeenCalledWith({blocks:['amethyst','rose_glow','crystal_glass'],gems:1});
     expect(meadow().nodes[0].cooldown).toBeGreaterThan(0);
     engine.regrowResources();
     step(60);

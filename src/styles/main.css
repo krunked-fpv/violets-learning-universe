@@ -7397,6 +7397,39 @@ mark.pip-clue-sentence {
   width: 100%;
 }
 
+.milestone-price {
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
+  padding: 5px 8px;
+}
+
+.milestone-price svg {
+  flex: none;
+}
+
+.pill-btn.milestone-price:disabled {
+  opacity: 1;
+  color: #e9dcfa;
+  background: rgba(30, 17, 56, 0.48);
+}
+
+.crown-shelf-switch {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.crown-shelf-switch .pill-btn {
+  min-height: 32px;
+  font-size: 0.82rem;
+}
+
+.crown-shelf-switch [aria-pressed="true"] {
+  border-color: #fde68a;
+  color: #fef3c7;
+}
+
 .shelf-tile.is-buddy {
   border-color: rgba(253, 230, 138, 0.7);
   box-shadow: 0 0 0 1px rgba(253, 230, 138, 0.35), 0 0 18px rgba(251, 191, 36, 0.18);
@@ -7687,6 +7720,29 @@ mark.pip-clue-sentence {
 
 .sky-mood-row .pill-btn {
   justify-content: center;
+}
+
+.event-overlay-field {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.event-overlay-field select {
+  min-height: 38px;
+  width: 100%;
+  border: 1px solid var(--glass-border);
+  border-radius: 10px;
+  padding: 4px 8px;
+  background: #30204a;
+  color: #fff5ff;
+  font: inherit;
+}
+
+.hub-reset-card .adventure-reset {
+  grid-column: 1 / -1;
 }
 
 .hub-reset-card {
@@ -8347,6 +8403,20 @@ mark.pip-clue-sentence {
 
   .shelf-tab-count {
     display: none;
+  }
+
+  .shelf-tile {
+    gap: 6px;
+    padding: 9px;
+  }
+
+  .shelf-tile .shop-emblem {
+    width: 34px;
+    height: 34px;
+  }
+
+  .shelf-tile .shop-emblem svg {
+    max-width: 100%;
   }
 
   .wardrobe-shelf {

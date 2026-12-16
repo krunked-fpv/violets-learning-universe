@@ -13,7 +13,7 @@ import {
   type UniverseState,
 } from '../state/storage';
 import { exportStateJson, importStateJson } from '../state/syncCode';
-import type { WeeklyCartridge } from '../weeks/types';
+import { EVENT_OVERLAY_LABELS, isEventOverlay, type EventOverlay, type WeeklyCartridge } from '../weeks/types';
 import { icon } from './icons';
 
 export type ParentHubTab = 'coach' | 'print' | 'system' | 'signoff' | 'sync';
@@ -30,6 +30,7 @@ export interface ParentHubCallbacks {
   onChangeRenderDistance?: (distance: RenderDistanceSetting) => void;
   /** v3.0 Pillar 3: Ghibli Sky Mood (Auto · Progress / Golden Hour / Cozy Twilight / Aurora) */
   onChangeSkyMood?: (mood: SkyMood) => void;
+  onChangeEventOverlay?: (overlay: EventOverlay | undefined) => void;
   /** Master audio (same as the top-right Speaker icon) */
   onToggleSfx?: () => void;
   /** Per-device Music / SFX channel mix (persisted in localStorage) */
@@ -39,6 +40,7 @@ export interface ParentHubCallbacks {
   onClearCoachRadar: () => void;
   onResetDaily?: () => void;
   onFullWeeklyReset: () => void;
+  onResetAdventure?: () => void;
   onApplyImportedState: (next: UniverseState) => void;
   onPrintMats: () => void;
   onClose: () => void;
@@ -155,6 +157,7 @@ export function mountParentHub(
 ): { destroy: () => void } {
   let activeTab: 'coach' | 'print' | 'system' = normalizeTab(cb.initialTab);
   let fullResetArm = false;
+  let adventureResetArm = false;
   let backupNotice = '';
   let backupTone: 'neutral' | 'good' | 'warn' = 'neutral';
 
@@ -421,6 +424,15 @@ export function mountParentHub(
                 `,
                 ).join('')}
               </div>
+              ${cb.onChangeEventOverlay ? `
+                <label class="event-overlay-field">
+                  <span>World Event / Season Overlay</span>
+                  <select data-event-overlay>
+                    <option value="auto">Auto · Chapter</option>
+                    ${Object.entries(EVENT_OVERLAY_LABELS).map(([id, label]) =>
+                      `<option value="${id}" ${state.eventOverlay === id ? 'selected' : ''}>${label}</option>`).join('')}
+                  </select>
+                </label>` : ''}
             </section>
             </div>
 
@@ -458,6 +470,12 @@ export function mountParentHub(
                   ${icon('trash', 15)}
                   <span>${fullResetArm ? 'Tap Again to Reset Chapter' : 'Reset Chapter Progress'}</span>
                 </button>
+                ${cb.onResetAdventure ? `
+                  <button type="button" class="pill-btn adventure-reset ${adventureResetArm ? 'danger-armed' : 'danger'}" data-action="reset-adventure">
+                    ${icon('trash', 15)}
+                    <span>${adventureResetArm ? 'Confirm Reset Adventure' : 'Reset Adventure (Fresh Economy)'}</span>
+                  </button>
+                  ${adventureResetArm ? `<p class="muted-note adventure-reset" role="status">Clears all chapter progress, Gems, pets, purchases and builds on this device.</p>` : ''}` : ''}
               </div>
             </section>
           `
@@ -479,6 +497,7 @@ export function mountParentHub(
     const selectTab = (next: 'coach' | 'print' | 'system', focus: boolean) => {
       activeTab = next;
       fullResetArm = false;
+      adventureResetArm = false;
       sfx.playTap();
       render();
       if (focus) container.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus();
@@ -609,6 +628,7 @@ export function mountParentHub(
 
     container.querySelector('[data-action="full-weekly-reset"]')?.addEventListener('click', () => {
       if (!fullResetArm) {
+        adventureResetArm = false;
         fullResetArm = true;
         sfx.playRewindShield();
         render();
@@ -620,6 +640,28 @@ export function mountParentHub(
       backupTone = 'good';
       backupNotice = 'Chapter stars reset! Permanent Sanctuary progression stayed safe.';
       render();
+    });
+
+    container.querySelector<HTMLSelectElement>('[data-event-overlay]')?.addEventListener('change', (event) => {
+      const select = event.currentTarget as HTMLSelectElement;
+      cb.onChangeEventOverlay?.(isEventOverlay(select.value) ? select.value : undefined);
+      sfx.playSparkle();
+    });
+
+    container.querySelector('[data-action="reset-adventure"]')?.addEventListener('click', () => {
+      fullResetArm = false;
+      if (adventureResetArm) {
+        adventureResetArm = false;
+        cb.onResetAdventure?.();
+        backupTone = 'good';
+        backupNotice = 'Fresh adventure started.';
+        sfx.playSparkle();
+      } else {
+        adventureResetArm = true;
+        sfx.playRewindShield();
+      }
+      render();
+      container.querySelector<HTMLButtonElement>('[data-action="reset-adventure"]')?.focus();
     });
 
     container.querySelector('[data-action="export-json"]')?.addEventListener('click', () => {

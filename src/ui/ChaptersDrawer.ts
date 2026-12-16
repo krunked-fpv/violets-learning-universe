@@ -1,6 +1,7 @@
 import { sfx } from '../audio/sfx';
 import type { UniverseState } from '../state/storage';
 import { CHAPTER_REGISTRY } from '../weeks/registry';
+import { EVENT_OVERLAY_LABELS } from '../weeks/types';
 import { icon } from './icons';
 
 export interface ChaptersDrawerCallbacks {
@@ -40,7 +41,10 @@ export function mountChaptersDrawer(
             const isActive = state.weekId === entry.weekId && entry.status === 'active';
             const isCompleted = state.completedChapters.includes(entry.weekId);
             const isLocked = entry.status === 'coming-soon';
-            const earnedStars = isActive ? state.completedArenas.length : isCompleted ? 5 : 0;
+            const progress = isActive ? state : state.chapterProgress[entry.weekId];
+            const earnedStars = progress?.completedArenas.length ?? (isCompleted ? 5 : 0);
+            const overlay = progress?.eventOverlay ?? entry.cartridge?.eventOverlay;
+            const banner = progress?.calendarBanner ?? entry.cartridge?.calendarBanner;
 
             const starsRow = Array.from({ length: 5 }, (_, i) =>
               icon(i < earnedStars ? 'starFilled' : 'star', 15, i < earnedStars ? 'icon-gold' : 'icon-dim'),
@@ -66,6 +70,8 @@ export function mountChaptersDrawer(
                   </div>
                 </div>
 
+                ${banner ? `<p class="cartridge-preview-note" data-calendar-banner></p>` : ''}
+                ${overlay ? `<span class="skill-chip">${EVENT_OVERLAY_LABELS[overlay]}</span>` : ''}
                 <div class="cartridge-stars-row" aria-label="${earnedStars} of 5 stars earned">
                   <div class="cartridge-stars-icons">${starsRow}</div>
                   <span class="tabular-num"><strong>${earnedStars}/5</strong> Stars</span>
@@ -96,6 +102,13 @@ export function mountChaptersDrawer(
         </div>
       </div>
     `;
+
+    container.querySelectorAll<HTMLElement>('.cartridge-card').forEach((card, index) => {
+      const entry = CHAPTER_REGISTRY[index];
+      const banner = card.querySelector('[data-calendar-banner]');
+      if (banner) banner.textContent = (state.weekId === entry.weekId ? state : state.chapterProgress[entry.weekId])
+        ?.calendarBanner ?? entry.cartridge?.calendarBanner ?? '';
+    });
 
     container.querySelectorAll('[data-action="close"]').forEach((btn) => {
       btn.addEventListener('click', () => {

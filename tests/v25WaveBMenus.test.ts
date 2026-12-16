@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sfx } from '../src/audio/sfx';
-import { createDefaultState, type UniverseState } from '../src/state/storage';
+import { createDefaultState, resetAdventure, type UniverseState } from '../src/state/storage';
 import { HUB_TABS, mountParentHub, type ParentHubCallbacks, type ParentHubTab } from '../src/ui/ParentHub';
 import { BLOCK_PACK_AMOUNT, BLOCK_PACK_COST, mountSanctuaryShop, SHOP_TABS, type ShopTab } from '../src/ui/SanctuaryShop';
 import { CARTRIDGE_2026_12_14 as CART } from '../src/weeks/2026-12-14';
@@ -57,7 +57,7 @@ function shop(initial: UniverseState, initialTab?: ShopTab) {
 function hub(initialTab?: ParentHubTab) {
   const host = document.createElement('div');
   document.body.appendChild(host);
-  const state = createDefaultState();
+  let state = { ...createDefaultState(), gems: 720, unlockedPets: ['pip', 'mochi'] };
   const cb: ParentHubCallbacks = {
     initialTab,
     cartridge: CART,
@@ -66,6 +66,7 @@ function hub(initialTab?: ParentHubTab) {
     getGpuInfo: () => ({ renderer: 'Test GPU', integrated: false, software: false }),
     onToggleSignOff: () => undefined,
     onChangeQualityTier: () => undefined,
+    onChangeEventOverlay: (eventOverlay) => { state = { ...state, eventOverlay }; },
     onToggleSfx: () => undefined,
     getAudioPrefs: () => ({ music: true, sfx: true }),
     onToggleMusic: () => undefined,
@@ -73,12 +74,13 @@ function hub(initialTab?: ParentHubTab) {
     onClearCoachRadar: () => undefined,
     onResetDaily: () => undefined,
     onFullWeeklyReset: () => undefined,
+    onResetAdventure: () => { state = resetAdventure(state); },
     onApplyImportedState: () => undefined,
     onPrintMats: () => undefined,
     onClose: () => undefined,
   };
   const handle = mountParentHub(host, cb);
-  return { host, handle };
+  return { host, handle, getState: () => state };
 }
 
 const tabs = (host: HTMLElement, attr: string) => Array.from(host.querySelectorAll<HTMLButtonElement>(`[role="tab"][${attr}]`));
@@ -115,7 +117,7 @@ describe('v2.5 Wave B — Sanctuary glass shelf (Pets | Blocks | Crown & Decor)'
 
   it('Pets tab keeps every pet action as a compact tile', () => {
     const base = createDefaultState();
-    const { host, calls } = shop({ ...base, gems: 999 });
+    const { host, calls } = shop({ ...base, gems: 999, completedArenas: [1] });
     const tiles = host.querySelectorAll('.pet-shelf .shelf-tile');
     expect(tiles).toHaveLength(CART.pets.length);
     // Bio stays available to assistive tech + hover, but not as a visible paragraph
@@ -131,6 +133,16 @@ describe('v2.5 Wave B — Sanctuary glass shelf (Pets | Blocks | Crown & Decor)'
       host.querySelector<HTMLButtonElement>(`[data-buddy="${owned}"]`)!.click();
       expect(calls.selectPet).toHaveBeenCalledWith(owned);
     }
+  });
+
+  it('shows every Bridge price and disables all five premium pets on a fresh 1,000-Gem save', () => {
+    const { host, calls } = shop({ ...createDefaultState(), gems: 1000 });
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-buy-pet]'));
+    expect(buttons).toHaveLength(5);
+    expect(buttons.every(btn => btn.disabled)).toBe(true);
+    expect(host.querySelector('[data-buy-pet="luna"]')?.textContent).toContain('Unlock Bridge #3 + 850 Gems');
+    for (const btn of buttons) btn.click();
+    expect(calls.unlockPet).not.toHaveBeenCalled();
   });
 
   it('remembers the chosen tab across re-renders and supports arrow-key tab moves', () => {
@@ -232,6 +244,24 @@ describe('v2.5 Wave B — Settings & Coach centered tab sheet', () => {
     host.querySelector<HTMLButtonElement>('[data-tab="coach"]')!
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     expect(selected(host, 'data-tab').map((b) => b.dataset.tab)).toEqual(['system']);
+  });
+
+  it('changes the chapter overlay and clears the adventure only after a second click', () => {
+    const { host, handle, getState } = hub('system');
+    const overlay = host.querySelector<HTMLSelectElement>('[data-event-overlay]')!;
+    expect(overlay.options).toHaveLength(6);
+    overlay.value = 'celebration';
+    overlay.dispatchEvent(new Event('change'));
+    expect(getState().eventOverlay).toBe('celebration');
+    const reset = () => host.querySelector<HTMLButtonElement>('[data-action="reset-adventure"]')!;
+    expect(reset().textContent).toContain('Reset Adventure (Fresh Economy)');
+    reset().click();
+    expect(reset().textContent).toContain('Confirm Reset Adventure');
+    expect(getState().gems).toBe(720);
+    reset().click();
+    expect(getState()).toMatchObject({ gems: 40, unlockedPets: ['pip'] });
+    expect(getState().eventOverlay).toBeUndefined();
+    handle.destroy();
   });
 
   it('static helper copy stays one short line (no description paragraphs pushing past 720px)', () => {

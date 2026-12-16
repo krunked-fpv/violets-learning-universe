@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
   applyFullWeeklyReset,
   applyResetDaily,
+  awardHomeworkGems,
+  buyPrismVault,
+  buySanctuaryPet,
+  buySanctuaryWonder,
+  collectHarvest,
   createDefaultState,
   getArenaStageStatus,
   loadUniverseState,
@@ -11,11 +16,17 @@ import {
   logMathFactSlip,
   logSpellingSlip,
   migrateStateToActiveWeek,
+  resetAdventure,
   sanitizeState,
+  saveUniverseState,
+  SANCTUARY_PETS,
+  SANCTUARY_WONDERS,
   tryAwardArenaStar,
 } from '../src/state/storage';
 import { STORAGE_KEY } from '../src/state/cookieVault';
 import { CARTRIDGE_2026_12_14 } from '../src/weeks/2026-12-14';
+import { decodeSyncCode, encodeSyncCode } from '../src/state/syncCode';
+import { mineBuildBlock, placeBuildBlock, undoLastBuildAction } from '../src/world/buildTerrace';
 
 describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
   it('Reset Daily clears daily boards while preserving permanent Gems, Pets, Decor, Stars, Mosaic & Mon-Thu Sign-Offs', () => {
@@ -156,6 +167,49 @@ describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
       // Persisted forward so subsequent reloads stay on the new week
       expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).weekId).toBe('2026-12-21');
     });
+
+    it('heals chapter archives and permanent Wonders from the shadow cookie', () => {
+      const date = '2026-12-16';
+      const weekOne = {
+        ...createDefaultState('2026-12-14', date),
+        completedArenas: [1, 2],
+        eventOverlay: 'holiday' as const,
+        gems: 620,
+        unlockedPets: ['pip', 'mochi'],
+        unlockedWonders: ['rainbow_trail' as const],
+      };
+      const weekTwo = migrateStateToActiveWeek(weekOne, '2026-12-21', date);
+      saveUniverseState({ ...weekTwo, eventOverlay: 'spring' });
+      localStorage.removeItem(STORAGE_KEY);
+      const reloaded = loadUniverseState(weekTwo.weekId, date);
+      expect(reloaded).toMatchObject({
+        gems: 620,
+        eventOverlay: 'spring',
+        unlockedPets: ['pip', 'mochi'],
+        unlockedWonders: ['rainbow_trail'],
+        yardStations: [1, 2],
+        chapterProgress: { '2026-12-14': { completedArenas: [1, 2], eventOverlay: 'holiday' } },
+      });
+    });
+
+    it('packs full building decks into the cookie and restores every block and rare material', () => {
+      const blocks = Array.from({ length: 256 }, (_, i) => ({
+        x: i % 24, y: Math.floor(i / 24), z: 4, grid: 'meadow' as const,
+        type: 'crystal_glass' as const, prism: true as const,
+      }));
+      const save = createDefaultState();
+      saveUniverseState({
+        ...save,
+        prismBlocks: 13,
+        placedBlocks: blocks,
+        savedBuilds: { snow_fort: blocks, crystal_pet_house: blocks, rainbow_heart_arch: blocks },
+      });
+      localStorage.removeItem(STORAGE_KEY);
+      const healed = loadUniverseState(save.weekId);
+      expect(healed.prismBlocks).toBe(13);
+      expect(healed.placedBlocks).toEqual(blocks);
+      expect(healed.savedBuilds).toEqual({ snow_fort: blocks, crystal_pet_house: blocks, rainbow_heart_arch: blocks });
+    });
   });
 
   it('strictly validates Coach Radar entries during sanitizeState and strips malicious payloads', () => {
@@ -254,5 +308,106 @@ describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
     }
     expect(current.completedArenas).toEqual([1, 2, 3, 4, 5]);
     expect(current.gems).toBe(base.gems + 35 * 5);
+  });
+});
+
+describe('Sanctuary economy and chapter revisits', () => {
+  it('requires both the named bridge and the price, with all five bridges needed for Sparkle', () => {
+    const fresh = { ...createDefaultState(), gems: 1000 };
+    for (const pet of SANCTUARY_PETS.filter(p => p.id !== 'pip')) {
+      expect(buySanctuaryPet(fresh, pet.id)).toBe(fresh);
+    }
+    const justShort = { ...fresh, gems: 249, completedArenas: [1] };
+    expect(buySanctuaryPet(justShort, 'mochi')).toBe(justShort);
+    const mochi = buySanctuaryPet({ ...fresh, completedArenas: [1] }, 'mochi');
+    expect(mochi).toMatchObject({ gems: 750, unlockedPets: ['pip', 'mochi'], activePetId: 'mochi' });
+    expect(buySanctuaryPet(mochi, 'mochi')).toBe(mochi);
+    const onlyFifth = { ...fresh, gems: 4000, completedArenas: [5] };
+    expect(buySanctuaryPet(onlyFifth, 'sparkle')).toBe(onlyFifth);
+    expect(buySanctuaryPet({ ...onlyFifth, completedArenas: [1, 2, 3, 4, 5] }, 'sparkle').gems).toBe(2000);
+    expect(sanitizeState({ ...fresh, unlockedPets: ['pip', 'sparkle'], activePetId: 'sparkle' }).activePetId).toBe('sparkle');
+  });
+
+  it('gates Wonders and banks rare blocks from repeatable Vault purchases', () => {
+    const fresh = { ...createDefaultState(), gems: 6000 };
+    for (const wonder of SANCTUARY_WONDERS) expect(buySanctuaryWonder(fresh, wonder.id)).toBe(fresh);
+    const bridged = { ...fresh, completedArenas: [2] };
+    const trail = buySanctuaryWonder(bridged, 'rainbow_trail');
+    expect(trail.gems).toBe(5550);
+    expect(trail.unlockedWonders).toEqual(['rainbow_trail']);
+    expect(buySanctuaryWonder(trail, 'rainbow_trail')).toBe(trail);
+    const stocked = buyPrismVault(buyPrismVault(trail));
+    expect(stocked).toMatchObject({ gems: 4350, blockInventory: fresh.blockInventory + 200, prismBlocks: 200 });
+    const scarce = { ...stocked, blockInventory: stocked.prismBlocks };
+    const block = { x: 2, y: 0, z: 3, type: 'crystal_glass' as const };
+    expect(placeBuildBlock(scarce, { ...block, type: 'amethyst' }, []).ok).toBe(false);
+    const placed = placeBuildBlock(scarce, block, []);
+    expect(placed.state.prismBlocks).toBe(199);
+    expect(undoLastBuildAction(placed.state, placed.undoStack).state.prismBlocks).toBe(200);
+    expect(mineBuildBlock(placed.state, block, placed.undoStack).state.prismBlocks).toBe(200);
+  });
+
+  it('keeps first-clear payouts and caps repeat homework and harvest across saves and practice resets', () => {
+    const date = '2026-12-16';
+    const initial = createDefaultState('2026-12-14', date);
+    const rewarded = awardHomeworkGems(initial, 15, 'arena-1/sort/pause');
+    expect(rewarded.gems).toBe(55);
+    const resumed = applyResetDaily(sanitizeState(rewarded), date);
+    expect(awardHomeworkGems(resumed, 15, 'arena-1/sort/pause')).toBe(resumed);
+    let harvested = resumed;
+    for (let i = 0; i < 12; i++) harvested = collectHarvest(harvested, ['amethyst'], 1, date);
+    expect(harvested).toMatchObject({ gems: 63, blockInventory: initial.blockInventory + 12 });
+    const nextChapter = migrateStateToActiveWeek(sanitizeState(harvested), '2026-12-21', date);
+    expect(collectHarvest(nextChapter, ['amethyst'], 1, date).gems).toBe(63);
+    expect(collectHarvest(nextChapter, ['amethyst'], 1, '2026-12-17').gems).toBe(64);
+    const eligible = { ...nextChapter, dailyBoards: { ...nextChapter.dailyBoards, arena2: { clockDone: true, coinsDone: true } } };
+    const first = tryAwardArenaStar(eligible, 2).state;
+    const replay = applyFullWeeklyReset(first, first.weekId, date);
+    const second = tryAwardArenaStar({ ...replay, dailyBoards: eligible.dailyBoards }, 2).state;
+    expect(second.gems).toBe(first.gems);
+    expect(second.blockInventory).toBe(first.blockInventory);
+    expect(replay.yardStations).toEqual([2]);
+  });
+
+  it('restores each chapter through Sync Code and keeps permanent Sanctuary progress until Adventure Reset', () => {
+    const date = '2026-12-16';
+    const first = sanitizeState({
+      ...createDefaultState('2026-12-14', date),
+      completedArenas: [1, 2],
+      dailyBoards: { arena2: { clockDone: true } },
+      eventOverlay: 'holiday',
+      calendarBanner: 'Holiday Spirit Week',
+      gems: 900,
+      unlockedPets: ['pip', 'mochi'],
+      wardrobeUnlocked: ['cape'],
+      wardrobeEquipped: ['cape'],
+      unlockedWonders: ['rainbow_trail'],
+      chapterTrophies: ['Frostcrystal Crown'],
+      placedBlocks: [{ x: 2, y: 0, z: 3, type: 'amethyst' }],
+    });
+    const second = {
+      ...migrateStateToActiveWeek(first, '2026-12-21', date),
+      completedArenas: [3],
+      eventOverlay: 'celebration' as const,
+      gems: 975,
+    };
+    const decoded = decodeSyncCode(encodeSyncCode(second));
+    expect(decoded.ok).toBe(true);
+    if (!decoded.ok) return;
+    const revisited = migrateStateToActiveWeek(decoded.state, first.weekId, date);
+    expect(revisited).toMatchObject({
+      completedArenas: [1, 2], dailyBoards: { arena2: { clockDone: true } },
+      eventOverlay: 'holiday', calendarBanner: 'Holiday Spirit Week', gems: 975,
+      unlockedPets: ['pip', 'mochi'], wardrobeEquipped: ['cape'], unlockedWonders: ['rainbow_trail'],
+      yardStations: [1, 2, 3], chapterTrophies: ['Frostcrystal Crown'], placedBlocks: first.placedBlocks,
+    });
+    expect(migrateStateToActiveWeek(revisited, second.weekId, date)).toMatchObject({
+      completedArenas: [3], dailyBoards: { arena2: { clockDone: false } }, eventOverlay: 'celebration',
+    });
+    expect(resetAdventure(revisited)).toMatchObject({
+      gems: 40, completedArenas: [], unlockedPets: ['pip'], wardrobeUnlocked: [], unlockedWonders: [],
+      yardStations: [], placedBlocks: [], chapterTrophies: [], chapterProgress: {},
+    });
+    expect(Object.keys(resetAdventure(revisited).chapterProgress)).toHaveLength(0);
   });
 });

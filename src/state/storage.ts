@@ -1,4 +1,6 @@
-import { ACTIVE_WEEK_ID, getChapterEntry } from '../weeks';
+import { ACTIVE_WEEK_ID, CARTRIDGES, getChapterEntry } from '../weeks';
+import { CARTRIDGE_2026_12_14 } from '../weeks/2026-12-14';
+import { isEventOverlay, type EventOverlay, type SanctuaryPetSpec } from '../weeks/types';
 import {
   STORAGE_KEY,
   healLocalStorageFromCookies,
@@ -60,6 +62,11 @@ export interface PlacedBlock {
   y: number;
   z: number;
   type: BuildBlockType;
+  prism?: true;
+}
+
+export function isPrismMaterial(type: string): boolean {
+  return type === 'crystal_glass' || type === 'starlight_gold';
 }
 
 /** Builder's Wing Ghost Blueprints (shapes live in world/blueprints.ts). */
@@ -89,9 +96,23 @@ export function inBuildBounds(x: number, y: number, z: number, meadow: boolean):
     y >= 0 && y < (meadow ? BUILD_GRID_Y : 8);
 }
 
-export function collectHarvest(state: UniverseState, blocks: readonly BuildBlockType[], gems: number): UniverseState {
-  // Materials share the existing spendable block balance across all four decks.
-  return { ...state, blockInventory: state.blockInventory + blocks.length, gems: state.gems + gems };
+export const DAILY_HARVEST_GEM_LIMIT = 8;
+
+export function collectHarvest(
+  state: UniverseState,
+  blocks: readonly BuildBlockType[],
+  gems: number,
+  today = getLocalDateString(),
+): UniverseState {
+  const earned = state.harvestGemDay === today ? state.harvestGemsToday : 0;
+  const payout = Math.min(gems, DAILY_HARVEST_GEM_LIMIT - earned);
+  return {
+    ...state,
+    blockInventory: state.blockInventory + blocks.length,
+    gems: state.gems + payout,
+    harvestGemDay: today,
+    harvestGemsToday: earned + payout,
+  };
 }
 
 export const MAX_PLACED_BLOCKS = 256;
@@ -152,21 +173,39 @@ export interface DailyArenaBoards {
   };
 }
 
-export interface UniverseState {
+export interface ChapterProgress {
+  readyCheckDone: boolean;
+  affirmationClaimed: boolean;
+  /** Each earned station star also unlocks that station's bridge. */
+  completedArenas: number[];
+  signOffs: Record<SignOffDay, boolean>;
+  dailyBoards: DailyArenaBoards;
+  coachRadar: CoachRadarData;
+  eventOverlay?: EventOverlay;
+  calendarBanner?: string;
+  rewardedArenas: number[];
+  homeworkRewards: string[];
+}
+
+/** The top-level chapter fields are the active view used by the arenas and world. */
+export interface UniverseState extends ChapterProgress {
   version: number;
   weekId: string;
   /** Local calendar date YYYY-MM-DD for automatic new-day board rollover */
   lastActiveDate: string;
   gems: number;
   streak: number;
-  readyCheckDone: boolean;
-  affirmationClaimed: boolean;
-  completedArenas: number[]; // Arena IDs 1..5 earning Arena Stars
+  chapterProgress: Record<string, ChapterProgress>;
   completedChapters: string[];
   chapterTrophies: string[];
   unlockedPets: string[];
   activePetId: string;
   unlockedDecor: string[];
+  unlockedWonders: WonderId[];
+  prismBlocks: number;
+  harvestGemDay: string;
+  harvestGemsToday: number;
+  yardStations: number[];
   blockInventory: number;
   placedBlocks: PlacedBlock[];
   savedBuilds: Partial<Record<BuildPlanId, PlacedBlock[]>>;
@@ -183,7 +222,6 @@ export interface UniverseState {
   buildPlan: BuildPlanId;
   /** Blueprint badges earned (each paid its one-time +15 Gem Builder Bonus). */
   blueprintsCompleted: BlueprintId[];
-  signOffs: Record<SignOffDay, boolean>;
   skyMode: SkyMode;
   skyMood: SkyMood;
   qualityTier: QualityTierSetting;
@@ -191,9 +229,61 @@ export interface UniverseState {
   sfxMuted: boolean;
   /** Compact 256-char palette index string for 16x16 Voxel Mosaic easel */
   mosaicPixels: string;
-  dailyBoards: DailyArenaBoards;
-  coachRadar: CoachRadarData;
   updatedAt: number;
+}
+
+export const PET_BRIDGE: Record<SanctuaryPetSpec['id'], number> = {
+  pip: 0, mochi: 1, waddles: 2, luna: 3, clover: 4, sparkle: 5,
+};
+
+export const SANCTUARY_PETS = [...CARTRIDGE_2026_12_14.pets]
+  .sort((a, b) => PET_BRIDGE[a.id] - PET_BRIDGE[b.id]);
+
+export const SANCTUARY_WONDERS = [
+  { id: 'rainbow_trail', name: 'Rainbow Glide Trail', cost: 450, bridge: 2, citadel: false },
+  { id: 'star_aura', name: 'Golden Star-Aura', cost: 650, bridge: 3, citadel: false },
+  { id: 'pet_party', name: 'Pet Party Hat / Royal Scarf', cost: 750, bridge: 4, citadel: false },
+  { id: 'sky_lanterns', name: 'Sanctuary Sky Lanterns', cost: 1000, bridge: 5, citadel: false },
+  { id: 'dragon_wings', name: 'Iridescent Dragon Wings Upgrade', cost: 1500, bridge: 5, citadel: true },
+] as const;
+
+export type WonderId = (typeof SANCTUARY_WONDERS)[number]['id'];
+export const PRISM_VAULT = { name: 'Grand Prism Block Vault', cost: 600, blocks: 100 } as const;
+
+export function meetsSanctuaryMilestone(state: UniverseState, bridge: number, citadel: boolean): boolean {
+  if (citadel) return [1, 2, 3, 4, 5].every(id => state.completedArenas.includes(id));
+  return bridge === 0 || state.completedArenas.includes(bridge);
+}
+
+export function buySanctuaryPet(state: UniverseState, id: string): UniverseState {
+  const pet = SANCTUARY_PETS.find(p => p.id === id);
+  if (!pet || state.unlockedPets.includes(pet.id) || state.gems < pet.cost ||
+      !meetsSanctuaryMilestone(state, PET_BRIDGE[pet.id], pet.id === 'sparkle')) return state;
+  return {
+    ...state, gems: state.gems - pet.cost,
+    unlockedPets: [...state.unlockedPets, pet.id], activePetId: pet.id,
+  };
+}
+
+export function buySanctuaryWonder(state: UniverseState, id: WonderId): UniverseState {
+  const wonder = SANCTUARY_WONDERS.find(w => w.id === id);
+  if (!wonder || state.unlockedWonders.includes(id) || state.gems < wonder.cost ||
+      !meetsSanctuaryMilestone(state, wonder.bridge, wonder.citadel)) return state;
+  return { ...state, gems: state.gems - wonder.cost, unlockedWonders: [...state.unlockedWonders, id] };
+}
+
+export function buyPrismVault(state: UniverseState): UniverseState {
+  if (state.gems < PRISM_VAULT.cost) return state;
+  return {
+    ...state,
+    gems: state.gems - PRISM_VAULT.cost,
+    blockInventory: state.blockInventory + PRISM_VAULT.blocks,
+    prismBlocks: state.prismBlocks + PRISM_VAULT.blocks,
+  };
+}
+
+export function getYardStations(state: UniverseState): number[] {
+  return [...new Set([...state.yardStations, ...state.completedArenas])];
 }
 
 export const MOSAIC_PALETTE = [
@@ -271,11 +361,19 @@ export function createDefaultState(
     readyCheckDone: false,
     affirmationClaimed: false,
     completedArenas: [],
+    rewardedArenas: [],
+    homeworkRewards: [],
+    chapterProgress: {},
     completedChapters: [],
     chapterTrophies: [],
     unlockedPets: ['pip'], // Snow-Fox Pip unlocked free on day 1
     activePetId: 'pip',
     unlockedDecor: [],
+    unlockedWonders: [],
+    prismBlocks: 0,
+    harvestGemDay: todayStr,
+    harvestGemsToday: 0,
+    yardStations: [],
     blockInventory: STARTER_BLOCK_INVENTORY,
     placedBlocks: [],
     savedBuilds: {},
@@ -408,6 +506,36 @@ const SAFE_ID_RE = /^[a-z0-9_-]{1,32}$/i;
 const SAFE_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const SAFE_TROPHY_RE = /^[a-zA-Z0-9\s'-]{1,48}$/;
 const VALID_BLOCK_SET = new Set<string>(BUILD_BLOCK_IDS);
+// Keep the cookie's material order stable when extending the build palette.
+const COOKIE_BLOCK_TYPES = [
+  'amethyst', 'rose_glow', 'snow_pine', 'starlight_gold', 'crystal_glass', 'fairy_lantern',
+  'pink_heart', 'rainbow_prism', 'star_bounce', 'chime_note', 'crackling_hearth', 'cozy_pet_bed',
+] as const satisfies readonly BuildBlockType[];
+const COOKIE_BLOCK_DIGITS = '0123456789abcdefghijklmnopqrstuv';
+
+function packCookieDeck(blocks: readonly PlacedBlock[]): string {
+  return blocks.map(({ x, y, z, type, grid, prism }) =>
+    COOKIE_BLOCK_DIGITS[x] + COOKIE_BLOCK_DIGITS[y] + COOKIE_BLOCK_DIGITS[z] +
+    COOKIE_BLOCK_DIGITS[COOKIE_BLOCK_TYPES.indexOf(type)] + (grid ? (prism ? '3' : '1') : (prism ? '2' : '0')),
+  ).join('');
+}
+
+function unpackCookieDeck(raw: unknown): unknown[] | undefined {
+  if (typeof raw !== 'string' || !/^(?:[0-9a-v]{4}[0-3])*$/.test(raw)) return undefined;
+  const blocks: unknown[] = [];
+  for (let at = 0; at < raw.length && blocks.length < MAX_PLACED_BLOCKS; at += 5) {
+    const flags = Number(raw[at + 4]);
+    blocks.push({
+      x: COOKIE_BLOCK_DIGITS.indexOf(raw[at]),
+      y: COOKIE_BLOCK_DIGITS.indexOf(raw[at + 1]),
+      z: COOKIE_BLOCK_DIGITS.indexOf(raw[at + 2]),
+      type: COOKIE_BLOCK_TYPES[COOKIE_BLOCK_DIGITS.indexOf(raw[at + 3])],
+      grid: flags & 1 ? 'meadow' : undefined,
+      prism: Boolean(flags & 2),
+    });
+  }
+  return blocks;
+}
 
 function sanitizePlacedBlocks(raw: unknown): PlacedBlock[] {
   if (!Array.isArray(raw)) return [];
@@ -434,7 +562,11 @@ function sanitizePlacedBlocks(raw: unknown): PlacedBlock[] {
     const key = `${x},${y},${z}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ x, y, z, type: type as BuildBlockType, ...(item.grid === 'meadow' && { grid: 'meadow' as const }) });
+    out.push({
+      x, y, z, type: type as BuildBlockType,
+      ...(item.grid === 'meadow' && { grid: 'meadow' as const }),
+      ...(item.prism === true && isPrismMaterial(type) && { prism: true as const }),
+    });
   }
   return out;
 }
@@ -505,62 +637,19 @@ function sanitizeClockErrors(raw: unknown): ClockSlipRecord[] {
   return out;
 }
 
-export function sanitizeState(raw: unknown): UniverseState {
-  const base = createDefaultState();
-  if (!isRecord(raw)) return base;
-  const r = raw as Partial<UniverseState>;
-
-  const completedArenas = Array.isArray(r.completedArenas)
-    ? Array.from(
-        new Set(
-          r.completedArenas.filter(
-            (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= 5,
-          ),
-        ),
-      ).sort((a, b) => a - b)
+function sanitizeStations(raw: unknown): number[] {
+  return Array.isArray(raw)
+    ? [...new Set(raw.filter((n): n is number => Number.isInteger(n) && n >= 1 && n <= 5))].sort((a, b) => a - b)
     : [];
+}
 
-  const completedChapters = Array.isArray(r.completedChapters)
-    ? Array.from(
-        new Set(
-          r.completedChapters.filter(
-            (id): id is string => typeof id === 'string' && SAFE_ID_RE.test(id),
-          ),
-        ),
-      ).slice(0, 50)
+function sanitizeChapterProgress(raw: unknown): ChapterProgress {
+  const r = (isRecord(raw) ? raw : {}) as Partial<ChapterProgress>;
+  const completedArenas = sanitizeStations(r.completedArenas);
+  const rewardedArenas = [...new Set([...sanitizeStations(r.rewardedArenas), ...completedArenas])];
+  const homeworkRewards = Array.isArray(r.homeworkRewards)
+    ? [...new Set(r.homeworkRewards.filter(id => typeof id === 'string' && /^[a-f0-9]{8}$/.test(id)))]
     : [];
-
-  const chapterTrophies = Array.isArray(r.chapterTrophies)
-    ? Array.from(
-        new Set(
-          r.chapterTrophies
-            .filter((t): t is string => typeof t === 'string' && SAFE_TROPHY_RE.test(t.trim()))
-            .map((t) => t.trim()),
-        ),
-      ).slice(0, 50)
-    : [];
-
-  const unlockedPets = Array.isArray(r.unlockedPets)
-    ? Array.from(
-        new Set([
-          'pip',
-          ...r.unlockedPets.filter((p): p is string => typeof p === 'string' && SAFE_ID_RE.test(p)),
-        ]),
-      )
-    : ['pip'];
-
-  const unlockedDecor = Array.isArray(r.unlockedDecor)
-    ? Array.from(
-        new Set(
-          r.unlockedDecor.filter((d): d is string => typeof d === 'string' && SAFE_ID_RE.test(d)),
-        ),
-      )
-    : [];
-
-  const mosaic =
-    typeof r.mosaicPixels === 'string' && /^[0-7]{256}$/.test(r.mosaicPixels)
-      ? r.mosaicPixels
-      : base.mosaicPixels;
 
   const signOffs: Record<SignOffDay, boolean> = {
     Mon: Boolean(r.signOffs?.Mon),
@@ -615,6 +704,69 @@ export function sanitizeState(raw: unknown): UniverseState {
     expandedFormSlips: sanitizeBoundedInt(cr?.expandedFormSlips, 0, 999, 0),
   };
 
+  return {
+    completedArenas, rewardedArenas, homeworkRewards, signOffs, dailyBoards, coachRadar,
+    readyCheckDone: Boolean(r.readyCheckDone),
+    affirmationClaimed: Boolean(r.affirmationClaimed),
+    eventOverlay: isEventOverlay(r.eventOverlay) ? r.eventOverlay : undefined,
+    calendarBanner: typeof r.calendarBanner === 'string' && SAFE_TROPHY_RE.test(r.calendarBanner.trim())
+      ? r.calendarBanner.trim() : undefined,
+  };
+}
+
+function chapterSnapshot(state: ChapterProgress): ChapterProgress {
+  const { completedArenas, rewardedArenas, homeworkRewards, signOffs, dailyBoards, coachRadar,
+    readyCheckDone, affirmationClaimed, eventOverlay, calendarBanner } = state;
+  return { completedArenas, rewardedArenas, homeworkRewards, signOffs, dailyBoards, coachRadar,
+    readyCheckDone, affirmationClaimed, eventOverlay, calendarBanner };
+}
+
+function archiveActiveChapter(state: UniverseState): UniverseState {
+  const rewardedArenas = sanitizeStations([...state.rewardedArenas, ...state.completedArenas]);
+  return {
+    ...state,
+    rewardedArenas,
+    chapterProgress: { ...state.chapterProgress, [state.weekId]: chapterSnapshot({ ...state, rewardedArenas }) },
+    yardStations: getYardStations(state),
+  };
+}
+
+export function sanitizeState(raw: unknown): UniverseState {
+  const base = createDefaultState();
+  if (!isRecord(raw)) return base;
+  const r = raw as Partial<UniverseState>;
+  const ids = (values: unknown): string[] => Array.isArray(values)
+    ? [...new Set(values.filter((id): id is string => typeof id === 'string' && SAFE_ID_RE.test(id)))]
+    : [];
+  const completedChapters = ids(r.completedChapters);
+  const chapterTrophies = Array.isArray(r.chapterTrophies)
+    ? [...new Set(r.chapterTrophies
+        .filter((t): t is string => typeof t === 'string' && SAFE_TROPHY_RE.test(t.trim()))
+        .map(t => t.trim()))]
+    : [];
+  const unlockedPets = [...new Set(['pip', ...ids(r.unlockedPets)])];
+  const unlockedDecor = ids(r.unlockedDecor);
+  const unlockedWonders = SANCTUARY_WONDERS.filter(w =>
+    Array.isArray(r.unlockedWonders) && r.unlockedWonders.includes(w.id)).map(w => w.id);
+  const mosaic = typeof r.mosaicPixels === 'string' && /^[0-7]{256}$/.test(r.mosaicPixels)
+    ? r.mosaicPixels : base.mosaicPixels;
+  const weekId = typeof r.weekId === 'string' && SAFE_ID_RE.test(r.weekId) ? r.weekId : base.weekId;
+  const chapterProgress: UniverseState['chapterProgress'] = Object.assign(Object.create(null),
+    Object.fromEntries(Object.entries(isRecord(r.chapterProgress) ? r.chapterProgress : {})
+    .filter(([id, progress]) => SAFE_ID_RE.test(id) && isRecord(progress))
+    .map(([id, progress]) => [id, sanitizeChapterProgress(progress)])));
+  for (const id of completedChapters) {
+    if (id !== weekId && !Object.hasOwn(chapterProgress, id)) {
+      chapterProgress[id] = sanitizeChapterProgress({ completedArenas: [1, 2, 3, 4, 5] });
+    }
+  }
+  const activeProgress = sanitizeChapterProgress(Object.hasOwn(r, 'completedArenas') ? r : chapterProgress[weekId] ?? r);
+  const yardStations = sanitizeStations([
+    ...sanitizeStations(r.yardStations), ...activeProgress.rewardedArenas,
+    ...Object.values(chapterProgress).flatMap(p => p.rewardedArenas),
+    ...(completedChapters.length ? [1, 2, 3, 4, 5] : []),
+  ]);
+
   const qualityTier: QualityTierSetting =
     r.qualityTier === 'ultra-4k' ||
     r.qualityTier === 'tablet-cozy' ||
@@ -645,18 +797,21 @@ export function sanitizeState(raw: unknown): UniverseState {
       : base.lastActiveDate;
 
   const vaultClaimed = r.vaultClaimed === true;
+  const blockInventory = sanitizeBoundedInt(r.blockInventory, 0, Number.MAX_SAFE_INTEGER, STARTER_BLOCK_INVENTORY);
   const cleanDeck = (raw: unknown) => sanitizePlacedBlocks(raw).filter(b =>
     vaultClaimed || !CROWN_BLOCKS.some(id => id === b.type));
   const buildPlan = isBuildPlanId(r.buildPlan) ? r.buildPlan : 'free';
   const savedBuilds: UniverseState['savedBuilds'] = {};
+  const packedDecks = isRecord(raw.cookieDecks) ? raw.cookieDecks : {};
   for (const id of ['free', ...BLUEPRINT_IDS] as const) {
-    if (id !== buildPlan && isRecord(r.savedBuilds) && Array.isArray(r.savedBuilds[id])) {
-      savedBuilds[id] = cleanDeck(r.savedBuilds[id]);
-    }
+    const saved = r.savedBuilds?.[id] ?? unpackCookieDeck(packedDecks[id]);
+    if (id !== buildPlan && Array.isArray(saved)) savedBuilds[id] = cleanDeck(saved);
   }
-  return {
+  return archiveActiveChapter({
+    ...activeProgress,
     version: 1,
-    weekId: typeof r.weekId === 'string' && SAFE_ID_RE.test(r.weekId) ? r.weekId : base.weekId,
+    weekId,
+    chapterProgress,
     lastActiveDate,
     gems:
       typeof r.gems === 'number' && Number.isFinite(r.gems) ? Math.max(0, Math.round(r.gems)) : base.gems,
@@ -664,9 +819,6 @@ export function sanitizeState(raw: unknown): UniverseState {
       typeof r.streak === 'number' && Number.isFinite(r.streak)
         ? Math.max(1, Math.round(r.streak))
         : base.streak,
-    readyCheckDone: Boolean(r.readyCheckDone),
-    affirmationClaimed: Boolean(r.affirmationClaimed),
-    completedArenas,
     completedChapters,
     chapterTrophies,
     unlockedPets,
@@ -675,8 +827,14 @@ export function sanitizeState(raw: unknown): UniverseState {
         ? r.activePetId
         : 'pip',
     unlockedDecor,
-    blockInventory: sanitizeBoundedInt(r.blockInventory, 0, Number.MAX_SAFE_INTEGER, STARTER_BLOCK_INVENTORY),
-    placedBlocks: cleanDeck(r.placedBlocks),
+    unlockedWonders,
+    prismBlocks: sanitizeBoundedInt(r.prismBlocks, 0, blockInventory, 0),
+    harvestGemDay: typeof r.harvestGemDay === 'string' && SAFE_DATE_RE.test(r.harvestGemDay)
+      ? r.harvestGemDay : lastActiveDate,
+    harvestGemsToday: sanitizeBoundedInt(r.harvestGemsToday, 0, DAILY_HARVEST_GEM_LIMIT, 0),
+    yardStations,
+    blockInventory,
+    placedBlocks: cleanDeck(r.placedBlocks ?? unpackCookieDeck(packedDecks[buildPlan])),
     savedBuilds,
     vaultClaimed,
     crownEquipped: vaultClaimed && r.crownEquipped !== false,
@@ -688,20 +846,17 @@ export function sanitizeState(raw: unknown): UniverseState {
     blueprintsCompleted: Array.isArray(r.blueprintsCompleted)
       ? Array.from(new Set(r.blueprintsCompleted.filter(isBlueprintId)))
       : [],
-    signOffs,
     skyMode,
     skyMood,
     qualityTier,
     renderDistance,
     sfxMuted: Boolean(r.sfxMuted),
     mosaicPixels: mosaic,
-    dailyBoards,
-    coachRadar,
     updatedAt:
       typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
         ? r.updatedAt
         : Date.now(),
-  };
+  });
 }
 
 /**
@@ -759,9 +914,11 @@ export function applyFullWeeklyReset(
   activeWeekId = ACTIVE_WEEK_ID,
   todayStr = getLocalDateString(),
 ): UniverseState {
-  return {
-    ...state,
-    weekId: activeWeekId,
+  const active = state.weekId === activeWeekId
+    ? archiveActiveChapter(state)
+    : migrateStateToActiveWeek(state, activeWeekId, todayStr);
+  return archiveActiveChapter({
+    ...active,
     lastActiveDate: todayStr,
     readyCheckDone: false,
     affirmationClaimed: false,
@@ -770,22 +927,54 @@ export function applyFullWeeklyReset(
     dailyBoards: createEmptyDailyBoards(),
     coachRadar: createEmptyCoachRadar(),
     updatedAt: Date.now(),
-  };
+  });
 }
 
 /**
- * Transitions a returning save from a previous week onto the newly published active cartridge.
- * Preserves permanent Sanctuary progression (Gems, Pets, Decor, Blocks, Builds, Mosaic, Chapters, Trophies, Streak)
- * while resetting weekly-scoped stars, sign-offs, daily boards, and Coach Radar.
+ * Save the departing chapter and restore the destination's weekly state.
+ * Normal day rollover still refreshes daily practice for the active chapter on boot.
  */
 export function migrateStateToActiveWeek(
   state: UniverseState,
   activeWeekId = ACTIVE_WEEK_ID,
+  todayStr = getLocalDateString(),
 ): UniverseState {
   if (state.weekId === activeWeekId) {
     return state;
   }
-  return applyFullWeeklyReset(state, activeWeekId);
+  const archived = archiveActiveChapter(state);
+  const progress = Object.hasOwn(archived.chapterProgress, activeWeekId)
+    ? archived.chapterProgress[activeWeekId]
+    : sanitizeChapterProgress(undefined);
+  return archiveActiveChapter({
+    ...archived,
+    ...progress,
+    weekId: activeWeekId,
+    lastActiveDate: todayStr,
+    updatedAt: Date.now(),
+  });
+}
+
+export function resetAdventure(state: UniverseState): UniverseState {
+  return {
+    ...createDefaultState(state.weekId),
+    qualityTier: state.qualityTier,
+    renderDistance: state.renderDistance,
+    sfxMuted: state.sfxMuted,
+    skyMode: state.skyMode,
+    skyMood: state.skyMood,
+  };
+}
+
+/** Awards a lesson objective once per cartridge, across remounts and practice resets. */
+export function awardHomeworkGems(state: UniverseState, amount: number, objective: string): UniverseState {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < objective.length; i++) {
+    hash = Math.imul(hash ^ objective.charCodeAt(i), 0x01000193);
+  }
+  const id = (hash >>> 0).toString(16).padStart(8, '0');
+  if (state.homeworkRewards.includes(id)) return state;
+  return { ...state, gems: state.gems + amount, homeworkRewards: [...state.homeworkRewards, id] };
 }
 
 export interface ArenaStageStatus {
@@ -866,6 +1055,7 @@ export function tryAwardArenaStar(
     return { state, eligible: true, newlyAwarded: false, missingStages: [] };
   }
   const completedArenas = [...state.completedArenas, arenaIndex].sort((a, b) => a - b);
+  const firstClear = !state.rewardedArenas.includes(arenaIndex);
   let completedChapters = state.completedChapters;
   let chapterTrophies = state.chapterTrophies;
   if (completedArenas.length >= 5) {
@@ -881,13 +1071,15 @@ export function tryAwardArenaStar(
     state: {
       ...state,
       completedArenas,
+      rewardedArenas: firstClear ? [...state.rewardedArenas, arenaIndex] : state.rewardedArenas,
+      yardStations: [...new Set([...getYardStations(state), arenaIndex])],
       completedChapters,
       chapterTrophies,
-      gems: state.gems + 35,
-      blockInventory: state.blockInventory + 25,
+      gems: state.gems + (firstClear ? 35 : 0),
+      blockInventory: state.blockInventory + (firstClear ? 25 : 0),
       // v3.0 Pillar 3: every newly earned Star drops one Sky-Crate on the plaza. It waits there,
       // across reloads and weekly resets, until Violet smashes it with her pickaxe.
-      skyCrates: state.skyCrates.includes(arenaIndex)
+      skyCrates: !firstClear || state.skyCrates.includes(arenaIndex)
         ? state.skyCrates
         : [...state.skyCrates, arenaIndex].sort((a, b) => a - b),
     },
@@ -900,6 +1092,7 @@ export function tryAwardArenaStar(
 export function loadUniverseState(
   activeWeekId = ACTIVE_WEEK_ID,
   todayStr = getLocalDateString(),
+  resumeVisitedChapter = false,
 ): UniverseState {
   let loaded: UniverseState | null = null;
   const healed = healLocalStorageFromCookies();
@@ -918,8 +1111,9 @@ export function loadUniverseState(
   if (!loaded) {
     return createDefaultState(activeWeekId, todayStr);
   }
-  if (loaded.weekId !== activeWeekId) {
-    return saveUniverseState(applyFullWeeklyReset(loaded, activeWeekId, todayStr));
+  if (loaded.weekId !== activeWeekId &&
+      !(resumeVisitedChapter && Object.hasOwn(CARTRIDGES, loaded.weekId))) {
+    return saveUniverseState(migrateStateToActiveWeek(loaded, activeWeekId, todayStr));
   }
   if (loaded.lastActiveDate !== todayStr) {
     return saveUniverseState(applyCalendarDayRollover(loaded, todayStr));
@@ -929,7 +1123,7 @@ export function loadUniverseState(
 
 export function saveUniverseState(state: UniverseState): UniverseState {
   const stamped: UniverseState = {
-    ...stripHeavyFields(state),
+    ...stripHeavyFields(archiveActiveChapter(state)),
     updatedAt: Date.now(),
   };
   if (typeof window !== 'undefined') {
@@ -939,7 +1133,14 @@ export function saveUniverseState(state: UniverseState): UniverseState {
       // Ignore storage quota errors; cookie vault still mirrors compact payload
     }
   }
-  saveStateToCookies(stamped);
+  const chapterProgress = { ...stamped.chapterProgress };
+  delete chapterProgress[stamped.weekId];
+  if (!saveStateToCookies({ ...stamped, chapterProgress })) {
+    const { placedBlocks, savedBuilds, ...cookieState } = stamped;
+    const cookieDecks = Object.fromEntries(Object.entries({ ...savedBuilds, [stamped.buildPlan]: placedBlocks })
+      .map(([id, blocks]) => [id, packCookieDeck(blocks)]));
+    saveStateToCookies({ ...cookieState, chapterProgress, cookieDecks });
+  }
   return stamped;
 }
 

@@ -141,6 +141,7 @@
           }
           var encoded = encodeURIComponent(json);
           var chunks = chunkEncodedString(encoded);
+          if (chunks.join('').length !== encoded.length) return false;
           var scopePath = getScopePath();
           setCookie(COOKIE_PREFIX + 'n', String(chunks.length), scopePath, MAX_AGE);
           for (var i = 0; i < chunks.length; i++) {

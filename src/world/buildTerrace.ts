@@ -4,6 +4,8 @@ import {
   BUILD_GRID_X,
   GRID_MARGIN,
   inBuildBounds,
+  getYardStations,
+  isPrismMaterial,
   BUILD_GRID_Z,
   MAX_PLACED_BLOCKS,
   type BuildBlockType,
@@ -138,16 +140,17 @@ export function mergeYardBlocks(
 
 /** Refund any user-placed blocks displaced by newly unlocked Pip's Yard station toys. */
 export function reclaimToyOccupiedBlocks(state: UniverseState): UniverseState {
-  const auto = buildStationYardToys(state.completedArenas);
+  const auto = buildStationYardToys(getYardStations(state));
   if (auto.length === 0 || state.placedBlocks.length === 0) return state;
   const toyCells = new Set(auto.map((b) => `${b.x},${b.y},${b.z}`));
   const kept = state.placedBlocks.filter((b) => !toyCells.has(`${b.x},${b.y},${b.z}`));
-  const refunded = state.placedBlocks.length - kept.length;
-  if (refunded === 0) return state;
+  const refunded = state.placedBlocks.filter(b => toyCells.has(`${b.x},${b.y},${b.z}`));
+  if (refunded.length === 0) return state;
   return {
     ...state,
     placedBlocks: kept,
-    blockInventory: state.blockInventory + refunded,
+    blockInventory: state.blockInventory + refunded.length,
+    prismBlocks: state.prismBlocks + refunded.filter(b => b.prism).length,
   };
 }
 
@@ -260,12 +263,15 @@ export function placeBuildBlock(
   if (!inBuildBounds(block.x, block.y, block.z, block.grid === 'meadow')) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Out of terrace bounds' };
   }
-  if (state.blockInventory <= 0) {
+  const fromPrismVault = isPrismMaterial(block.type) && state.prismBlocks > 0;
+  if (!fromPrismVault && state.blockInventory <= state.prismBlocks) {
     return {
       ok: false,
       state,
       undoStack: [...undoStack],
-      reason: 'Mine a glowing crystal or a star-pine for more blocks!',
+      reason: state.prismBlocks > 0
+        ? 'Rare Blocks can build with Starlight Gold or Crystal Glass.'
+        : 'Mine a glowing crystal or a star-pine for more blocks!',
     };
   }
   if (state.placedBlocks.length >= MAX_PLACED_BLOCKS) {
@@ -278,21 +284,24 @@ export function placeBuildBlock(
   }
   const exists =
     state.placedBlocks.some((b) => b.x === block.x && b.y === block.y && b.z === block.z) ||
-    buildStationYardToys(state.completedArenas).some(
+    buildStationYardToys(getYardStations(state)).some(
       (b) => b.x === block.x && b.y === block.y && b.z === block.z,
     );
   if (exists) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Cell already occupied' };
   }
+  const { prism: incomingPrism, ...placement } = block;
+  const placed: PlacedBlock = { ...placement, ...(fromPrismVault && { prism: true as const }) };
   const nextState: UniverseState = {
     ...state,
     blockInventory: state.blockInventory - 1,
-    placedBlocks: [...state.placedBlocks, { ...block }],
+    prismBlocks: state.prismBlocks - Number(fromPrismVault),
+    placedBlocks: [...state.placedBlocks, placed],
   };
   return {
     ok: true,
     state: nextState,
-    undoStack: [...undoStack.slice(-49), { kind: 'place', block: { ...block } }],
+    undoStack: [...undoStack.slice(-49), { kind: 'place', block: placed }],
   };
 }
 
@@ -315,6 +324,7 @@ export function mineBuildBlock(
   const nextState: UniverseState = {
     ...state,
     blockInventory: state.blockInventory + 1,
+    prismBlocks: state.prismBlocks + Number(removed.prism === true),
     placedBlocks: remaining,
   };
   return {
@@ -348,6 +358,7 @@ export function undoLastBuildAction(
       state: {
         ...state,
         blockInventory: state.blockInventory + 1,
+        prismBlocks: state.prismBlocks + Number(state.placedBlocks[idx].prism === true),
         placedBlocks: remaining,
       },
       undoStack: nextStack,
@@ -359,10 +370,11 @@ export function undoLastBuildAction(
       state.placedBlocks.some(
         (b) => b.x === last.block.x && b.y === last.block.y && b.z === last.block.z,
       ) ||
-      buildStationYardToys(state.completedArenas).some(
+      buildStationYardToys(getYardStations(state)).some(
         (b) => b.x === last.block.x && b.y === last.block.y && b.z === last.block.z,
       );
-    if (occupied || state.blockInventory <= 0) {
+    const rare = Number(last.block.prism === true);
+    if (occupied || state.prismBlocks < rare || state.blockInventory - state.prismBlocks < 1 - rare) {
       return { ok: false, state, undoStack: nextStack };
     }
     return {
@@ -370,6 +382,7 @@ export function undoLastBuildAction(
       state: {
         ...state,
         blockInventory: state.blockInventory - 1,
+        prismBlocks: state.prismBlocks - rare,
         placedBlocks: [...state.placedBlocks, { ...last.block }],
       },
       undoStack: nextStack,
@@ -378,7 +391,8 @@ export function undoLastBuildAction(
 
   // Undo 'clear'
   const needed = last.blocks.length;
-  if (state.blockInventory < needed) {
+  const rare = last.blocks.filter(block => block.prism).length;
+  if (state.prismBlocks < rare || state.blockInventory - state.prismBlocks < needed - rare) {
     return { ok: false, state, undoStack: nextStack };
   }
   return {
@@ -386,6 +400,7 @@ export function undoLastBuildAction(
     state: {
       ...state,
       blockInventory: state.blockInventory - needed,
+      prismBlocks: state.prismBlocks - rare,
       placedBlocks: last.blocks.map((b) => ({ ...b })),
     },
     undoStack: nextStack,
@@ -405,6 +420,7 @@ export function clearAllBuildBlocks(
     state: {
       ...state,
       blockInventory: state.blockInventory + prev.length,
+      prismBlocks: state.prismBlocks + prev.filter(block => block.prism).length,
       placedBlocks: [],
     },
     undoStack: [...undoStack.slice(-49), { kind: 'clear', blocks: prev }],

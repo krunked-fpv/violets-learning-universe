@@ -246,13 +246,13 @@ export function mountArena1AnvilForge(
       } else {
         sorterDoneCount++;
         if (goldenCrit) {
-          ctx.awardGems(15, `Golden Crit: ${card.word.word}`);
+           ctx.awardGems(15, `Golden Crit: ${card.word.word}`, `sort/${card.word.word}`);
           sorterTone = 'gold';
-          sorterFeedback = `Golden Crit (+15 Gems)! "${card.word.word}" uses ${choice.toUpperCase()}.`;
+           sorterFeedback = `Golden Crit! "${card.word.word}" uses ${choice.toUpperCase()}.`;
         } else {
-          ctx.awardGems(8, `Sorted ${card.word.word}`);
+           ctx.awardGems(8, `Sorted ${card.word.word}`, `sort/${card.word.word}`);
           sorterTone = 'good';
-          sorterFeedback = `Sorted (+8 Gems)! "${card.word.word}" belongs in ${choice.toUpperCase()}.`;
+           sorterFeedback = `Sorted! "${card.word.word}" belongs in ${choice.toUpperCase()}.`;
         }
       }
       sfx.playCrystalForge();
@@ -315,7 +315,7 @@ export function mountArena1AnvilForge(
         kit.later(() => sfx.playGoldenCrit(), 220);
         ctx.awardGems(15, `Boss-forged ${target}`);
         forgeTone = 'good';
-        forgeFeedback = `Clean mastery forge (+15 Gems)!`;
+         forgeFeedback = 'Clean mastery forge!';
       }
       forgeSolving = true;
       kit.beat.run(BEAT_MS.advance, () => {

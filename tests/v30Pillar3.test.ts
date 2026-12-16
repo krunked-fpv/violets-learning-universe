@@ -43,6 +43,7 @@ import * as THREE from 'three';
 import {
   SKY_CRATE_BLOCKS,
   SKY_CRATE_GEMS,
+  SANCTUARY_WONDERS,
   SKY_MOODS,
   WARDROBE_ORDER,
   applyFullWeeklyReset,
@@ -608,6 +609,8 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     crownEquipped: s.crownEquipped,
     skyCrates: s.skyCrates,
     wardrobe: s.wardrobeEquipped,
+    eventOverlay: s.eventOverlay,
+    wonders: s.unlockedWonders,
   });
   const commit = (next: UniverseState): void => {
     state = saveUniverseState(next);
@@ -630,6 +633,7 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     sunbeamMesh: THREE.Mesh;
     auroraMesh: THREE.Mesh;
     starPoints: THREE.Points;
+    skyUniforms: { uHorizon: { value: THREE.Color } };
     rimLight: THREE.DirectionalLight;
     forgeLight: THREE.PointLight;
     characters: CharacterBatch;
@@ -1015,7 +1019,7 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     expect(p0.distanceTo(p1)).toBeGreaterThan(0.02); // and moving
   });
 
-  it('the full crowned 5/5 Ultra 4K showcase — active Sky-Crates, whole Wardrobe, every Sky Mood — lands <= 80 batches', () => {
+  it('keeps the crowned 5/5 Ultra showcase within 80 batches with Wonders and every overlay', () => {
     commit({
       ...state,
       completedArenas: [1, 2, 3, 4, 5],
@@ -1035,6 +1039,15 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     expect(engine.getSkyCrates().every(c => c.landed)).toBe(true);
     expect(engine.getTelemetry().violet?.crowned).toBe(true);
     expect(scene().wardrobe).toEqual({ crown: true, cape: true, hat: true, wings: true });
+    const baseBatches = engine.getTelemetry().batchCount;
+    const clearHorizon = priv().skyUniforms.uHorizon.value.clone();
+    commit({ ...state, unlockedWonders: SANCTUARY_WONDERS.map(w => w.id) });
+    for (const eventOverlay of ['holiday', 'winter', 'spring', 'celebration'] as const) {
+      commit({ ...state, eventOverlay });
+      step(4);
+      expect(priv().skyUniforms.uHorizon.value.equals(clearHorizon)).toBe(false);
+      expect(engine.getTelemetry().batchCount).toBe(baseBatches);
+    }
 
     const counts: Record<string, number> = {};
     for (const mood of SKY_MOODS) {
@@ -1061,7 +1074,7 @@ describe('v3.0 Pillar 3 — real engine: crate drop → smash → unlock, live W
     expect(firstPerson).toBe(sceneBatches);
     expect(firstPerson).toBeLessThanOrEqual(BASELINE_BATCHES - 4);
     console.info(
-      `[v3.0 Pillar 3] Ultra 4K crowned 5/5 + Sky-Crates + full Wardrobe: batchCount = ${firstPerson} ` +
+      `[v5.0] Ultra 4K crowned 5/5 + Sky-Crates + full Wardrobe + Wonders + Celebration: batchCount = ${firstPerson} ` +
         `(was ${BASELINE_BATCHES}; ${BASELINE_BATCHES - firstPerson} reclaimed) | per mood ${JSON.stringify(counts)}`,
     );
 

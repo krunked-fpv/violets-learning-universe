@@ -783,7 +783,7 @@ export function mountArena5CozyCabin(
       pip.ladder.hideBubble();
       sfx.playGoldenCrit();
       answeredQuestions.add(q.id);
-      ctx.awardGems(10, 'Story Director Beat');
+      ctx.awardGems(10, 'Story Director Beat', q.id);
       readingTone = 'good';
       readingFeedback = 'Action! Spot-on Story Director beat!';
       stageReaction = 'celebrate';

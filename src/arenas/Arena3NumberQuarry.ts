@@ -683,7 +683,7 @@ export function mountArena3NumberQuarry(
         const bonus = factStreak >= 3 ? 12 : 8;
         ctx.awardGems(bonus, `Fact ${item.card.a}+${item.card.b}`);
         factTone = 'gold';
-        factFeedback = `Clean mastery (+${bonus} Gems)! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
+         factFeedback = `Clean mastery! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
       }
       solveWithBeat(() => {
         factQueue.shift();

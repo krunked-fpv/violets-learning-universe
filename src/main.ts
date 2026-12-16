@@ -8,6 +8,10 @@ import { sfx } from './audio/sfx';
 import { describeVoiceFailure, voiceEngine, type VoiceDiagnostics } from './audio/voiceEngine';
 import {
   claimVault,
+  awardHomeworkGems,
+  buyPrismVault,
+  buySanctuaryPet,
+  buySanctuaryWonder,
   collectHarvest,
   switchDeck,
   enterBuilder,
@@ -17,6 +21,8 @@ import {
   loadUniverseState,
   migrateStateToActiveWeek,
   saveUniverseState,
+  resetAdventure,
+  getYardStations,
   tryAwardArenaStar,
   applySkyMood,
   nextWardrobeUnlock,
@@ -24,6 +30,9 @@ import {
   toggleSkyMode,
   toggleWardrobe,
   SKY_MOOD_LABELS,
+  SANCTUARY_PETS,
+  SANCTUARY_WONDERS,
+  PRISM_VAULT,
   WARDROBE_LABELS,
   type QualityTierSetting,
   type RenderDistanceSetting,
@@ -31,8 +40,11 @@ import {
   type SkyMood,
   type UniverseState,
   type WardrobeId,
+  type WonderId,
 } from './state/storage';
 import { ACTIVE_WEEK_ID, getActiveCartridge } from './weeks';
+import { CARTRIDGE_2026_12_14 } from './weeks/2026-12-14';
+import type { EventOverlay } from './weeks/types';
 import {
   BUILD_PALETTE,
   crownLocked,
@@ -108,6 +120,9 @@ export interface VioletQaSnapshot {
   readonly lastActiveDate: string;
   readonly unlockedPets: readonly string[];
   readonly unlockedDecor: readonly string[];
+  readonly unlockedWonders: readonly WonderId[];
+  readonly eventOverlay: EventOverlay;
+  readonly weekId: string;
   readonly instanceCount: number;
   readonly heroCount: number;
   readonly microCount: number;
@@ -198,11 +213,8 @@ function bootUniverse(): void {
   const printRoot = document.getElementById('print-root');
   if (!appEl) return;
 
-  let cartridge = getActiveCartridge(ACTIVE_WEEK_ID);
-  let state: UniverseState = loadUniverseState(cartridge.weekId);
-  if (state.weekId !== cartridge.weekId) {
-    state = saveUniverseState(migrateStateToActiveWeek(state, cartridge.weekId));
-  }
+  let state: UniverseState = loadUniverseState(ACTIVE_WEEK_ID, undefined, true);
+  let cartridge = getActiveCartridge(state.weekId);
   voiceEngine.setCartridgeManifest(cartridge.weekId, cartridge.voiceManifest);
   sfx.setMuted(state.sfxMuted);
   cozyOst.setMode(state.skyMode === 'aurora' ? 'aurora' : 'day');
@@ -354,6 +366,9 @@ function bootUniverse(): void {
     petHome: currentBlueprintProgress()?.complete ?? false,
     skyCrates: state.skyCrates,
     wardrobe: state.wardrobeEquipped,
+    yardStations: getYardStations(state),
+    wonders: state.unlockedWonders,
+    eventOverlay: state.eventOverlay ?? cartridge.eventOverlay ?? 'classic',
   });
 
   const revealVault = () => {
@@ -482,8 +497,10 @@ function bootUniverse(): void {
       cartridge,
       getState: () => state,
       updateState: (updater) => commitState(updater(state)),
-      awardGems: (amount, reason) => {
-        commitState({ ...state, gems: state.gems + amount });
+      awardGems: (amount, reason, objective = reason) => {
+        const next = awardHomeworkGems(state, amount, `arena-${arenaIndex}/${objective}`);
+        if (next === state) return;
+        commitState(next);
         toast(`+${amount} Gems — ${reason}`, 'sparkle');
       },
       awardBlocks: (amount, _reason) => {
@@ -492,12 +509,9 @@ function bootUniverse(): void {
       },
       toggleSfx: () => toggleMasterAudio(),
       completeReadyCheck: () => {
-        const bonus = state.readyCheckDone ? 0 : 50;
-        commitState({
-          ...state,
-          readyCheckDone: true,
-          gems: state.gems + bonus,
-        });
+        const next = awardHomeworkGems(state, 50, 'arena-0/ready-check');
+        if (next !== state) toast('+50 Gems · Ready Check', 'gold');
+        commitState({ ...next, readyCheckDone: true });
         // Let the launchpad finish its input handler before unmounting.
         queueMicrotask(() => {
           if (activeArena !== 0) return;
@@ -523,9 +537,9 @@ function bootUniverse(): void {
         }
         engine.regrowResources();
         if (res.newlyAwarded) {
+          pendingIslandBlocksToast += res.state.blockInventory - state.blockInventory;
           commitState(reclaimToyOccupiedBlocks(res.state));
           pendingStarCelebrations.push(idx);
-          pendingIslandBlocksToast += 25;
           engine.triggerFireworks();
           if (res.state.completedArenas.length >= 5) {
             sfx.playCrownFinale();
@@ -603,7 +617,7 @@ function bootUniverse(): void {
   const openShop = () => {
     openModalShell('shop');
     mountSanctuaryShop(overlayPanel, {
-      cartridge,
+      cartridge: CARTRIDGE_2026_12_14,
       getState: () => state,
       onBuyBlockPack: (cost, amount) => {
         if (state.gems < cost) return;
@@ -614,21 +628,18 @@ function bootUniverse(): void {
         });
         toast(`+${amount} Build Blocks added to your Terrace!`, 'gold');
       },
-      onUnlockPet: (petId, cost) => {
-        if (state.gems < cost || state.unlockedPets.includes(petId)) return;
-        commitState({
-          ...state,
-          gems: state.gems - cost,
-          unlockedPets: [...state.unlockedPets, petId],
-          activePetId: petId,
-        });
+      onUnlockPet: (petId) => {
+        const next = buySanctuaryPet(state, petId);
+        if (next === state) return;
+        commitState(next);
         engine.triggerFireworks();
-        const spec = cartridge.pets.find((p) => p.id === petId);
+        const spec = SANCTUARY_PETS.find((p) => p.id === petId);
         toast(`${spec?.name ?? petId} moved onto your 3D Island!`, 'gold');
       },
       onSelectActivePet: (petId) => {
+        if (!state.unlockedPets.includes(petId)) return;
         commitState({ ...state, activePetId: petId });
-        const spec = cartridge.pets.find((p) => p.id === petId);
+        const spec = SANCTUARY_PETS.find((p) => p.id === petId);
         toast(`${spec?.name ?? petId} is now your active companion.`, 'sparkle');
       },
       onUnlockDecor: (decorId, cost) => {
@@ -639,8 +650,20 @@ function bootUniverse(): void {
           unlockedDecor: [...state.unlockedDecor, decorId],
         });
         engine.triggerFireworks();
-        const spec = cartridge.decor.find((d) => d.id === decorId);
+        const spec = CARTRIDGE_2026_12_14.decor.find((d) => d.id === decorId);
         toast(`${spec?.name ?? decorId} placed on your 3D Island!`, 'gold');
+      },
+      onBuyWonder: (id) => {
+        const next = buySanctuaryWonder(state, id);
+        if (next === state) return;
+        commitState(next);
+        toast(`${SANCTUARY_WONDERS.find(w => w.id === id)?.name} unlocked!`, 'gold');
+      },
+      onBuyPrismVault: () => {
+        const next = buyPrismVault(state);
+        if (next === state) return;
+        commitState(next);
+        toast(`+${PRISM_VAULT.blocks} Rare Blocks from the Grand Prism Vault!`, 'gold');
       },
       onToggleCrown: () => {
         if (!state.vaultClaimed) return;
@@ -709,6 +732,9 @@ function bootUniverse(): void {
         cozyOst.setMode(state.skyMode === 'aurora' ? 'aurora' : 'day');
         toast(`Sky Mood: ${SKY_MOOD_LABELS[mood]}`, 'sparkle');
       },
+      onChangeEventOverlay: (eventOverlay) => {
+        commitState({ ...state, eventOverlay });
+      },
       onToggleSfx: () => toggleMasterAudio(),
       getAudioPrefs: () => audioCore.getPrefs(),
       onToggleMusic: () => {
@@ -730,6 +756,14 @@ function bootUniverse(): void {
       onFullWeeklyReset: () => {
         commitState(applyFullWeeklyReset(state, cartridge.weekId));
         toast('Chapter stars reset (Gems, Pets, Builds & Trophies kept safe).', 'gold');
+      },
+      onResetAdventure: () => {
+        buildUndoStack = [];
+        pendingStarCelebrations.length = 0;
+        pendingIslandBlocksToast = 0;
+        engine.clearAdventureEffects();
+        commitState(resetAdventure(state));
+        toast('Fresh adventure started with Pip and 40 Gems.', 'gold');
       },
       onApplyImportedState: (next) => {
         const aligned =
@@ -793,8 +827,10 @@ function bootUniverse(): void {
       },
       onHearth: () => sfx.playHearth(),
       onCollect: ({ blocks, gems }) => {
-        commitState(collectHarvest(state,blocks,gems));
-        toast(`+${blocks.length} Blocks${gems ? '  ·  +' + gems + ' Gems' : ''}`, 'gold');
+        const next = collectHarvest(state, blocks, gems);
+        const payout = next.gems - state.gems;
+        commitState(next);
+        toast(`+${blocks.length} Blocks${payout ? '  ·  +' + payout + ' Gems' : ''}`, 'gold');
       },
       onGlideStart: () => sfx.playCrystalGlideStart(),
       onGlideLand: () => sfx.playSoftLanding(),
@@ -1047,6 +1083,9 @@ function bootUniverse(): void {
       lastActiveDate: state.lastActiveDate,
       unlockedPets: Object.freeze([...state.unlockedPets]),
       unlockedDecor: Object.freeze([...state.unlockedDecor]),
+      unlockedWonders: Object.freeze([...state.unlockedWonders]),
+      eventOverlay: state.eventOverlay ?? cartridge.eventOverlay ?? 'classic',
+      weekId: state.weekId,
       instanceCount: tel.instanceCount,
       heroCount: tel.heroCount,
       microCount: tel.microCount,

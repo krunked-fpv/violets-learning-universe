@@ -1,5 +1,8 @@
 import { sfx } from '../audio/sfx';
-import { WARDROBE_LABELS, WARDROBE_ORDER, nextWardrobeUnlock, type UniverseState, type WardrobeId } from '../state/storage';
+import {
+  PET_BRIDGE, PRISM_VAULT, SANCTUARY_PETS, SANCTUARY_WONDERS, WARDROBE_LABELS, WARDROBE_ORDER,
+  meetsSanctuaryMilestone, nextWardrobeUnlock, type UniverseState, type WardrobeId, type WonderId,
+} from '../state/storage';
 import { CHAPTER_REGISTRY } from '../weeks/registry';
 import type { WeeklyCartridge } from '../weeks/types';
 import { icon, petPortrait, type IconName } from './icons';
@@ -22,6 +25,8 @@ export interface SanctuaryShopCallbacks {
   onUnlockPet: (petId: string, cost: number) => void;
   onSelectActivePet: (petId: string) => void;
   onUnlockDecor: (decorId: string, cost: number) => void;
+  onBuyWonder?: (id: WonderId) => void;
+  onBuyPrismVault?: () => void;
   /** v2.5 Wave B: wear / take off the claimed Frostcrystal Crown (only offered once the Vault is claimed). */
   onToggleCrown?: () => void;
   /** v3.0 Pillar 3: put on / take off a Wardrobe cosmetic won from a Sky-Crate. */
@@ -45,6 +50,12 @@ function escapeAttr(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+function priceLabel(cost: number, bridge: number, citadel: boolean, eligible: boolean): string {
+  if (eligible) return `${cost.toLocaleString('en-US')} Gems`;
+  const milestone = citadel ? 'Unlock North Crown Citadel (5/5)' : `Unlock Bridge #${bridge}`;
+  return `${milestone} + ${cost.toLocaleString('en-US')} Gems`;
+}
+
 /**
  * Sanctuary Shelf — Pets | Blocks | Crown & Decor.
  * Compact icon tiles (no description paragraphs: each bio rides along as a tooltip + screen-reader
@@ -56,14 +67,18 @@ export function mountSanctuaryShop(
   cb: SanctuaryShopCallbacks,
 ): void {
   let activeTab: ShopTab = SHOP_TABS.some((t) => t.id === cb.initialTab) ? (cb.initialTab as ShopTab) : 'pets';
+  let showingWonders = false;
 
   const renderPets = (state: UniverseState): string => `
     <div class="shelf-grid pet-shelf">
-      ${cb.cartridge.pets
+      ${SANCTUARY_PETS
         .map((pet) => {
           const owned = state.unlockedPets.includes(pet.id);
           const isBuddy = state.activePetId === pet.id;
-          const canAfford = state.gems >= pet.cost;
+          const bridge = PET_BRIDGE[pet.id];
+          const citadel = pet.id === 'sparkle';
+          const eligible = meetsSanctuaryMilestone(state, bridge, citadel);
+          const canBuy = eligible && state.gems >= pet.cost;
           return `
           <div class="shelf-tile shop-item-card ${owned ? 'owned' : ''} ${isBuddy ? 'is-buddy' : ''}" title="${escapeAttr(pet.bio)}">
             <span class="shop-emblem pet-emblem" style="--emblem-color:${pet.accentColor};">
@@ -79,8 +94,8 @@ export function mountSanctuaryShop(
                 ? `<button type="button" class="pill-btn shelf-tile-btn ${isBuddy ? 'gold' : 'secondary'}" data-buddy="${pet.id}" aria-pressed="${isBuddy}">
                     ${isBuddy ? `${icon('starFilled', 14)} Buddy` : 'Set as Buddy'}
                   </button>`
-                : `<button type="button" class="pill-btn shelf-tile-btn ${canAfford ? 'primary' : 'disabled-btn'}" data-buy-pet="${pet.id}" data-cost="${pet.cost}" ${canAfford ? '' : 'disabled'}>
-                    ${icon('gem', 14)} ${pet.cost}
+                : `<button type="button" class="pill-btn shelf-tile-btn milestone-price ${canBuy ? 'primary' : 'disabled-btn'}" data-buy-pet="${pet.id}" data-cost="${pet.cost}" ${canBuy ? '' : 'disabled'}>
+                    ${icon(eligible ? 'gem' : 'lock', 14)} <span>${priceLabel(pet.cost, bridge, citadel, eligible)}</span>
                   </button>`
             }
           </div>
@@ -118,11 +133,45 @@ export function mountSanctuaryShop(
             ${icon('gem', 14)} <span>${BLOCK_PACK_COST}</span>
           </button>
         </div>
+        ${cb.onBuyPrismVault ? `
+        <div class="shelf-tile block-pack-tile">
+          <span class="shop-emblem" style="--emblem-color:#82ffef;">${icon('gem', 22)}</span>
+          <span class="shelf-tile-text">
+            <strong>${PRISM_VAULT.name}</strong>
+            <small class="shop-sub">+${PRISM_VAULT.blocks} Rare Blocks · Repeatable</small>
+            <small class="shop-sub">${state.prismBlocks} in pouch · Gold or Glass</small>
+          </span>
+          <button type="button" class="pill-btn shelf-tile-btn ${state.gems >= PRISM_VAULT.cost ? 'primary' : 'disabled-btn'}" data-action="buy-prism-vault" ${state.gems >= PRISM_VAULT.cost ? '' : 'disabled'}>
+            ${icon('gem', 14)} ${PRISM_VAULT.cost} Gems
+          </button>
+        </div>` : ''}
       </div>
     `;
   };
 
   const renderCrownAndDecor = (state: UniverseState): string => {
+    const switcher = cb.onBuyWonder ? `
+      <div class="crown-shelf-switch" role="group" aria-label="Crown and Decor shelves">
+        <button type="button" class="pill-btn secondary" data-shelf="collection" aria-pressed="${!showingWonders}">Collection</button>
+        <button type="button" class="pill-btn secondary" data-shelf="wonders" aria-pressed="${showingWonders}">Sanctuary Wonders</button>
+      </div>` : '';
+    if (showingWonders) return `
+      ${switcher}
+      <div class="shelf-grid wonder-shelf">
+        ${SANCTUARY_WONDERS.map(wonder => {
+          const owned = state.unlockedWonders.includes(wonder.id);
+          const eligible = meetsSanctuaryMilestone(state, wonder.bridge, wonder.citadel);
+          const canBuy = eligible && state.gems >= wonder.cost;
+          return `<div class="shelf-tile">
+            <span class="shop-emblem" style="--emblem-color:#fde68a;">${icon('sparkle', 20)}</span>
+            <span class="shelf-tile-text"><strong>${wonder.name}</strong></span>
+            ${owned ? `<span class="owned-badge">${icon('check', 14)} Active</span>` :
+              `<button type="button" class="pill-btn shelf-tile-btn milestone-price ${canBuy ? 'primary' : 'disabled-btn'}" data-buy-wonder="${wonder.id}" ${canBuy ? '' : 'disabled'}>
+                ${icon(eligible ? 'gem' : 'lock', 14)} <span>${priceLabel(wonder.cost, wonder.bridge, wonder.citadel, eligible)}</span>
+              </button>`}
+          </div>`;
+        }).join('')}
+      </div>`;
     const claimed = Boolean(state.vaultClaimed);
     const wearing = claimed && Boolean(state.crownEquipped);
     const crownTile = claimed
@@ -215,6 +264,7 @@ export function mountSanctuaryShop(
     }).join('');
 
     return `
+      ${switcher}
       ${crownTile}
       <div class="shelf-grid wardrobe-shelf" role="group" aria-label="Violet's wardrobe">${wardrobeTiles}</div>
       <div class="shelf-subhead">
@@ -231,7 +281,7 @@ export function mountSanctuaryShop(
   };
 
   const tabCount = (tab: ShopTab, state: UniverseState): string => {
-    if (tab === 'pets') return `${state.unlockedPets.length}/${cb.cartridge.pets.length}`;
+    if (tab === 'pets') return `${state.unlockedPets.length}/${SANCTUARY_PETS.length}`;
     if (tab === 'blocks') return `${state.blockInventory}`;
     return `${state.unlockedDecor.length}/${cb.cartridge.decor.length}`;
   };
@@ -309,6 +359,29 @@ export function mountSanctuaryShop(
       sfx.playGoldenCrit();
       cb.onBuyBlockPack(BLOCK_PACK_COST, BLOCK_PACK_AMOUNT);
       render();
+    });
+
+    container.querySelector('[data-action="buy-prism-vault"]')?.addEventListener('click', () => {
+      sfx.playGoldenCrit();
+      cb.onBuyPrismVault?.();
+      render();
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-shelf]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        showingWonders = btn.dataset.shelf === 'wonders';
+        sfx.playTap();
+        render();
+        container.querySelector<HTMLButtonElement>(`[data-shelf="${btn.dataset.shelf}"]`)?.focus();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-buy-wonder]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        cb.onBuyWonder?.(btn.dataset.buyWonder as WonderId);
+        sfx.playStarFanfare();
+        render();
+      });
     });
 
     container.querySelectorAll<HTMLButtonElement>('[data-buy-pet]').forEach((btn) => {

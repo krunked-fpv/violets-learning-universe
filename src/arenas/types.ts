@@ -11,7 +11,7 @@ export interface ArenaHostContext {
   cartridge: WeeklyCartridge;
   getState: () => UniverseState;
   updateState: (updater: (prev: UniverseState) => UniverseState) => void;
-  awardGems: (amount: number, reason: string) => void;
+  awardGems: (amount: number, reason: string, objective?: string) => void;
   awardBlocks: (amount: number, reason: string) => void;
   toggleSfx: () => void;
   completeArena: (arenaIndex: number) => CompleteArenaResult;

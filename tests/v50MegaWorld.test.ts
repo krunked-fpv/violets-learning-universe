@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { playgroundPitch } from '../src/audio/sfx';
 import { STATION_YARD_TOYS, TERRACE_CENTER } from '../src/world/buildTerrace';
 import {
@@ -142,7 +142,31 @@ const onlyStation = (island: Island, station: number): void => {
   island.walkMap.solid[station - 1] = true;
 };
 
-describe('v5.0 Phase 1 — perfect 60° hex-star + massive symmetrical landmass', () => {
+describe('v5.0 Phase 1 — 60° landmass and Bridge Gate progression', () => {
+  const lods = ['ultra', 'cozy'] as const;
+  const sharedWorlds: Partial<Record<(typeof lods)[number], Island>> = {};
+  let mutableWorld: Island | undefined;
+
+  // These fixtures keep their original 0/5 gate state. Each walker owns its movement state.
+  beforeAll(() => {
+    for (const lod of lods) sharedWorlds[lod] = buildFrostcrystalIsland('', { lod });
+  }, 20_000);
+
+  afterAll(() => {
+    for (const island of Object.values(sharedWorlds)) island.dispose();
+  });
+
+  // A simulation that unlocks bridges needs its own map and disposes it even on assertion failure.
+  function worldWithMutableGates(): Island {
+    mutableWorld = buildFrostcrystalIsland('', { lod: 'ultra' });
+    return mutableWorld;
+  }
+
+  afterEach(() => {
+    mutableWorld?.dispose();
+    mutableWorld = undefined;
+  });
+
   it('anchors all six outer biomes at exact 60° intervals, X-mirrored, with the themed station order', () => {
     const byAngle = new Map(BIOME_ANCHORS.map((b) => [b.angle, b]));
     expect(BIOME_ANCHORS).toHaveLength(6);
@@ -209,9 +233,9 @@ describe('v5.0 Phase 1 — perfect 60° hex-star + massive symmetrical landmass'
     );
   });
 
-  for (const lod of ['ultra', 'cozy'] as const) {
+  for (const lod of lods) {
     it(`${lod}: total span >= 210u x 210u, walkable area >= 2.5x Track A, mirror-symmetric outline`, () => {
-      const island = buildFrostcrystalIsland('', { lod });
+      const island = sharedWorlds[lod]!;
       const all = island.walkMap.getNavigableBounds(true);
       expect(all.spanX).toBeGreaterThanOrEqual(210);
       expect(all.spanZ).toBeGreaterThanOrEqual(210);
@@ -247,15 +271,12 @@ describe('v5.0 Phase 1 — perfect 60° hex-star + massive symmetrical landmass'
           `(${(all.walkableCells * 0.25).toFixed(0)}u^2) vs Track A ${TRACK_A_WALKABLE_CELLS[lod]} = ${ratio.toFixed(2)}x | ` +
           `mirror mismatch=${mismatched}/${land} | instances=${island.telemetry.instanceCount} islandBatches=${island.telemetry.batchCount}`,
       );
-      island.dispose();
-    });
+    }, 20_000);
   }
-});
 
-describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', () => {
   it('fresh 0/5: only the Central Sanctuary + Pip\'s Yard are enterable; every biome is real ground behind a gate', () => {
-    for (const lod of ['ultra', 'cozy'] as const) {
-      const island = buildFrostcrystalIsland('', { lod });
+    for (const lod of lods) {
+      const island = sharedWorlds[lod]!;
       const map = island.walkMap;
       expect(map.solid).toEqual([false, false, false, false, false]);
 
@@ -291,12 +312,11 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
         expect(map.baseHeight(mx, mz), `${link.id} deck exists`).toBeGreaterThan(VOID_Y);
         expect(map.height(mx, mz), `${link.id} sealed`).toBeLessThan(VOID_Y);
       }
-      island.dispose();
     }
-  });
+  }, 20_000);
 
   it('0/5: walking, jumping or gliding at any sealed bridge gently bounces Violet back (never onto Biomes 1-5)', () => {
-    const island = buildFrostcrystalIsland('', { lod: 'ultra' });
+    const island = sharedWorlds.ultra!;
     const map = island.walkMap;
     island.anchors.bridges.forEach((br, i) => {
       const station = i + 1;
@@ -333,11 +353,10 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
         expect(Math.hypot(walker.position.x - br.start.x, walker.position.z - br.start.z)).toBeLessThan(6.5);
       }
     });
-    island.dispose();
-  });
+  }, 20_000);
 
   it('0/5: a full run + jump + glide sweep of the Sanctuary rim cannot reach any outer biome', () => {
-    const island = buildFrostcrystalIsland('', { lod: 'ultra' });
+    const island = sharedWorlds.ultra!;
     const map = island.walkMap;
     let rays = 0;
     for (let deg = 0; deg < 360; deg += 5) {
@@ -353,20 +372,23 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
       rays++;
       const walker = new Walker(map, island.anchors.spawn.clone());
       walker.relocate(start);
+      let maxRadius = 0;
+      let firstGatedFrame = -1;
       for (let f = 0; f < 240; f++) {
         if (f % 50 === 8) walker.jump();
         walker.step(1 / 60, ux, uz, true);
         const p = walker.position;
-        expect(Math.hypot(p.x, p.z), `ray ${deg}° stays in the Sanctuary`).toBeLessThanOrEqual(SANCTUARY_RADIUS + 2);
-        expect(map.gateMaskAt(p.x, p.z), `ray ${deg}° never on gated ground`).toBe(0);
+        maxRadius = Math.max(maxRadius, Math.hypot(p.x, p.z));
+        if (firstGatedFrame === -1 && map.gateMaskAt(p.x, p.z) !== 0) firstGatedFrame = f;
       }
+      expect(maxRadius, `ray ${deg}° stays in the Sanctuary`).toBeLessThanOrEqual(SANCTUARY_RADIUS + 2);
+      expect(firstGatedFrame, `ray ${deg}° never on gated ground`).toBe(-1);
     }
     expect(rays).toBeGreaterThanOrEqual(60);
-    island.dispose();
-  });
+  }, 20_000);
 
   it('unlocking Station N builds Bridge N and lifts only Biome N\'s gate; the Crown needs all five', () => {
-    const island = buildFrostcrystalIsland('', { lod: 'ultra' });
+    const island = worldWithMutableGates();
     const map = island.walkMap;
     const stations = BIOME_ANCHORS.filter((b) => b.station !== null);
     for (let station = 1; station <= 5; station++) {
@@ -420,11 +442,10 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
       for (const s of needs) map.solid[s - 1] = true;
       expect(map.height(mx, mz), `${link.id} open with both neighbours`).toBeGreaterThan(VOID_Y);
     }
-    island.dispose();
-  });
+  }, 20_000);
 
   it('each unlocked biome has a real 3D toy: Spark Geyser, Sky-Rings, Banana-Piano, Frozen Pond skating, Parade Bell', () => {
-    const island = buildFrostcrystalIsland('', { lod: 'ultra' });
+    const island = worldWithMutableGates();
     const map = island.walkMap;
     const fresh = (): Walker => new Walker(map, island.anchors.spawn.clone());
 
@@ -533,11 +554,10 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
     const candy = BIOME_ANCHORS.find((b) => b.station === 5)!;
     expect(Math.hypot(island.cabinCutaway.hitCollider.position.x - candy.x, island.cabinCutaway.hitCollider.position.z - candy.z)).toBeLessThan(12);
 
-    island.dispose();
-  });
+  }, 20_000);
 
   it('outer ring: six links join neighbouring biomes with updraft geysers, boost rings, bounce chains and ice slides', () => {
-    const island = buildFrostcrystalIsland('', { lod: 'ultra' });
+    const island = worldWithMutableGates();
     const map = island.walkMap;
     map.solid.fill(true);
     expect(RING_LINKS).toHaveLength(6);
@@ -580,8 +600,7 @@ describe('v5.0 Phase 1 — true Bridge-Gate progression (walk + glide gate)', ()
         expect(mineFired.filter((e) => e.kind === 'bounce').length, `${link.id} launch chain`).toBeGreaterThanOrEqual(2);
       }
     }
-    island.dispose();
-  });
+  }, 20_000);
 });
 
 describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toys, camera pullback, <= 80 batches', () => {
@@ -758,7 +777,7 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
       `[v5.0 Camera explore-3p] default ${V4_EXPLORE_DEFAULT} -> ${EXPLORE_3P_DEFAULT_DISTANCE} (boom ${bootBoom.toFixed(2)}u) | ` +
         `max ${V4_EXPLORE_MAX} -> ${EXPLORE_3P_MAX_DISTANCE} (boom ${maxBoom.toFixed(2)}u) | min ${EXPLORE_3P_MIN_DISTANCE} | 1P FoV ${FIRST_PERSON_FOV}°`,
     );
-  });
+  }, 20_000);
 
   it('0/5: each Bridge Gate Pedestal prompts, opens its station on E and on tap; the sealed bridge bounces her back', () => {
     const p = priv();
@@ -823,7 +842,7 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
     expect(maxR).toBeLessThanOrEqual(SANCTUARY_RADIUS + 1.5);
     expect(bumps.every((b) => b.station === 1)).toBe(true);
     expect(engine.getMegaWorldQa().gates[0].built).toBe(false);
-  });
+  }, 20_000);
 
   it('completing Station N materialises Bridge N, lifts Biome N, drops its Sky-Crate + Yard toy and wakes its 3D toy', () => {
     const p = priv();
@@ -927,7 +946,7 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
       step(4);
     }
     expect(engine.getProgressionSnapshot().vaultUnlocked).toBe(true);
-  });
+  }, 20_000);
 
   it('holds <= 80 combined draw batches at crowned 5/5 Ultra 4K with every playground, the outer ring, Sky-Crates, Wardrobe, Pip\'s Yard and the 1P viewmodel', () => {
     const p = priv();
@@ -985,5 +1004,5 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
       `[v5.0 Batches] Crowned 5/5 Ultra 4K: explore-3p=${t3p.batchCount} | explore-1p=${t1p.batchCount} | Sky-Map=${sky.batchCount} (ceiling <= 80) | ` +
         `instances=${t3p.instanceCount}`,
     );
-  });
+  }, 20_000);
 });

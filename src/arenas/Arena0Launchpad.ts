@@ -90,7 +90,7 @@ export function mountArena0Launchpad(
     const ignitionBody = ignited
       ? `
           <div class="ignited-banner">
-            <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon Online (+50 Gems)</span>
+            <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon Online</span>
             <div class="row-actions">
               <button type="button" class="big-btn gold" data-action="launch-arena1">
                 ${icon('anvil', 17)}
@@ -158,7 +158,7 @@ export function mountArena0Launchpad(
               <div class="row-actions">
                 <button type="button" class="big-btn primary" data-action="read-affirmation">
                   ${icon('volume', 17)}
-                  <span>${state.affirmationClaimed ? 'Read Aloud Again (+15 Claimed)' : 'Read Aloud Together (+15 Gems)'}</span>
+                   <span>${state.affirmationClaimed ? 'Read Aloud Again' : 'Read Aloud Together'}</span>
                 </button>
               </div>
             </section>
@@ -234,7 +234,7 @@ export function mountArena0Launchpad(
     mouseHolding = false;
     sfx.playBeaconIgnite();
     ctx.completeReadyCheck();
-    ctx.toast('Plaza Aurora Beam ignited — Station 1 is waking up! +50 Gems earned.', 'gold');
+    ctx.toast('Plaza Aurora Beam ignited — Station 1 is waking up!', 'gold');
     render();
   };
 

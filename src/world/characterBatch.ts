@@ -288,6 +288,9 @@ export class CharacterBatch {
   private hatStar = new THREE.Group();
   private wear = new Map<THREE.Object3D, keyof WardrobeLook>();
   private look: WardrobeLook = { cape: false, hat: false, wings: false };
+  private partyBuddy?: string;
+  private iridescentWings = false;
+  private readonly partyAccessories = new Map<THREE.Object3D, string>();
   private shown: WardrobeShown = { crown: false, cape: false, hat: false, wings: false };
   private capeSwing = 0;
   private wingTint = new THREE.Color();
@@ -362,7 +365,18 @@ export class CharacterBatch {
     cube(this.hearth,0xffbd38,0,4,0, 3,4,3);
     cube(this.hearth,0xffec9a,0,4,0, 2,3,3.2);
     cube(this.hearth,0x974358,0,6,0, 4,1,4);
-    for (const pet of pets) this.boxes.push(...collectEyes(pet));
+    for (const pet of pets) {
+      this.boxes.push(...collectEyes(pet));
+      const accessory = new THREE.Group();
+      pet.bodyPivot.add(accessory);
+      this.partyAccessories.set(accessory, pet.id);
+      const headY = pet.height / (pet.baseScale * unit);
+      cube(accessory, 0xa730b2, 0, headY - 0.8, 0.55, 4.1, 0.65, 3.3);
+      cube(accessory, 0xde55c0, 0, headY + 0.1, 0.55, 2.75, 1.2, 2.4);
+      cube(accessory, 0xffd96c, 0, headY + 1.1, 0.55, 1.2, 0.9, 1.25);
+      cube(accessory, 0xa730b2, 0, headY * 0.42, 1.3, 3.7, 0.7, 2.9);
+      cube(accessory, 0xffd96c, -0.85, headY * 0.42 - 0.76, 2.8, 0.74, 1.25, 0.55);
+    }
     const sharedGeo = new THREE.BoxGeometry();
     const sharedMat = new THREE.MeshStandardMaterial({ roughness: 0.68 });
     // A soft fill keeps the pastels legible on the shaded side of the aurora scene.
@@ -438,6 +452,15 @@ export class CharacterBatch {
       this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, color.setHex(b.color)));
       if (this.wingsMesh.instanceColor) this.wingsMesh.instanceColor.needsUpdate = true;
     }
+  }
+
+  setWonders(partyBuddy: string | undefined, iridescentWings: boolean): void {
+    this.partyBuddy = partyBuddy;
+    if (this.iridescentWings && !iridescentWings) {
+      this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, this.wingTint.setHex(b.color)));
+      if (this.wingsMesh.instanceColor) this.wingsMesh.instanceColor.needsUpdate = true;
+    }
+    this.iridescentWings = iridescentWings;
   }
 
   get wardrobe(): Readonly<WardrobeLook> {
@@ -528,8 +551,10 @@ export class CharacterBatch {
       let parent = pivot;
       while (parent.parent && !(parent.parent as THREE.Scene).isScene) parent = parent.parent;
       const worn = this.wear.get(pivot);
+      const accessory = this.partyAccessories.get(pivot);
       if ((pivot === this.held && heldColor === undefined) || (pivot === this.pickaxe && !equipped) || !parent.visible || (parent === this.root && (first || (pivot === this.crown && !crowned))) ||
           (worn !== undefined && !look[worn]) ||
+          (accessory !== undefined && accessory !== this.partyBuddy) ||
           (parent === this.hearth && !home)) this.matrix.makeScale(0,0,0);
       else this.matrix.multiplyMatrices(pivot.matrixWorld,local);
       this.mesh.setMatrixAt(i,this.matrix);
@@ -605,7 +630,7 @@ export class CharacterBatch {
     // --- Update translucent glowing purple-pink Crystal Wings ---
     // Wardrobe Crystal Wings are always worn (half-folded, shimmering) and flare wider on a glide;
     // without the cosmetic they only unfold in mid-air, exactly as before.
-    const wornWings = look.wings;
+    const wornWings = look.wings || this.iridescentWings;
     const firstPersonView = first && !building;
     if (wornWings ? !first || firstPersonView : wingOpen > 0.01 && !building) {
       this.wingsMesh.visible = true;
@@ -646,7 +671,10 @@ export class CharacterBatch {
         this.matrix.multiplyMatrices(pivot.matrixWorld, local);
         this.wingsMesh.setMatrixAt(i, this.matrix);
         // A slow violet-pink shimmer runs along the worn wings
-        if (wornWings) {
+        if (this.iridescentWings) {
+          const hue = (t * 0.17 + (i % (this.wingBoxes.length / 2)) * 0.043) % 1;
+          this.wingsMesh.setColorAt(i, this.wingTint.setHSL(hue, 0.82, 0.72));
+        } else if (wornWings) {
           const glint = 0.5 + 0.5 * Math.sin(t * 3 + i * 0.9);
           this.wingsMesh.setColorAt(i, this.wingTint.setHex(color).lerp(WING_SHIMMER, 0.22 * glint));
         }

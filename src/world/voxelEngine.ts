@@ -13,7 +13,9 @@ import type {
   SkyMode,
   SkyMood,
   WardrobeId,
+  WonderId,
 } from '../state/storage';
+import type { EventOverlay } from '../weeks/types';
 import { MOSAIC_PALETTE, skyModeForMood } from '../state/storage';
 import {
   CLOCK_GEAR_SPEED,
@@ -65,6 +67,9 @@ interface WorldRewards {
   skyCrates?: readonly number[];
   /** v3.0 Pillar 3: Wardrobe cosmetics Violet is wearing. */
   wardrobe?: readonly WardrobeId[];
+  wonders?: readonly WonderId[];
+  yardStations?: readonly number[];
+  eventOverlay?: EventOverlay;
 }
 
 /** One waiting Sky-Crate, as the QA hook reports it. */
@@ -588,7 +593,17 @@ const STAR_HEX = 0xffd45e;
 /** Dome fireflies ride the same pool: one glowing voxel + one soft halo voxel each. */
 const FIREFLY_COUNT = 16;
 /** Immediate-mode tail appended after the simulated particles (hearts, stars, fireflies). */
-const PARTICLE_TAIL = EMOTE_CAP * (HEART_RUNS.length + STAR_RUNS.length) + FIREFLY_COUNT * 2;
+const SEASON_PARTICLES = 72;
+const AURA_PARTICLES = 16;
+const RAINBOW = [0xff5681, 0xffab51, 0xffea68, 0x83ffc4, 0x66c7ff, 0xde9aff];
+const EVENT_LOOKS = {
+  holiday: { tint: 0x53cd92, colors: [0xff6d8d, 0xffe791, 0x7fffd3], fall: 0.85, size: 0.17 },
+  winter: { tint: 0x85caff, colors: [0xffffff, 0xdcf1ff, 0xbcddff], fall: 1.45, size: 0.13 },
+  spring: { tint: 0xf09abc, colors: [0xffb4d5, 0xf87eb7, 0xffdfeb], fall: 1.8, size: 0.19 },
+  celebration: { tint: 0xc796ff, colors: RAINBOW, fall: 2.55, size: 0.22 },
+};
+const PARTICLE_TAIL = EMOTE_CAP * (HEART_RUNS.length + STAR_RUNS.length) + FIREFLY_COUNT * 2
+  + SEASON_PARTICLES + AURA_PARTICLES;
 
 function isTypingTarget(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -2198,7 +2213,8 @@ export class VoxelEngine {
       },
       dripPixels: this.countDripPixels(),
       buildHolograms: this.buildTerrace?.getHologramSlots().length ?? 0,
-      yardToys: STATION_YARD_TOYS.filter((t) => this.completedArenas.has(t.arenaIndex)).map((t) => t.id),
+      yardToys: STATION_YARD_TOYS.filter(t =>
+        this.rewards.yardStations?.includes(t.arenaIndex) ?? this.completedArenas.has(t.arenaIndex)).map(t => t.id),
       meadow: {
         nodes: this.harvest.nodes.map(n => ({
           ...projectWorld(n.base.clone().add(new THREE.Vector3(0,0.81,0))),
@@ -2367,12 +2383,12 @@ export class VoxelEngine {
 
   /** User-placed blocks combined with non-overlapping automatic Pip's Yard station toys. */
   private getEffectiveYardBlocks(): PlacedBlock[] {
-    return mergeYardBlocks(this.placedBlocks, Array.from(this.completedArenas));
+    return mergeYardBlocks(this.placedBlocks, this.rewards.yardStations ?? Array.from(this.completedArenas));
   }
 
   /** Sync both user-placed blocks and automatic Pip's Yard station toys to mesh & collision. */
   private syncYardBlocksToWorld(): void {
-    const autoToys = buildStationYardToys(Array.from(this.completedArenas));
+    const autoToys = buildStationYardToys(this.rewards.yardStations ?? Array.from(this.completedArenas));
     this.buildTerrace?.syncBlocks(this.placedBlocks);
     this.buildTerrace?.syncAutoToys(autoToys);
     this.island?.walkMap.setBlocks(this.getEffectiveYardBlocks());
@@ -2388,6 +2404,7 @@ export class VoxelEngine {
     placedBlocks?: PlacedBlock[];
   }): void {
     if (state.completedArenas.some(i => !this.completedArenas.has(i))) this.regrowResources();
+    const eventChanged = this.rewards.eventOverlay !== state.eventOverlay;
     this.rewards = state;
     this.applyWardrobeAndCrates(true);
     this.completedArenas = new Set(state.completedArenas);
@@ -2404,8 +2421,24 @@ export class VoxelEngine {
     const next = keepNext !== null && !this.completedArenas.has(keepNext) ? keepNext : firstUnfinishedArena(state.completedArenas);
     this.progression = computeProgressionState(state.completedArenas, next);
     this.applyProgressToScene();
+    if (eventChanged) this.applySkyAppearance();
     // Paused behind a glass overlay: refresh the static backdrop once (lit spires, crown, pets)
     this.loop.requestFrame();
+  }
+
+  public clearAdventureEffects(): void {
+    this.harvest.drops.length = 0;
+    this.harvest.shards.length = 0;
+    this.harvest.ripples.length = 0;
+    this.harvest.swing = 0;
+    for (const node of this.harvest.nodes) {
+      node.cooldown = node.hits = node.flash = 0;
+      node.growth = 1;
+    }
+    this.particles.length = 0;
+    this.hearts.length = 0;
+    this.stars.length = 0;
+    this.fallbackFireworks.length = 0;
   }
 
   /**
@@ -4440,6 +4473,14 @@ export class VoxelEngine {
     });
     voxelSharedUniforms.uGlowScale.value = pal.glowScale;
     voxelSharedUniforms.uSkyTint.value.setHex(pal.skyTint);
+    const overlay = this.rewards.eventOverlay ?? 'classic';
+    if (overlay !== 'classic') {
+      const tint = this.tmpColor.setHex(EVENT_LOOKS[overlay].tint);
+      (this.skyUniforms?.uZenith.value as THREE.Color | undefined)?.lerp(tint, isDay ? 0.16 : 0.11);
+      (this.skyUniforms?.uMid.value as THREE.Color | undefined)?.lerp(tint, 0.26);
+      (this.skyUniforms?.uHorizon.value as THREE.Color | undefined)?.lerp(tint, 0.33);
+      voxelSharedUniforms.uSkyTint.value.lerp(tint, 0.26);
+    }
 
     voxelSharedUniforms.uCaustics.value = fx.caustics;
     if (this.auroraMesh) this.auroraMesh.visible = fx.aurora;
@@ -4738,6 +4779,7 @@ export class VoxelEngine {
       const p = w.position;
       const hx = Math.cos(w.heading);
       const hz = -Math.sin(w.heading);
+      const rainbow = this.rewards.wonders?.includes('rainbow_trail');
       const colors = [0xf472b6, 0xd8b4fe, 0x9be7ff, 0xffe788];
       for (const side of [-1, 1]) {
         const tipX = p.x + hx * side * 0.95 + (Math.random() - 0.5) * 0.16;
@@ -4746,7 +4788,9 @@ export class VoxelEngine {
         this.spawnParticle(
           tipX, tipY, tipZ,
           (Math.random() - 0.5) * 0.3, 0.25 + Math.random() * 0.3, (Math.random() - 0.5) * 0.3,
-          0.55, 0.09, colors[Math.floor(Math.random() * colors.length)],
+          rainbow ? 1.05 : 0.55, rainbow ? 0.16 : 0.09,
+          rainbow ? RAINBOW[(Math.floor(this.elapsed * 17) + (side > 0 ? 3 : 0)) % RAINBOW.length]
+            : colors[Math.floor(Math.random() * colors.length)],
           0.4, 0.3, -0.35,
         );
       }
@@ -4925,6 +4969,9 @@ export class VoxelEngine {
     this.crates.sync(this.rewards.skyCrates ?? [],animate);
     const worn = this.rewards.wardrobe ?? [];
     this.characters?.setWardrobe({ cape: worn.includes('cape'), hat: worn.includes('hat'), wings: worn.includes('wings') });
+    const wonders = this.rewards.wonders ?? [];
+    this.characters?.setWonders(wonders.includes('pet_party') ? (this.rewards.activePetId ?? 'pip') : undefined,
+      wonders.includes('dragon_wings'));
   }
 
   /** Living landmarks that keep time on the frame clock (the tower starts on the real time of day). */
@@ -4981,6 +5028,19 @@ export class VoxelEngine {
     pen.glow(0xff7a2e,hearth.x,hearth.y+0.2,hearth.z,2.4+2.2*breath,camera);
     pen.glow(0xffc04d,hearth.x,hearth.y,hearth.z,1+1.1*breath,camera);
     for (const crate of this.crates.crates) drawSkyCrate(pen,crate,t,camera);
+    if (this.rewards.wonders?.includes('sky_lanterns')) {
+      const p = island.anchors.plaza;
+      for (let i = 0; i < 7; i++) {
+        const angle = i * Math.PI * 2 / 7 + t * 0.12;
+        const x = p.x + Math.cos(angle) * (8 + i % 2 * 2);
+        const y = p.y + 5 + i % 3 * 1.45 + Math.sin(t * 0.8 + i) * 0.7;
+        const z = p.z + Math.sin(angle) * (8 + i % 2 * 2);
+        pen.box(0xffae75, x, y, z, 0.76, 0.99, 0.76, 0, angle, 1.2);
+        pen.box(0xffdf91, x, y + 0.48, z, 0.63, 0.13, 0.63, 0, angle, 1.5);
+        pen.box(0xb65764, x, y - 0.49, z, 0.62, 0.12, 0.62, 0, angle);
+        pen.glow(0xffa36d, x, y, z, 1.8, camera);
+      }
+    }
     this.drawPlayground(pen, island, camera, t);
   };
 
@@ -5907,6 +5967,22 @@ export class VoxelEngine {
     }
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, w, h);
+    const overlay = this.rewards.eventOverlay ?? 'classic';
+    if (overlay !== 'classic') {
+      const look = EVENT_LOOKS[overlay];
+      ctx.save();
+      ctx.globalAlpha = 0.2;
+      ctx.fillStyle = `#${look.tint.toString(16)}`;
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalAlpha = 0.82;
+      for (let i = 0; i < 36; i++) {
+        const x = (i * 0.618 % 1) * w + Math.sin(this.elapsed + i) * 12;
+        const y = ((i * 0.217 + this.elapsed * look.fall * 0.025) % 1) * h * 0.68;
+        ctx.fillStyle = `#${look.colors[i % look.colors.length].toString(16)}`;
+        ctx.fillRect(x, y, 2 + i % 3, 2 + i % 4);
+      }
+      ctx.restore();
+    }
 
     // Aurora ribbons or sunbeams
     if (!isDay) {
@@ -6584,6 +6660,42 @@ export class VoxelEngine {
         o.updateMatrix();
         mesh.setMatrixAt(at, o.matrix);
         mesh.setColorAt(at++, this.tmpColor.setHex(i % 2 ? 0xd9fff6 : 0xfff6c2));
+      }
+    }
+    const drawMote = (x: number, y: number, z: number, size: number, hue: number, flatten = 1) => {
+      if (at >= cap) return;
+      o.position.set(x, y, z);
+      o.scale.set(size, size, size * flatten);
+      o.updateMatrix();
+      mesh.setMatrixAt(at, o.matrix);
+      mesh.setColorAt(at++, this.tmpColor.setHex(hue));
+    };
+    const t = this.elapsed;
+    const overlay = this.rewards.eventOverlay ?? 'classic';
+    const plaza = this.island?.anchors.plaza;
+    if (overlay !== 'classic' && plaza) {
+      const look = EVENT_LOOKS[overlay];
+      const count = this.activeTier === 'ultra-4k' ? SEASON_PARTICLES : SEASON_PARTICLES / 2;
+      for (let i = 0; i < count; i++) {
+        const a = i * 2.399963;
+        const r = 3 + (i * 0.618 % 1) * 21;
+        const phase = (i * 0.397 + t * look.fall * 0.069) % 1;
+        const size = look.size * Math.min(1, phase * 14, (1 - phase) * 14) + 0.005;
+        const drift = Math.sin(t * 1.35 + i) * 0.85;
+        o.rotation.set(t * 0.4 + i, a, t * 0.8);
+        drawMote(plaza.x + Math.cos(a) * r + drift, plaza.y + 1.2 + (1 - phase) * 14,
+          plaza.z + Math.sin(a) * r, size, look.colors[i % look.colors.length], overlay === 'winter' ? 1 : 0.4);
+      }
+    }
+    const avatar = this.characters?.root.position;
+    if (avatar && this.rewards.wonders?.includes('star_aura')) {
+      o.rotation.set(0, t, Math.PI / 4);
+      for (let i = 0; i < AURA_PARTICLES; i++) {
+        const a = t * 1.35 + i * 2.399963;
+        const y = avatar.y + 0.5 + (i * 0.618 % 1) * 2.4 + Math.sin(a * 2) * 0.22;
+        const size = i % 4 === 0 ? 0.19 : 0.09;
+        drawMote(avatar.x + Math.cos(a) * 1.25, y, avatar.z + Math.sin(a) * 1.25,
+          size, i % 2 ? 0xffd154 : 0xfff1a0);
       }
     }
     o.scale.setScalar(1);

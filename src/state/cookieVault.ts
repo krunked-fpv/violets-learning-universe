@@ -124,6 +124,7 @@ export function saveStateToCookies(stateObj: unknown): boolean {
   }
   const encoded = encodeURIComponent(json);
   const chunks = chunkEncodedString(encoded);
+  if (chunks.join('').length !== encoded.length) return false;
   const scopePath = getScopePath();
   setDocumentCookie(`${COOKIE_PREFIX}n`, String(chunks.length), scopePath, COOKIE_MAX_AGE);
   for (let i = 0; i < chunks.length; i++) {

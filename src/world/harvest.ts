@@ -11,8 +11,8 @@ export interface Harvest {
 }
 
 const rewards: Record<Resource, Harvest> = {
-  geode: { blocks: ['amethyst', 'rose_glow', 'crystal_glass'], gems: 2 },
-  vein: { blocks: ['starlight_gold', 'amethyst', 'amethyst'], gems: 3 },
+  geode: { blocks: ['amethyst', 'rose_glow', 'crystal_glass'], gems: 1 },
+  vein: { blocks: ['starlight_gold', 'amethyst', 'amethyst'], gems: 1 },
   log: { blocks: ['snow_pine', 'snow_pine', 'fairy_lantern'], gems: 0 },
 };
 
