@@ -5809,6 +5809,20 @@ export function buildFrostcrystalIsland(
       bridgeEnd: new THREE.Vector3(br.bx, br.by, br.bz),
     };
   });
+  // Place Violet on the plaza side of the gem, a little toward the bridge.
+  // Sample after erosion so a pier, tree or rim can never become the waiting spot.
+  walkMap.isCrownBridge = (x, z) => spanAt(x, z) !== 0;
+  for (const gate of pedestals) {
+    const out = gate.bridgeEnd.clone().sub(gate.bridgeStart).setY(0).normalize();
+    const side = new THREE.Vector3(out.z, 0, -out.x);
+    for (const offset of [1.25, 0.75, 0, -0.75]) {
+      const stand = gate.position.clone().addScaledVector(out, -1.5).addScaledVector(side, offset);
+      stand.y = walkMap.height(stand.x, stand.z);
+      if (stand.y <= -999 || walkMap.gateMaskAt(stand.x, stand.z)) continue;
+      walkMap.gateSites.set(gate.arenaIndex, { pedestal: gate.position, stand });
+      break;
+    }
+  }
   const playground: PlaygroundSpec = {
     pedestals,
     zones,

@@ -14,7 +14,7 @@ import {
   type BiomeAnchorSpec,
   type FrostcrystalIslandSpec,
 } from '../src/world/frostcrystalIsland';
-import { GATE_ALL, Walker, gateBit, type PlayZone } from '../src/world/violetWalk';
+import { GATE_ALL, Walker, WalkMap, gateBit, type PlayZone } from '../src/world/violetWalk';
 
 let sceneBatches = 0;
 
@@ -314,6 +314,35 @@ describe('v5.0 Phase 1 — 60° landmass and Bridge Gate progression', () => {
       }
     }
   }, 20_000);
+
+  it('intercepts the first seal on a straight path even when the destination has a different lock', () => {
+    const map = new WalkMap(() => 0, x => x >= 8 ? gateBit(5) : x >= 4 ? gateBit(2) : 0);
+    const w = new Walker(map, new THREE.Vector3(0.25, 0, 0.25));
+    expect(w.hopTo(new THREE.Vector3(10, 0, 0.25))).toBe(true);
+    for (let i = 0; i < 40; i++) w.stepSky(0.05);
+    expect(w.skyState).toBe('waiting-at-gate');
+    expect(w.blockedStationId).toBe(2);
+    expect(w.position.x).toBe(3.75);
+  });
+
+  it('finds safe waits at all five radial pedestals in both terrain tiers', () => {
+    for (const lod of lods) {
+      const island = sharedWorlds[lod]!;
+      const map = island.walkMap;
+      for (const gate of island.playground.pedestals) {
+        const w = new Walker(map, island.anchors.spawn);
+        const deck = gate.bridgeStart.clone().lerp(gate.bridgeEnd, 0.5);
+        deck.y = map.baseHeight(deck.x, deck.z);
+        expect(w.hopTo(deck)).toBe(true);
+        for (let i = 0; i < 300 && w.skyState === 'hopping'; i++) w.stepSky(0.05);
+        expect(w.skyState).toBe('waiting-at-gate');
+        expect(w.blockedStationId).toBe(gate.arenaIndex);
+        expect(w.position.distanceTo(gate.position), lod + gate.label).toBeLessThan(2.6);
+        expect(w.skyMarker).toEqual(gate.position);
+        expect(map.height(w.position.x, w.position.z)).toBeGreaterThan(VOID_Y);
+      }
+    }
+  });
 
   it('0/5: walking, jumping or gliding at any sealed bridge gently bounces Violet back (never onto Biomes 1-5)', () => {
     const island = sharedWorlds.ultra!;
@@ -616,6 +645,7 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
   const selected: number[] = [];
   const played: { kind: string; id: string; note: number }[] = [];
   const bumps: { station: number; biome: string }[] = [];
+  const waitChime = vi.fn();
 
   interface Priv {
     walker: Walker;
@@ -627,6 +657,9 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
     scene: THREE.Scene;
     controls: { target: THREE.Vector3 };
     renderer: { domElement: HTMLCanvasElement };
+    particleMesh: THREE.InstancedMesh;
+    particles: { color: number }[];
+    pets: { id: string; root: THREE.Group; bodyPivot: THREE.Group }[];
   }
   const priv = (): Priv => engine as unknown as Priv;
 
@@ -676,6 +709,7 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
           selected.push(arenaIndex);
         },
         onTapPet: () => {},
+        onGateWait: waitChime,
         onPlayground: (kind, id, note) => {
           played.push({ kind, id, note });
         },
@@ -849,6 +883,92 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
     expect(engine.getMegaWorldQa().gates[0].built).toBe(false);
   }, 20_000);
 
+  const tapSky = (goal: THREE.Vector3, travel = 0, back = false) => {
+    const { renderer, camera, scene } = priv();
+    scene.updateMatrixWorld(true);
+    camera.updateMatrixWorld(true);
+    const canvas = renderer.domElement;
+    // jsdom has no pointer capture. Keep OrbitControls' actual drag listeners enabled.
+    canvas.setPointerCapture = vi.fn();
+    canvas.releasePointerCapture = vi.fn();
+    Object.defineProperty(canvas, 'clientHeight', { configurable: true, value: 720 });
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 720));
+    const v = goal.clone().project(camera);
+    const x = (1 + v.x) * 640, y = (1 - v.y) * 360;
+    const send = (type: string, offset: number) => canvas.dispatchEvent(Object.assign(
+      new MouseEvent(type, { clientX: x + offset, clientY: y, button: 0 }), { pointerId: 1, pointerType: 'mouse' }));
+    send('pointerdown', back ? 0 : -travel);
+    if (back) send('pointermove', travel);
+    send('pointerup', 0);
+  };
+  const banana = () => {
+    const { island } = priv();
+    const { x, z } = zoneById(island, 'banana-pad-0');
+    return new THREE.Vector3(x, island.walkMap.baseHeight(x, z), z);
+  };
+
+  it('clips a sealed Banana Lab tap to Gate #3, waits on dry ground and opens Math once tapped', () => {
+    const { walker: w, island, pets } = priv();
+    const pip = pets.find(p => p.id === 'pip')!;
+    sync([]);
+    engine.warpHome();
+    engine.resetCameraView();
+    step(75);
+    const goal = banana();
+    expect(w.map.lockedGateAt(goal.x, goal.z)).toBe(3);
+    expect(w.map.route(w.position, goal)).toHaveLength(0);
+    tapSky(goal);
+    expect(w.skyState).toBe('hopping');
+    expect(w.blockedStationId).toBe(3);
+    const gate = island.playground.pedestals[2];
+    expect(w.skyMarker).toEqual(gate.position);
+    for (let i = 0; i < 400 && w.skyState === 'hopping'; i++) {
+      step(1, 40);
+      expect(w.map.terrainHeight(w.position.x, w.position.z)).toBeGreaterThan(VOID_Y);
+      expect(w.map.lockedGateAt(w.position.x, w.position.z)).toBe(0);
+    }
+    expect(w.skyState).toBe('waiting-at-gate');
+    const stop = w.position.clone();
+    step(30, 40);
+    expect(w.position).toEqual(stop);
+    expect(stop.distanceTo(gate.position)).toBeLessThan(2.6);
+    expect(w.heading).toBeCloseTo(Math.atan2(gate.position.x - stop.x, gate.position.z - stop.z));
+    expect(pip.root.position.distanceTo(stop)).toBeLessThan(2.1);
+    expect(pip.bodyPivot.position.y).toBe(0);
+    expect(waitChime).toHaveBeenCalledOnce();
+    const prompt = host.querySelector<HTMLButtonElement>('.walk-prompt')!;
+    expect(prompt.hidden).toBe(false);
+    expect(prompt.textContent).toBe('Gate #3 · Tap to open Math');
+    selected.length = 0;
+    prompt.click();
+    expect(selected).toEqual([3]);
+    engine.warpHome();
+    expect(prompt.hidden).toBe(true);
+    engine.toggleExplore();
+    step(75);
+  });
+
+  it('intercepts the first unfinished Crown span without sending Violet to a radial pedestal', () => {
+    const { walker: w } = priv();
+    sync([1, 2]);
+    step(120);
+    engine.resetCameraView();
+    step(75);
+    const goal = new THREE.Vector3(0, w.map.baseHeight(0, -68), -68);
+    expect(w.map.gateMaskAt(goal.x, goal.z)).toBe(GATE_ALL);
+    expect(w.hopTo(goal)).toBe(true);
+    step(300, 50);
+    expect(w.skyState).toBe('waiting-at-gate');
+    expect(w.blockedStationId).toBe(3);
+    expect(w.position.z).toBeGreaterThan(-44);
+    expect(w.position.z).toBeLessThan(-43);
+    expect(host.querySelector('.walk-prompt')?.textContent).toBe('Crown Bridge · Finish remaining stations!');
+    engine.warpHome();
+    engine.toggleExplore();
+    sync([]);
+    step(75);
+  });
+
   it('completing Station N materialises Bridge N, lifts Biome N, drops its Sky-Crate + Yard toy and wakes its 3D toy', () => {
     const p = priv();
     const map = p.island.walkMap;
@@ -998,8 +1118,29 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
     expect(sky.visibleChunks).toBe(sky.totalChunks);
     expect(sky.batchCount).toBe(sceneBatches);
     expect(sky.batchCount).toBeLessThanOrEqual(80);
+    const goal = banana();
+    tapSky(goal, 5);
+    step(12, 42);
+    expect(p.walker.skyState).toBe('hopping');
+    expect(p.particles.some(particle => particle.color === 0xffdf80)).toBe(true);
+    const matrix = new THREE.Matrix4();
+    const ring = new THREE.Vector3();
+    let pixels = 0;
+    for (let i = 0; i < p.particleMesh.count; i++) {
+      p.particleMesh.getMatrixAt(i, matrix);
+      ring.setFromMatrixPosition(matrix);
+      if (Math.abs(ring.y - goal.y - 0.4) < 0.01 && ring.distanceTo(goal) < 3) pixels++;
+    }
+    expect(pixels).toBeGreaterThanOrEqual(20);
+    expect(engine.getTelemetry().batchCount).toBe(sky.batchCount);
+    expect(sceneBatches).toBe(sky.batchCount);
+    console.info(`[Sky hop] crowned Ultra 4K 5/5 with ring and landing sparkles = ${sceneBatches} batches`);
+    const before = p.walker.position.clone();
     key('keydown', 'm');
     step(70);
+    expect(p.walker.skyState).toBe('idle');
+    expect(p.walker.position.distanceTo(before)).toBeLessThan(0.1);
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
 
     console.info(
       `[v5.0 Chunks 16u] total=${t3p.totalChunks} | Near 4x=${t4.visibleChunks} (${((t4.visibleChunks / t4.totalChunks) * 100).toFixed(1)}%) | ` +
@@ -1009,5 +1150,40 @@ describe('v5.0 Phase 1 — live engine: Bridge Gate pedestals, wind barrier, toy
       `[v5.0 Batches] Crowned 5/5 Ultra 4K: explore-3p=${t3p.batchCount} | explore-1p=${t1p.batchCount} | Sky-Map=${sky.batchCount} (ceiling <= 80) | ` +
         `instances=${t3p.instanceCount}`,
     );
+  }, 20_000);
+
+  it('requires travel below 6px, reroutes in stride and lands on the unlocked tile', () => {
+    const { walker: w, pets } = priv();
+    sync([1, 2, 3, 4, 5], true);
+    engine.resetCameraView();
+    engine.warpHome();
+    step(100);
+    const goal = banana();
+    tapSky(goal, 6);
+    tapSky(goal, 15, true);
+    expect(w.skyState).toBe('idle');
+    tapSky(goal, 5);
+    step(5, 40);
+    expect(w.skyState).toBe('hopping');
+    expect(engine.getTelemetry().violet!.y).toBeGreaterThan(w.position.y + 1);
+    const mid = w.position.clone();
+    const bridge = priv().island.playground.pedestals[2];
+    const deck = bridge.bridgeStart.clone().lerp(bridge.bridgeEnd, 0.5);
+    deck.y = w.map.height(deck.x, deck.z);
+    tapSky(deck);
+    expect(w.position).toEqual(mid);
+    expect(w.skyMarker!.distanceTo(deck)).toBeLessThan(0.3);
+    key('keydown', 'ArrowUp');
+    expect(w.skyState).toBe('idle');
+    expect(w.lift).toBe(0);
+    tapSky(goal);
+    step(80, 50);
+    const pet = pets.find(p => p.id === 'pip')!;
+    expect(pet.root.position.distanceTo(w.position)).toBeLessThan(3.5);
+    expect(pet.root.position.distanceTo(w.spawn)).toBeGreaterThan(10);
+    step(430, 50);
+    expect(w.skyState).toBe('idle');
+    expect(w.position.distanceTo(goal)).toBeLessThan(0.3);
+    expect(w.lift).toBe(0);
   }, 20_000);
 });

@@ -816,6 +816,7 @@ function bootUniverse(): void {
     canvasHostEl,
     {
       onHome: () => sfx.playHomeWarp(),
+      onGateWait: () => sfx.playGateWait(),
       onStuck: stuck => hud.setStuck(stuck),
       onGear: (next) => {
         gear = next;

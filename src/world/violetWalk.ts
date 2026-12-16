@@ -3,6 +3,10 @@ import { BUILD_GRID_X, type PlacedBlock } from '../state/storage';
 import { BLOCK_SIZE, TERRACE_CENTER, GRID_ORIGIN, cellCenter, isValidBuildCoord } from './buildTerrace';
 
 const BODY = 1.91;
+const WALK_SPEED = 4.6;
+const SKY_SPEED = WALK_SPEED * 1.6;
+const HOP_SECONDS = 0.46;
+const HOP_HEIGHT = 1.65;
 const RADIUS = 0.18;
 const EPS = 0.001;
 const top = (b: PlacedBlock) => TERRACE_CENTER.y + (b.y + 1) * BLOCK_SIZE;
@@ -16,6 +20,13 @@ const ZONE_CELL = 8;
 /** Bit `n` of a gate mask = "needs homework Station n + 1" (bits 0..4). `GATE_ALL` = all five (Crown Citadel). */
 export const GATE_ALL = 31;
 export const gateBit = (station: number): number => 1 << (station - 1);
+
+interface SkyRoute {
+  path: Vector3[];
+  marker: Vector3;
+  blockedStationId: number | null;
+  crown: boolean;
+}
 
 /**
  * v5.0 walk-through playground toys. Ground toys fire while Violet stands inside the disc; `ring`
@@ -76,6 +87,8 @@ export class WalkMap {
   revision = 0;
   /** `solid[n]` = homework Station n + 1 is done: its bridge is built and its biome's wind barrier is down. */
   solid = [false, false, false, false, false];
+  readonly gateSites = new Map<number, { pedestal: Vector3; stand: Vector3 }>();
+  isCrownBridge?: (x: number, z: number) => boolean;
 
   /**
    * `gateAt` returns the Bridge-Gate mask of a cell: 0 = always open (Sanctuary + Pip's Yard),
@@ -320,12 +333,14 @@ export class WalkMap {
     return this.ceiling(x,z,standing,radius) < standing + body - EPS ? VOID : y;
   }
 
-  pick(ray: Ray): Vector3 | null {
+  pick(ray: Ray, skyMap = false): Vector3 | null {
     const p = new Vector3();
-    for (let d = 0; d < 150; d += 0.08) {
+    // The overview camera can be 420 units out, plus the far side of the island.
+    for (let d = 0; d < (skyMap ? 640 : 150); d += 0.08) {
       ray.at(d, p);
-      const y = this.height(p.x, p.z, p.y + 0.1);
       if (p.y < -2) break;
+      const y = skyMap && this.lockedGateAt(p.x, p.z)
+        ? this.baseHeight(p.x, p.z) : this.height(p.x, p.z, p.y + 0.1);
       if (p.y <= y && p.y >= y - 0.14) return p.setY(y);
     }
     return null;
@@ -333,8 +348,64 @@ export class WalkMap {
 
   /** Search on taps only. Cardinal A* keeps paths out of diagonally touching walls while staying instant across 150u+ bridges. */
   route(from: Vector3, goal: Vector3, body = BODY, radius = RADIUS): Vector3[] {
+    return this.search(from, goal, body, radius, false);
+  }
+
+  skyRoute(from: Vector3, goal: Vector3): SkyRoute | null {
+    const path = this.route(from, goal);
+    if (path.length) return { path, marker: goal, blockedStationId: null, crown: false };
+    if (this.baseHeight(goal.x, goal.z) <= VOID || !this.lockedGateAt(goal.x, goal.z)) return null;
+
+    // Keep every cell on this pass. A compressed straightaway can span multiple locks.
+    const full = this.search(from, goal, BODY, RADIUS, true);
+    const cut = full.findIndex(p => this.lockedGateAt(p.x, p.z));
+    if (cut < 0) return null;
+    const barrier = full[cut];
+    const id = this.lockedGateAt(barrier.x, barrier.z);
+    const crown = this.gateMaskAt(barrier.x, barrier.z) === GATE_ALL ||
+      !!this.isCrownBridge?.(barrier.x, barrier.z);
+    const site = !crown && this.gateSites.get(id);
+    const prefix = full.slice(0, cut);
+    // Radial pedestals are offset from the deck. Turn off the safe prefix near
+    // the mouth, checking each half-cell of the final approach with locks ON.
+    // The Crown and outer links have no adjacent pedestal, so stop at the actual seal.
+    if (site && site.pedestal.distanceTo(barrier) < 8) {
+      for (let i = Math.max(0, cut - 16); i <= cut; i++) {
+        const start = prefix[i - 1] ?? from;
+        const approach = this.gateApproach(start, site.stand);
+        if (approach) return {
+          path: prefix.slice(0, i).concat(approach), marker: site.pedestal, blockedStationId: id, crown,
+        };
+      }
+    }
+    return { path: prefix, marker: barrier, blockedStationId: id, crown };
+  }
+
+  private gateApproach(start: Vector3, stand: Vector3): Vector3[] | null {
+    for (const first of ['x', 'z'] as const) {
+      const corner = start.clone();
+      corner[first] = stand[first];
+      const p = start.clone();
+      let clear = true;
+      for (const end of [corner, stand]) {
+        const n = Math.ceil(p.distanceTo(end) / (STEP / 2));
+        for (let i = n; i > 0; i--) {
+          const x = p.x + (end.x - p.x) / i, z = p.z + (end.z - p.z) / i;
+          const y = this.cross(x, z, p.y);
+          if (y === VOID || Math.abs(y - p.y) > 1) { clear = false; break; }
+          p.set(x, y, z);
+        }
+        if (!clear) break;
+      }
+      if (clear) return [corner, stand];
+    }
+    return null;
+  }
+
+  private search(from: Vector3, goal: Vector3, body: number, radius: number, ignoreLocks: boolean): Vector3[] {
     const start = index(from.x, from.z), end = index(goal.x, goal.z);
-    if (start < 0 || end < 0 || this.height(from.x, from.z) === VOID || this.height(goal.x, goal.z) === VOID) return [];
+    const endHeight = ignoreLocks ? this.baseHeight(goal.x, goal.z) : this.height(goal.x, goal.z);
+    if (start < 0 || end < 0 || this.height(from.x, from.z) === VOID || endHeight === VOID) return [];
     const endCol = end % WIDTH, endRow = Math.floor(end / WIDTH);
     const heuristic = (cell: number) =>
       Math.abs((cell % WIDTH) - endCol) + Math.abs(Math.floor(cell / WIDTH) - endRow);
@@ -388,7 +459,7 @@ export class WalkMap {
         const path = [goal.clone()];
         for (let n = k; prev[n] > 0; n = prev[n]) {
           const p = prev[n], cell = cells[p];
-          if (cells[n] - cell !== cell - cells[prev[p]] || levels[n] !== levels[p]) {
+          if (ignoreLocks || cells[n] - cell !== cell - cells[prev[p]] || levels[n] !== levels[p]) {
             path.push(new Vector3(xAt(cell), levels[p], zAt(cell)));
           }
         }
@@ -398,7 +469,10 @@ export class WalkMap {
       const nextG = g + 1;
       for (const n of [col > 0 ? i - 1 : -1, col + 1 < WIDTH ? i + 1 : -1, i - WIDTH, i + WIDTH]) {
         if (n < 0 || n >= COUNT) continue;
-        const h = this.cross(xAt(n), zAt(n), y, false, body, radius);
+        const x = xAt(n), z = zAt(n);
+        // Keep player-built walls on the ungated terrace solid on both passes.
+        const h = ignoreLocks && (!this.deck.size || this.span[n])
+          ? this.baseHeight(x, z) : this.cross(x, z, y, false, body, radius);
         if (h === VOID || Math.abs(y - h) > 1) continue;
         const nk = key(n, h);
         if (nextG >= (bestG.get(nk) ?? Infinity)) continue;
@@ -463,6 +537,14 @@ export class Walker {
   boostTime = 0;
   private contact?: PlacedBlock;
   private path: Vector3[] = [];
+  private sky?: SkyRoute;
+  private hopPhase = 0;
+  get skyState(): 'idle' | 'hopping' | 'waiting-at-gate' {
+    return !this.sky ? 'idle' : this.sky.path.length ? 'hopping' : 'waiting-at-gate';
+  }
+  get blockedStationId(): number | null { return this.sky?.blockedStationId ?? null; }
+  get skyMarker(): Vector3 | undefined { return this.sky?.marker; }
+  get crownGate(): boolean { return !!this.sky?.crown; }
   private wasGliding = false;
   private bouncing = false;
   private aloft = false;
@@ -612,7 +694,70 @@ export class Walker {
 
   stop(): void {
     this.path = [];
+    if (this.sky) {
+      this.sky = undefined;
+      this.lift = this.hopPhase = 0;
+      this.justLanded = false;
+    }
     this.moving = false;
+  }
+
+  hopTo(goal: Vector3): boolean {
+    const route = this.map.skyRoute(this.position, goal);
+    if (!route) return false;
+    // Preserve the arc on a mid-air redirect, but leave Explore physics behind.
+    const phase = this.skyState === 'hopping' ? this.hopPhase : 0;
+    this.relocate(this.position);
+    this.sky = route;
+    this.hopPhase = phase;
+    this.lift = HOP_HEIGHT * Math.sin(Math.PI * phase);
+    return true;
+  }
+
+  /** Spend the entire stride across short A* turns, even at tablet frame rates.
+   * The arc is visual only. It never authorizes a jump over a wall or a gate. */
+  stepSky(dt: number): void {
+    const route = this.sky;
+    if (!route) return;
+    const p = this.position;
+    this.justLanded = false;
+    this.moving = false;
+    if (!route.path.length) {
+      this.hopPhase += dt;
+      this.lift = 0.13 * (1 - Math.cos(4 * this.hopPhase));
+      this.heading = Math.atan2(route.marker.x - p.x, route.marker.z - p.z);
+      return;
+    }
+    let budget = dt * SKY_SPEED;
+    const startX = p.x, startZ = p.z;
+    while (budget > EPS && route.path.length) {
+      const next = route.path[0];
+      const dx = next.x - p.x, dz = next.z - p.z;
+      const distance = Math.hypot(dx, dz);
+      const travel = Math.min(distance, budget, 0.1);
+      const x = distance <= travel ? next.x : p.x + dx * travel / distance;
+      const z = distance <= travel ? next.z : p.z + dz * travel / distance;
+      const y = this.map.cross(x, z, p.y);
+      if (y === VOID || Math.abs(y - p.y) > 1) { this.stop(); return; }
+      p.set(x, y, z);
+      if (travel === distance) route.path.shift();
+      budget -= travel;
+    }
+    this.moving = route.path.length > 0;
+    // Round off the rapid quarter-turns along diagonal bridges.
+    if (p.x !== startX || p.z !== startZ) {
+      const turn = Math.atan2(p.x - startX, p.z - startZ) - this.heading;
+      this.heading += Math.atan2(Math.sin(turn), Math.cos(turn)) * (1 - Math.exp(-dt * 12));
+    }
+    this.hopPhase += dt / HOP_SECONDS;
+    if (this.hopPhase >= 1 || !this.moving) this.justLanded = true;
+    this.hopPhase = this.moving ? this.hopPhase % 1 : 0;
+    const remaining = route.path.length === 1 ? p.distanceTo(route.path[0]) : Infinity;
+    this.lift = HOP_HEIGHT * Math.min(1, remaining / 1.5) * Math.sin(Math.PI * this.hopPhase);
+    if (!this.moving) {
+      if (route.blockedStationId) this.heading = Math.atan2(route.marker.x - p.x, route.marker.z - p.z);
+      else this.sky = undefined;
+    }
   }
 
   jump(): void {
@@ -651,7 +796,7 @@ export class Walker {
     this.gliding = glideNow;
     if (glideNow) this.wasGliding = true;
     const len = Math.hypot(dx, dz);
-    const speed = bumped ? 3.4 : (glideNow ? 5.8 : 4.6) * this.speedScale;
+    const speed = bumped ? 3.4 : (glideNow ? 5.8 : WALK_SPEED) * this.speedScale;
     if (this.boostTime > 0) this.boostTime = Math.max(0, this.boostTime - dt);
     const travel = Math.min(dt * speed, goal ? len : Infinity);
     this.moving = false;

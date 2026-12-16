@@ -1007,6 +1007,36 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
       expect(sceneBatches).toBeLessThanOrEqual(80);
     });
 
+    it.each(['button', 'H'])('Sky-Map %s cancels the hop and brings Mochi back to the plaza', trigger => {
+      const { walker: w, island } = priv();
+      engine.resetCameraView();
+      step(70);
+      expect(engine.getTelemetry().gear).toBe('gods-eye');
+      expect(home().hidden).toBe(false);
+      expect(home().closest('[hidden]')).toBeNull();
+      const gate = island.playground.pedestals[2];
+      const deck = gate.bridgeStart.clone().lerp(gate.bridgeEnd, 0.5);
+      deck.y = w.map.height(deck.x, deck.z);
+      expect(w.hopTo(deck)).toBe(true);
+      step(60);
+      expect(w.skyState).toBe('hopping');
+      expect(w.position.distanceTo(w.spawn)).toBeGreaterThan(4);
+      chime.mockClear();
+      if (trigger === 'button') home().click();
+      else key('H');
+      step(15);
+      expect(chime).toHaveBeenCalledOnce();
+      expect(w.skyState).toBe('idle');
+      expect(w.position).toEqual(w.spawn);
+      expect(w.heading).toBe(Math.PI);
+      expect(w.lift).toBe(0);
+      expect(mochi().root.position.distanceTo(w.spawn)).toBeLessThan(2);
+      expect(engine.getTelemetry().gear).toBe('gods-eye');
+      engine.toggleExplore();
+      step(70);
+      checkLanding();
+    });
+
     it('leaves typing, Focus Arenas and modal overlays alone', () => {
       chime.mockClear();
       for (const tag of ['input', 'textarea']) {

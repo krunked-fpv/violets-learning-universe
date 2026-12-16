@@ -900,6 +900,21 @@ code {
   color: white;
   bottom: 142px;
 }
+.walk-prompt.gate-wait {
+  bottom: calc(max(10px, env(safe-area-inset-bottom)) + 80px);
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  padding: 8px 20px;
+  border: 1px solid #ffdf97;
+  color: #fff2bf;
+  box-shadow: 0 4px 18px #21164455;
+  white-space: normal;
+}
+.walk-prompt.gate-wait:hover { background: #503580; }
+#app:has(.gate-wait:not([hidden])) .pip-bridge-nudge { display: none; }
+@media (max-width: 640px) {
+  .walk-prompt.gate-wait { bottom: calc(max(10px, env(safe-area-inset-bottom)) + 68px); }
+}
 .walk-prompt.resource-prompt {
   top: 86px;
   bottom: auto;

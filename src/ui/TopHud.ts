@@ -124,7 +124,7 @@ export class TopHudController {
           <span class="tabular-num num-mono">${stars}/5</span>
         </div>
         <span class="capsule-divider" aria-hidden="true"></span>
-        ${explore || gear === 'build' ? `<div class="home-control">
+        ${explore || gear === 'build' || gear === 'gods-eye' ? `<div class="home-control">
           <button type="button" class="home-warp-btn" data-action="home"
             title="Stuck? Warp to Sanctuary Plaza (H)" aria-label="Stuck? Warp to Sanctuary Plaza (H)">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"

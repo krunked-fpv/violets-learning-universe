@@ -226,6 +226,11 @@ class SfxEngine {
       this.bell(hz, 0.65, 0.032, i * 0.075, XYLO_PARTIALS, 0.48));
   }
 
+  public playGateWait(): void {
+    this.bell(659.25, 0.42, 0.027, 0, XYLO_PARTIALS, 0.4);
+    this.bell(987.77, 0.7, 0.022, 0.17, XYLO_PARTIALS, 0.46);
+  }
+
   public playSparkle(): void {
     const notes = [1046.5, 1318.5, 1568.0];
     notes.forEach((n, i) => this.bell(n, 0.55, 0.06, i * 0.06));

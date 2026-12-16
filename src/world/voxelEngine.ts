@@ -131,6 +131,8 @@ export interface MegaWorldQa {
     readonly boost: number;
     readonly speedScale: number;
     readonly gateBump: number;
+    readonly skyState: Walker['skyState'];
+    readonly blockedStationId: number | null;
   };
   readonly camera: {
     readonly distance: number;
@@ -148,6 +150,7 @@ export interface VoxelEngineCallbacks {
   onSmashCrate?: (arena: number) => void;
   onGear?: (gear: CameraGear) => void;
   onHome?: () => void;
+  onGateWait?: () => void;
   onStuck?: (stuck: boolean) => void;
   onFootstep?: (type: PlacedBlock['type'], pitch: number) => void;
   onPickaxe?: (hit: number) => void;
@@ -641,7 +644,8 @@ const EVENT_LOOKS = {
   spring: { tint: 0xf09abc, colors: [0xffb4d5, 0xf87eb7, 0xffdfeb], fall: 1.8, size: 0.19 },
   celebration: { tint: 0xc796ff, colors: RAINBOW, fall: 2.55, size: 0.22 },
 };
-const PARTICLE_TAIL = EMOTE_CAP * (HEART_RUNS.length + STAR_RUNS.length) + FIREFLY_COUNT * 2
+const SKY_RING_PIXELS = 20;
+const PARTICLE_TAIL = SKY_RING_PIXELS + EMOTE_CAP * (HEART_RUNS.length + STAR_RUNS.length) + FIREFLY_COUNT * 2
   + SEASON_PARTICLES + AURA_PARTICLES;
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -1740,7 +1744,7 @@ export class VoxelEngine {
 
   private setGear(gear: CameraGear): void {
     if (this.gear === gear) return;
-    this.interact = undefined;
+    this.clearGatePrompt();
     this.gear = gear;
     if (gear === 'explore-3p' || gear === 'explore-1p') this.hubGear = 'explore-3p';
     else if (gear === 'gods-eye' && !this.ignition) this.hubGear = 'gods-eye';
@@ -1763,7 +1767,7 @@ export class VoxelEngine {
     this.updateChunkCulling();
     this.applyExploreFog();
     this.refreshPinVisibility();
-    if (this.prompt) { this.prompt.hidden = true; this.prompt.classList.remove('resource-prompt'); }
+    this.prompt?.classList.remove('resource-prompt');
     this.callbacks.onGear?.(gear);
   }
 
@@ -1876,6 +1880,7 @@ export class VoxelEngine {
   private gpuInfo: GpuInfo | null = null;
   private elapsed = 0;
   private pointerDownPos = { x: 0, y: 0 };
+  private skyPress?: { id: number };
   private raycaster = new THREE.Raycaster();
   private resizeObserver: ResizeObserver | null = null;
   private disposed = false;
@@ -2370,6 +2375,8 @@ export class VoxelEngine {
         boost: round(w?.boostTime ?? 0),
         speedScale: round(w?.speedScale ?? 1),
         gateBump: w?.gateBump ?? 0,
+        skyState: w?.skyState ?? 'idle',
+        blockedStationId: w?.blockedStationId ?? null,
       },
       camera: {
         distance: round(this.zoom),
@@ -2947,6 +2954,7 @@ export class VoxelEngine {
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
       this.renderer.domElement.removeEventListener('pointermove', this.onPointerMove);
       this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
+      this.renderer.domElement.removeEventListener('pointercancel', this.cancelSkyPress);
       this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenu);
       this.renderer.domElement.removeEventListener('wheel', this.onWheel, true);
       this.renderer.dispose();
@@ -3241,6 +3249,7 @@ export class VoxelEngine {
     renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
     renderer.domElement.addEventListener('pointermove', this.onPointerMove);
     renderer.domElement.addEventListener('pointerup', this.onPointerUp);
+    renderer.domElement.addEventListener('pointercancel', this.cancelSkyPress);
     renderer.domElement.addEventListener('contextmenu', this.onContextMenu);
   }
 
@@ -4163,7 +4172,8 @@ export class VoxelEngine {
     // Pass 5B: the 1-line Pip Bridge-Span nudge above the dock (measured twice a second, never per frame)
     if (this.elapsed - this.pipNudgeCheckedAt > 0.5 || this.elapsed < this.pipNudgeCheckedAt) {
       this.pipNudgeCheckedAt = this.elapsed;
-      const nudge = typeof document !== 'undefined' ? document.querySelector<HTMLElement>(PIP_NUDGE_SELECTOR) : null;
+      const nudge = this.prompt?.matches('.gate-wait:not([hidden])') ? this.prompt
+        : document.querySelector<HTMLElement>(PIP_NUDGE_SELECTOR);
       const r = nudge?.getBoundingClientRect();
       const origin = this.container.getBoundingClientRect();
       this.pipNudgeRect =
@@ -4710,6 +4720,7 @@ export class VoxelEngine {
   // INPUT: pointer taps, normalized wheel zoom, laptop keyboard shortcuts
   // =========================================================================
   private clearInput = (): void => {
+    this.cancelSkyPress();
     this.lastWalkMs = undefined;
     this.walker?.interruptInput();
     this.keys.clear();
@@ -4726,7 +4737,7 @@ export class VoxelEngine {
 
   public warpHome(): void {
     if (this.disposed || this.focusModeHidden || this.loop.isPaused() || this.inFlight ||
-        this.isCelebrating() || (!this.exploring && this.gear !== 'build')) return;
+        this.isCelebrating() || (!this.exploring && this.gear !== 'build' && this.gear !== 'gods-eye')) return;
     this.walker?.home();
   }
 
@@ -4742,8 +4753,7 @@ export class VoxelEngine {
     this.clearInput();
     this.showStuck(false);
     this.wasGliding = false;
-    this.interact = undefined;
-    if (this.prompt) this.prompt.hidden = true;
+    this.clearGatePrompt();
     if (this.interiorZone) this.callbacks.onInterior?.(null);
     this.interiorZone = this.interiorCamZone = null;
     this.interiorBlend = 0;
@@ -4751,7 +4761,9 @@ export class VoxelEngine {
     this.pitch = 0.12;
     this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
     // Walk inside Build, retaining the player's palette and plan.
-    if (this.gear === 'explore-3p') this.releasePointerLock();
+    const sky = this.gear === 'gods-eye';
+    if (sky) this.resetCameraView();
+    else if (this.gear === 'explore-3p') this.releasePointerLock();
     else this.setGear('explore-3p'); // also releases pointer lock
 
     this.petRoute = [];
@@ -4767,6 +4779,8 @@ export class VoxelEngine {
       this.petDestination = pet.id + '-follow';
     }
 
+    this.callbacks.onHome?.();
+    if (sky) return;
     // Start just inside the new chase pose and ease back locally. Never fly
     // the camera through terrain between the pocket and the Plaza.
     const { pos, target } = this.walkPose(false);
@@ -4777,7 +4791,6 @@ export class VoxelEngine {
     this.controls!.target.copy(target);
     this.camera!.lookAt(target);
     this.updateChunkCulling();
-    this.callbacks.onHome?.();
   }
 
   public toggleExplore(): void {
@@ -4804,6 +4817,10 @@ export class VoxelEngine {
       this.walker.unstick();
       this.walker.heading = Math.PI + this.yaw;
       this.pitch = 0.22;
+    }
+    if (this.walker.skyState !== 'idle') {
+      this.yaw = this.walker.heading - Math.PI;
+      this.pitch = 0.18;
     }
     this.setGear('swoop-to-violet');
     const { pos, target } = this.walkPose(false);
@@ -4930,9 +4947,44 @@ export class VoxelEngine {
     return { pos, target };
   }
 
+  private updateSkyHop(w: Walker, dt: number): void {
+    if (w.skyState === 'idle') return;
+    w.stepSky(dt);
+    if (w.justLanded) {
+      const p = w.position;
+      for (let i = 0; i < 7; i++) {
+        const a = i * Math.PI * 2 / 7;
+        this.spawnParticle(p.x, p.y + 0.25, p.z, Math.cos(a) * 4, 2 + i % 3, Math.sin(a) * 4,
+          0.42, 0.46, i % 2 ? 0xffdf80 : 0xfff6ff, 5, 0.5, -0.6);
+      }
+    }
+    const id = w.blockedStationId;
+    if (w.skyState !== 'waiting-at-gate' || !id || !this.prompt) return;
+    if (!this.interact) {
+      this.callbacks.onGateWait?.();
+      this.interact = () => this.callbacks.onSelectLandmark(id);
+      this.prompt.classList.add('gate-wait');
+      this.pipNudgeCheckedAt = -Infinity;
+      this.prompt.textContent = w.crownGate ? 'Crown Bridge · Finish remaining stations!'
+        : `Gate #${id} · Tap to open ${STATION_PINS[id - 1].name}`;
+    }
+    this.prompt.hidden = this.focusModeHidden;
+  }
+
+  private clearGatePrompt(): void {
+    this.pipNudgeCheckedAt = -Infinity;
+    this.interact = undefined;
+    if (this.prompt) {
+      this.prompt.hidden = true;
+      this.prompt.classList.remove('gate-wait');
+    }
+  }
+
   private updateWalk(dt: number, nowMs: number): void {
     const w = this.walker;
-    if (!w || !this.exploring || this.loop.isPaused()) return;
+    if (!w || this.loop.isPaused()) return;
+    if (this.gear === 'gods-eye') return this.updateSkyHop(w, dt);
+    if (!this.exploring) return;
     const down = (a: string,b: string) => Number(this.keys.has(a) || this.keys.has(b));
     const x = down('d','arrowright') - down('a','arrowleft');
     const z = down('s','arrowdown') - down('w','arrowup');
@@ -5134,6 +5186,12 @@ export class VoxelEngine {
     const t = this.elapsed;
     const home = !!this.rewards.petHome;
     const overview = this.gear === 'build';
+    const sky = this.gear === 'gods-eye';
+    const hopping = w.skyState === 'hopping';
+    const waiting = w.skyState === 'waiting-at-gate';
+    // Give both silhouettes a little more screen space at overview altitude.
+    const mapScale = sky && this.camera ? THREE.MathUtils.clamp(this.camera.position.distanceTo(w.position) / 135, 1, 2.4) : 1;
+    this.characters?.root.scale.setScalar(mapScale);
     let bed: THREE.Vector3 | undefined;
     let nap: THREE.Vector3 | undefined;
     const feet = w.position.clone();
@@ -5155,7 +5213,7 @@ export class VoxelEngine {
     this.petLift = Math.max(0,this.petLift-dt);
     for (const pet of this.pets) {
       const active = pet.id === (this.rewards.activePetId ?? 'pip');
-      const visiting = active && !this.exploring && (home || this.buildMode);
+      const visiting = active && !sky && !this.exploring && (home || this.buildMode);
       const hops = this.completedArenas.size === 5 || (!!this.rewards.vaultClaimed && t % 8 < 2);
       const headingToBed = !!bed && pet.id === 'pip';
       updateVoxelPetAnimation(pet,dt,t,hops,active || headingToBed ? undefined : this.petContext ?? undefined);
@@ -5165,7 +5223,7 @@ export class VoxelEngine {
         if (active) this.petDestination = '';
         continue;
       }
-      if (pet.root.visible && this.bedVisit.step(pet,w.map,bed,dt,t)) {
+      if (pet.root.visible && this.bedVisit.step(pet,w.map,sky && active ? undefined : bed,dt,t)) {
         if (active) this.petDestination = '';
         if (this.bedVisit.sleeping) {
           nap = pet.root.position;
@@ -5190,24 +5248,32 @@ export class VoxelEngine {
       while (this.petRoute.length && Math.hypot(this.petRoute[0].x-pos.x, this.petRoute[0].z-pos.z) < 0.05) {
         this.petRoute.shift();
       }
-      const target = this.petRoute[0] ?? (visiting ? TERRACE_CENTER.clone().add(home ? new THREE.Vector3(-0.15,0,-0.15) :
-        new THREE.Vector3(1.8,0,0.8)) : companionTarget(w));
+      const target = this.petRoute[0] ?? (hopping ? w.position : visiting
+        ? TERRACE_CENTER.clone().add(home ? new THREE.Vector3(-0.15,0,-0.15) : new THREE.Vector3(1.8,0,0.8))
+        : companionTarget(w));
       const delta = target.clone().sub(pos).setY(0);
       const distance = delta.length();
-      const step = companionTravel(distance,dt);
+      const step = hopping && !this.petRoute.length
+        ? Math.min(Math.max(0, distance - 2.5), dt * 10)
+        : companionTravel(distance,dt);
       const settling = visiting && home && !this.petRoute.length;
-      const size = pet.baseScale * (settling ? 0.72 : 1);
+      const size = pet.baseScale * (settling ? 0.72 : mapScale);
       pet.root.scale.setScalar(THREE.MathUtils.lerp(pet.root.scale.x,size,1-Math.exp(-dt*6)));
       if (step > 0) {
         pet.heading = Math.atan2(delta.x,delta.z);
         pet.root.rotation.y = pet.heading;
         pos.addScaledVector(delta,step/distance);
-        if (!pet.chirpTimer && step > 0.001) pet.bodyPivot.position.y = Math.abs(Math.sin(t*12))*0.18;
+        if (!pet.chirpTimer && step > 0.001) pet.bodyPivot.position.y = hopping
+          ? Math.abs(Math.sin(t * 8.5)) * 0.62 : Math.abs(Math.sin(t*12))*0.18;
       } else if (visiting) pet.root.rotation.y = 0;
       const ground = w.map.height(pos.x,pos.z,pos.y+0.7);
       const y = visiting && distance < 0.8 ? target.y : ground < -100 ? w.position.y : ground;
       pos.y += (y - pos.y) * (1 - Math.exp(-16*dt));
       if (!visiting && !step) pet.root.rotation.y = w.heading;
+      if (waiting && distance < 0.1 && !pet.chirpTimer) {
+        pet.root.scale.y *= 0.8;
+        pet.bodyPivot.position.y = 0;
+      }
       if (this.petLift) pet.bodyPivot.position.y = 2.8*Math.sin(this.petLift*Math.PI/1.17);
       if (settling && distance < 0.5 && t > this.nextHeart) {
         this.nextHeart = t + 1.4;
@@ -5726,7 +5792,11 @@ export class VoxelEngine {
     }
   }
 
+  private cancelSkyPress = (): void => { this.skyPress = undefined; };
+
   private onPointerDown = (e: PointerEvent): void => {
+    this.skyPress = this.gear === 'gods-eye' && !this.inFlight && !this.loop.isPaused() &&
+      !this.focusModeHidden && e.button === 0 && e.isPrimary !== false ? { id: e.pointerId } : undefined;
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerButton = e.button;
     if (e.pointerType) this.lastPointerType = e.pointerType;
@@ -5764,6 +5834,10 @@ export class VoxelEngine {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.skyPress && Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y) >= 6) {
+      this.cancelSkyPress();
+      this.viewIsHero = false;
+    }
     if (this.pointerLocked && this.gear === 'explore-1p') {
       // Look is driven by the raw `mousemove` deltas; the reticle stays dead centre
       this.aim.set(0,0);
@@ -6047,6 +6121,11 @@ export class VoxelEngine {
     }
     if (key === 'm') { this.toggleExplore(); return; }
     if (key === 'v') { this.togglePerspective(); return; }
+    if (this.gear === 'gods-eye' && ['a','s','d','w','arrowleft','arrowright','arrowup','arrowdown'].includes(key)) {
+      this.walker?.stop();
+      this.clearGatePrompt();
+      return;
+    }
     if (this.exploring) {
       if (key === 'e') { this.interact?.(); return; }
       if (['a','s','d','w','arrowleft','arrowright','arrowup','arrowdown',' '].includes(key)) {
@@ -6094,6 +6173,8 @@ export class VoxelEngine {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
+    const press = this.skyPress;
+    this.cancelSkyPress();
     if (!this.renderer || !this.camera || !this.island) return;
     this.drag = undefined;
     if (this.swallowClick) {
@@ -6116,6 +6197,8 @@ export class VoxelEngine {
       if (!this.buildMode) this.returnToHubView();
       return;
     }
+    if (this.gear === 'gods-eye' && (!press || press.id !== e.pointerId || dist >= 6 || e.button !== 0 ||
+        this.focusModeHidden || this.loop.isPaused())) return;
 
     const rect = this.renderer.domElement.getBoundingClientRect();
     const ndc = reticle ? new THREE.Vector2(0, 0) : new THREE.Vector2(
@@ -6195,6 +6278,15 @@ export class VoxelEngine {
         this.harvest.swing = 1;
         return;
       }
+    } else if (this.gear === 'gods-eye' && this.walker && !hits.length) {
+      const point = island.walkMap.pick(this.raycaster.ray, true);
+      if (point && this.walker.hopTo(point)) {
+        this.clearGatePrompt();
+        this.showStuck(false);
+        this.zoomies.stop();
+        this.petRoute = [];
+      }
+      return;
     } else if (this.exploring && this.walker) {
       const point = island.walkMap.pick(this.raycaster.ray);
       if (
@@ -7034,6 +7126,16 @@ export class VoxelEngine {
     const t = this.elapsed;
     const overlay = this.rewards.eventOverlay ?? 'classic';
     const plaza = this.island?.anchors.plaza;
+    const marker = this.walker?.skyMarker;
+    if (marker) {
+      const pulse = Math.sin(t * 4);
+      const radius = 2.2 + pulse * 0.28;
+      for (let i = 0; i < SKY_RING_PIXELS; i++) {
+        const a = i * 2 * Math.PI / SKY_RING_PIXELS + t * 0.55;
+        drawMote(marker.x + Math.cos(a) * radius, marker.y + 0.4, marker.z + Math.sin(a) * radius,
+          (i % 5 ? 0.39 : 0.65) + pulse * 0.09, i % 5 ? 0xffcf64 : 0xfffaff);
+      }
+    }
     if (overlay !== 'classic' && plaza) {
       const look = EVENT_LOOKS[overlay];
       const count = this.activeTier === 'ultra-4k' ? SEASON_PARTICLES : SEASON_PARTICLES / 2;
