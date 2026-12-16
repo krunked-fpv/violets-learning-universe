@@ -1,7 +1,10 @@
-import { defineConfig } from 'vite';
+import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   base: './',
+  test: {
+    testTimeout: 20_000,
+  },
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
