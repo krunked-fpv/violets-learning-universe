@@ -44,8 +44,11 @@ export function beaconHints(opts: {
     scaffold: opts.allStepsChecked
       ? 'Pip made the launch control glow brighter. Press and hold for 1.5 seconds!'
       : 'Pip lit up your next Ready Check step. Tap it, then watch the beam brighten!',
-    rescue:
-      typeof opts.rescuedStep === 'number'
+    rescue: opts.allStepsChecked
+      ? opts.igniteMode === 'touch'
+        ? 'All 3 steps are ready! Hold both glowing pads together for 1.5 seconds.'
+        : 'All 3 steps are ready! Press and hold the glowing launch button for 1.5 seconds.'
+      : typeof opts.rescuedStep === 'number'
         ? `Pip checked step ${opts.rescuedStep} for you! Finish the rest, then press and hold to launch.`
         : 'All 3 steps are ready! Press and hold the glowing launch button for 1.5 seconds.',
   };
@@ -128,7 +131,7 @@ export function clockSetHints(): PipHints {
 }
 
 const AM_PM_CLUE_WORDS = [
-  'breakfast', 'morning', 'sunrise', 'wake', 'woke', 'school bell', 'lunch', 'afternoon',
+  'breakfast', 'morning', 'sunrise', 'wake', 'waking', 'woke', 'school bell', 'lunch', 'afternoon',
   'after school', 'dinner', 'supper', 'evening', 'bedtime', 'bed', 'night', 'moon', 'stars', 'noon', 'midnight',
 ];
 

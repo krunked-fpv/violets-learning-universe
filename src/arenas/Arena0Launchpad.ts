@@ -337,6 +337,7 @@ export function mountArena0Launchpad(
     if (idx === checkedCount) {
       // Next step: spring-fill + kalimba tine, then a calm breath before the next one lights up
       checkedCount++;
+      if (checkedCount >= stepCount) pipRescuedStep = null;
       sfx.playChampionStep(idx);
       kit.beat.run(BEAT_MS.settle, render);
       render();

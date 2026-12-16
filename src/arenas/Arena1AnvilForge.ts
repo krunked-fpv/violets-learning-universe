@@ -393,20 +393,30 @@ export function mountArena1AnvilForge(
     render();
   };
 
+  const isExternalInteractive = (el: Element | null): el is HTMLElement => {
+    if (!el || el.closest('.touch-qwerty')) return false;
+    const tag = el.tagName;
+    if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
+    return el.getAttribute('role') === 'button';
+  };
+
   // Physical laptop keyboard support for Stage 3 Cold Keyboard Boss Forge!
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (activeStage !== '3' || !forgeQueue[0]) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const active = document.activeElement;
-    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')) return;
 
     if (/^[a-z]$/i.test(e.key)) {
       e.preventDefault();
+      if (isExternalInteractive(active)) active.blur();
       appendLetter(e.key);
     } else if (e.key === 'Backspace') {
       e.preventDefault();
+      if (isExternalInteractive(active)) active.blur();
       backspaceLetter();
     } else if (e.key === 'Enter') {
+      if (isExternalInteractive(active)) return;
       e.preventDefault();
       handleForgeCheck();
     } else if (e.key === 'Escape') {

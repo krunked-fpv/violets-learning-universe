@@ -4,9 +4,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { sfx } from '../src/audio/sfx';
 import { voiceEngine } from '../src/audio/voiceEngine';
 import { mountArena0Launchpad } from '../src/arenas/Arena0Launchpad';
+import { mountArena1AnvilForge } from '../src/arenas/Arena1AnvilForge';
 import { mountArena2ClockMarket } from '../src/arenas/Arena2ClockMarket';
 import { mountArena3NumberQuarry } from '../src/arenas/Arena3NumberQuarry';
-import { beaconHints, expandedHints, friendlyTenTarget, numberLineHints } from '../src/arenas/pipHints';
+import { amPmClueWords, beaconHints, expandedHints, friendlyTenTarget, numberLineHints } from '../src/arenas/pipHints';
 import type { ArenaHostContext } from '../src/arenas/types';
 import { createDefaultState, tryAwardArenaStar, type UniverseState } from '../src/state/storage';
 import { TopHudController } from '../src/ui/TopHud';
@@ -547,6 +548,70 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
       playSpy.mockRestore();
       pauseSpy.mockRestore();
     }
+  });
+
+  it('Playtest V4 P1-1: every Arena 2 AM/PM story (including ap1 "waking") highlights at least one time-of-day clue word', () => {
+    for (const story of CART.arena2.amPmStories) {
+      const clues = amPmClueWords(story);
+      expect(clues.length, `${story.id} clue words`).toBeGreaterThan(0);
+    }
+    expect(amPmClueWords(CART.arena2.amPmStories[0])).toContain('waking');
+  });
+
+  it('Playtest V4 P1-2: Arena 0 Hint 3 shows ready-to-launch copy once all 3 steps are checked (never stale "Finish the rest")', () => {
+    const hDone = beaconHints({ ignited: false, allStepsChecked: true, igniteMode: 'mouse', rescuedStep: 3 });
+    expect(hDone.rescue).toContain('All 3 steps are ready');
+    expect(hDone.rescue).not.toContain('Finish the rest');
+    const hTouch = beaconHints({ ignited: false, allStepsChecked: true, igniteMode: 'touch', rescuedStep: 3 });
+    expect(hTouch.rescue).toContain('Hold both glowing pads');
+
+    const h = arenaHarness(createDefaultState());
+    const mounted = mountArena0Launchpad(h.host, h.ctx);
+    const ask = () => h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
+    const strip = () => h.host.querySelector('.pip-strip-text')!.textContent!.trim();
+
+    // Check steps 1 and 2, then let Ask Pip Clue 3/3 rescue step 3
+    h.host.querySelector<HTMLButtonElement>('[data-step="0"]')!.click();
+    vi.advanceTimersByTime(400);
+    h.host.querySelector<HTMLButtonElement>('[data-step="1"]')!.click();
+    vi.advanceTimersByTime(400);
+    ask();
+    ask();
+    ask();
+    expect(h.host.querySelectorAll('.check-step-btn.checked')).toHaveLength(3);
+    expect(strip()).toContain('All 3 steps are ready');
+    expect(strip()).not.toContain('Finish the rest');
+    mounted.destroy?.();
+  });
+
+  it('Playtest V4 P1-3: Arena 1 Stage 3 lets Enter activate focused external buttons while physical letters blur back to anvil submit', () => {
+    const st = createDefaultState();
+    st.dailyBoards.arena1.soundboardTapped = [...REQUIRED];
+    st.dailyBoards.arena1.sorterDone = true;
+    const h = arenaHarness(st);
+    const mounted = mountArena1AnvilForge(h.host, h.ctx);
+
+    // Auto-resumes straight to Stage 3
+    expect(h.host.querySelector('[data-role="forge-typed"]')).not.toBeNull();
+
+    // Focus Ask Pip button and press Enter: window keydown MUST NOT preventDefault or submit the empty anvil
+    const askBtn = h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!;
+    askBtn.focus();
+    const evBtn = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    window.dispatchEvent(evBtn);
+    expect(evBtn.defaultPrevented).toBe(false);
+    expect(h.host.querySelector('.pip-strip-text')!.textContent).not.toContain('Type the word');
+
+    // Typing a physical letter blurs the external button so Enter submits the forge attempt
+    const evChar = new KeyboardEvent('keydown', { key: 'k', bubbles: true, cancelable: true });
+    window.dispatchEvent(evChar);
+    expect(evChar.defaultPrevented).toBe(true);
+    expect(document.activeElement).not.toBe(askBtn);
+
+    const evSubmit = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    window.dispatchEvent(evSubmit);
+    expect(evSubmit.defaultPrevented).toBe(true);
+    mounted.destroy?.();
   });
 });
 
