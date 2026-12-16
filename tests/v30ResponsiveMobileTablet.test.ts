@@ -152,12 +152,13 @@ describe('v3.0 #17 — Mobile Portrait, Short-Landscape & Fire Kids Tablet Respo
     expect(declaresIn(tablet, '.overlay-backdrop.is-focus .quarry-workstation .fact-equation', 'white-space', /^nowrap$/)).toBe(true);
   });
 
-  it('TouchKeypad applies .has-colon only when allowColon is enabled and preserves full 0-9 + Check controls', () => {
+  it('TouchKeypad omits any redundant colon button even when autoColon/allowColon is enabled and keeps 0-9 + full-width Check', () => {
     const onSum = vi.fn();
     const mathPad = createTouchKeypad({ label: 'Type the Sum', onSubmit: onSum });
     document.body.appendChild(mathPad.element);
     expect(mathPad.element.classList.contains('touch-keypad')).toBe(true);
-    expect(mathPad.element.classList.contains('has-colon')).toBe(false);
+    expect(mathPad.element.querySelector('[data-key=":"]')).toBeNull();
+    expect(mathPad.element.querySelector('.kp-colon')).toBeNull();
     expect(mathPad.element.querySelectorAll('.kp-btn')).toHaveLength(12);
     expect(mathPad.element.querySelector('.kp-submit-btn')).not.toBeNull();
     mathPad.destroy();
@@ -166,9 +167,20 @@ describe('v3.0 #17 — Mobile Portrait, Short-Landscape & Fire Kids Tablet Respo
     const clockPad = createTouchKeypad({ label: 'Type Time (H:MM)', allowColon: true, autoColon: true, onSubmit: onTime });
     document.body.appendChild(clockPad.element);
     expect(clockPad.element.classList.contains('touch-keypad')).toBe(true);
-    expect(clockPad.element.classList.contains('has-colon')).toBe(true);
-    expect(clockPad.element.querySelector('[data-key=":"]')).not.toBeNull();
+    expect(clockPad.element.querySelector('[data-key=":"]')).toBeNull();
+    expect(clockPad.element.querySelector('.kp-colon')).toBeNull();
+    expect(clockPad.element.querySelectorAll('.kp-btn')).toHaveLength(12);
     expect(clockPad.element.querySelector('.kp-submit-btn')).not.toBeNull();
+    // Typing 930 on keypad auto-formats to 9:30 and physical keyboard ':' still works gracefully
+    for (const d of ['9', '3', '0']) {
+      clockPad.element.querySelector<HTMLButtonElement>(`[data-key="${d}"]`)!.click();
+    }
+    expect(clockPad.getValue()).toBe('9:30');
+    clockPad.clear();
+    for (const k of ['9', ':', '3', '0']) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true }));
+    }
+    expect(clockPad.getValue()).toBe('9:30');
     clockPad.destroy();
   });
 });

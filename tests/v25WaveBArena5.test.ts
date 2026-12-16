@@ -149,3 +149,64 @@ describe('v2.5 Wave B — Arena 5 Stage 2 (Opinion & Narrative Studio) 2-column 
     expect(mediaAt).toBeGreaterThan(baseAt);
   });
 });
+
+describe("Track B — Arena 5 Stage 1 (Pip's Story Director)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    sfx.setMuted(true);
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    sfx.setMuted(false);
+    document.body.innerHTML = '';
+  });
+
+  it('tapping a quoted passage line triggers a live stage cue speech bubble and finishing all 4 Director beats across Story 1 & Story 2 unlocks Stage 2', () => {
+    const h = harness(createDefaultState());
+    const mounted = mountArena5CozyCabin(h.host, h.ctx);
+
+    expect(h.host.textContent).toContain("Pip's Story Director");
+    // Renders 1 Director Beat at a time (not a static stack of all questions)
+    expect(h.host.querySelectorAll('.director-beat-card')).toHaveLength(1);
+    expect(h.host.querySelector('.story-stage')?.getAttribute('data-scene')).toBe('soccer');
+
+    // Interactive Quote Cues: tapping a quoted line triggers Pip's live speech bubble on stage
+    const quoteBtn = h.host.querySelector<HTMLButtonElement>('[data-quote-cue]');
+    expect(quoteBtn).not.toBeNull();
+    const expectedQuote = quoteBtn!.dataset.quoteText!;
+    quoteBtn!.click();
+    expect(h.host.querySelector('.story-stage')?.getAttribute('data-reaction')).toBe('quote');
+    expect(h.host.querySelector('[data-role="stage-speech"]')?.textContent).toContain(expectedQuote);
+    expect(h.host.querySelector('[data-quote-cue].is-active-cue')).not.toBeNull();
+
+    // Complete all 4 Director beats smoothly across Story 1 (soccer) & Story 2 (skating)
+    const allBeats = CART.arena5.passages.flatMap((pas) => pas.questions);
+    expect(allBeats).toHaveLength(4);
+    for (let i = 0; i < allBeats.length; i++) {
+      const q = allBeats[i];
+      // After Story 1's 2 beats finish, Story Director smoothly switches to Story 2 (skating)
+      if (i === 2) {
+        expect(h.host.querySelector('.story-stage')?.getAttribute('data-scene')).toBe('skating');
+        const skateQuote = h.host.querySelector<HTMLButtonElement>('[data-quote-cue]')!;
+        skateQuote.click();
+        expect(h.host.querySelector('[data-role="stage-speech"]')?.textContent).toContain(skateQuote.dataset.quoteText!);
+      }
+      const correctBtn = h.host.querySelector<HTMLButtonElement>(`[data-q-id="${q.id}"][data-choice="${q.correctIndex}"]`);
+      expect(correctBtn, `beat ${q.id}`).not.toBeNull();
+      correctBtn!.click();
+      expect(h.host.querySelector('.story-stage')?.getAttribute('data-reaction')).toBe('celebrate');
+      expect(h.host.querySelectorAll('.clapboard-pip.is-done')).toHaveLength(i + 1);
+      vi.advanceTimersByTime(900);
+    }
+
+    expect(h.getState().dailyBoards.arena5.readingDone).toBe(true);
+    const stage2Btn = h.host.querySelector<HTMLButtonElement>('[data-goto-stage="2"]');
+    expect(stage2Btn).not.toBeNull();
+    expect(stage2Btn!.disabled).toBe(false);
+    stage2Btn!.click();
+    expect(h.host.textContent).toContain('Opinion & Narrative Studio');
+    mounted.destroy?.();
+  });
+});

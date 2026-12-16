@@ -68,69 +68,251 @@ export function buildBouncerRound(pool: readonly CreatureScan[], seedText: strin
 
 const SEGMENT_LABEL: Record<InsectSegment, string> = { head: 'Head', thorax: 'Thorax', abdomen: 'Abdomen' };
 const SLOT_NAME = ['FRONT', 'MIDDLE', 'BACK'] as const;
-const BOUNCER_TINT: Record<CreatureScan['group'], string> = {
-  insect: '#a3e635',
-  arachnid: '#a78bfa',
-  myriapod: '#f59e0b',
-  crustacean: '#94a3b8',
-};
 
-/** Crisp top-down creature sketch drawn from the card's own data (legs / antennae are countable). */
-function renderCreatureSvg(cr: CreatureScan): string {
-  const tint = BOUNCER_TINT[cr.group];
-  const pairs = Math.max(0, Math.round(cr.legs / 2));
-  const leg = (x: number, reach: number, lean: number) =>
-    `<polyline points="${x},${60 - 10} ${x + lean},${60 - 10 - reach * 0.6} ${x + lean * 1.6},${60 - 10 - reach}" />` +
-    `<polyline points="${x},${60 + 10} ${x + lean},${60 + 10 + reach * 0.6} ${x + lean * 1.6},${60 + 10 + reach}" />`;
+type CritterKind = 'butterfly' | 'ladybug' | 'firefly' | 'bee' | 'spider' | 'centipede' | 'pillbug' | 'snail';
+
+function classifyCritter(cr: CreatureScan): CritterKind {
+  const n = cr.name.toLowerCase();
+  if (n.includes('butterfly') || n.includes('monarch')) return 'butterfly';
+  if (n.includes('ladybug')) return 'ladybug';
+  if (n.includes('firefly')) return 'firefly';
+  if (n.includes('bee')) return 'bee';
+  if (n.includes('spider') || cr.group === 'arachnid') return 'spider';
+  if (n.includes('centipede') || cr.group === 'myriapod') return 'centipede';
+  if (n.includes('roly') || n.includes('pill') || cr.group === 'crustacean') return 'pillbug';
+  if (n.includes('snail') || cr.legs === 0) return 'snail';
+  return 'bee';
+}
+
+function critterMotionClass(kind: CritterKind): 'motion-flutter' | 'motion-bob' | 'motion-scurry' {
+  if (kind === 'butterfly' || kind === 'firefly' || kind === 'bee') return 'motion-flutter';
+  if (kind === 'ladybug' || kind === 'snail') return 'motion-bob';
+  return 'motion-scurry';
+}
+
+function caughtBugAccent(cr: CreatureScan): string {
+  const kind = classifyCritter(cr);
+  if (kind === 'butterfly') return '#fb923c';
+  if (kind === 'ladybug') return '#fb7185';
+  if (kind === 'firefly') return '#bef264';
+  return '#fde047';
+}
+
+/**
+ * Colorful, multi-part vector critter with clearly countable body parts, legs, and antennae.
+ * Zero text stat spoilers — when `highlightAnatomy` is true (ONLY after a wrong guess or Ask Pip),
+ * soft golden spotlights illuminate the critter's legs, body segments, and antennae.
+ */
+function renderCritterSvg(cr: CreatureScan, highlightAnatomy: boolean): string {
+  const kind = classifyCritter(cr);
+  const litCls = highlightAnatomy ? 'is-anatomy-lit' : '';
+  const legPair = (x: number, yTop: number, yBot: number, dx: number, dy: number) =>
+    `<polyline points="${x},${yTop} ${x + dx * 0.55},${yTop - dy * 0.6} ${x + dx},${yTop - dy}" />` +
+    `<polyline points="${x},${yBot} ${x + dx * 0.55},${yBot + dy * 0.6} ${x + dx},${yBot + dy}" />`;
+
+  let wings = '';
   let legs = '';
   let body = '';
-  let headX = 160;
-  if (cr.group === 'insect') {
-    for (let i = 0; i < pairs; i++) legs += leg(112 + (i - (pairs - 1) / 2) * 11, 30, (i - 1) * 7);
-    body =
-      `<ellipse cx="74" cy="60" rx="30" ry="19" fill="${tint}" fill-opacity="0.55" />` +
-      `<ellipse cx="74" cy="60" rx="17" ry="10" class="glow-core" fill="#f7fee7" fill-opacity="0.75" />` +
-      `<ellipse cx="116" cy="60" rx="16" ry="13" fill="${tint}" fill-opacity="0.8" />`;
-    headX = 146;
-  } else if (cr.group === 'arachnid') {
-    for (let i = 0; i < pairs; i++) legs += leg(118 + (i - (pairs - 1) / 2) * 9, 38, (i - 1.5) * 9);
-    body =
-      `<ellipse cx="78" cy="60" rx="32" ry="24" fill="${tint}" fill-opacity="0.7" />` +
-      `<circle cx="122" cy="60" r="18" fill="${tint}" fill-opacity="0.9" />`;
-    headX = 0;
-  } else if (cr.group === 'myriapod') {
-    const segs = Math.min(pairs, 18);
-    for (let i = 0; i < segs; i++) {
-      const x = 150 - i * (126 / segs);
-      body += `<ellipse cx="${x.toFixed(1)}" cy="60" rx="5.5" ry="8" fill="${tint}" fill-opacity="${0.95 - i * 0.025}" />`;
-      legs += leg(x, 14, -3);
-    }
-    headX = 162;
-  } else {
-    // Roly-poly legs peek out from under the armour plates (still countable from above)
-    for (let i = 0; i < pairs; i++) legs += leg(56 + i * (84 / Math.max(1, pairs - 1)), 24, -2);
-    body = `<ellipse cx="98" cy="60" rx="58" ry="26" fill="${tint}" fill-opacity="0.85" />`;
-    for (let i = 1; i < 7; i++) {
-      body += `<path d="M ${48 + i * 14} 37 Q ${52 + i * 14} 60 ${48 + i * 14} 83" fill="none" stroke="#1e1b3a" stroke-opacity="0.35" stroke-width="2" />`;
-    }
-    headX = 162;
-  }
-  const head = headX
-    ? `<circle cx="${headX}" cy="60" r="11" fill="${tint}" /><circle cx="${headX + 4}" cy="55" r="2.4" fill="#ffffff" /><circle cx="${headX + 4}" cy="65" r="2.4" fill="#ffffff" />`
-    : '<circle cx="134" cy="55" r="2" fill="#ffffff" /><circle cx="134" cy="65" r="2" fill="#ffffff" />';
   let antennae = '';
-  if (headX && cr.antennae > 0) {
-    antennae += `<path d="M ${headX + 8} 52 Q ${headX + 20} 34 ${headX + 30} 26" /><circle cx="${headX + 30}" cy="26" r="3" fill="#fde68a" stroke="none" />`;
-    if (cr.antennae > 1) {
-      antennae += `<path d="M ${headX + 8} 68 Q ${headX + 20} 86 ${headX + 30} 94" /><circle cx="${headX + 30}" cy="94" r="3" fill="#fde68a" stroke="none" />`;
+  let extra = '';
+  let callouts = '';
+
+  if (kind === 'butterfly') {
+    wings = `
+      <g class="critter-wings">
+        <path d="M 116 68 C 92 22 44 18 46 54 C 48 70 76 74 114 74 Z" fill="#f97316" stroke="#2e1065" stroke-width="3" />
+        <path d="M 116 82 C 92 128 44 132 46 96 C 48 80 76 76 114 76 Z" fill="#fb923c" stroke="#2e1065" stroke-width="3" />
+        <path d="M 104 70 C 80 42 54 34 52 54 C 50 66 74 72 102 73 Z" fill="#fdba74" fill-opacity="0.65" />
+        <path d="M 104 80 C 80 108 54 116 52 96 C 50 84 74 78 102 77 Z" fill="#fed7aa" fill-opacity="0.65" />
+        <circle cx="56" cy="40" r="2.6" fill="#fffbeb" /><circle cx="66" cy="33" r="2.2" fill="#fffbeb" />
+        <circle cx="56" cy="110" r="2.6" fill="#fffbeb" /><circle cx="66" cy="117" r="2.2" fill="#fffbeb" />
+      </g>
+    `;
+    legs =
+      legPair(118, 66, 84, -8, 28) +
+      legPair(128, 66, 84, 3, 30) +
+      legPair(138, 66, 84, 14, 27);
+    body = `
+      <ellipse class="body-seg" cx="84" cy="75" rx="26" ry="11" fill="#3b1d5e" stroke="#f5d0fe" stroke-width="2" />
+      <path d="M 70 67 v 16 M 80 65 v 20 M 90 65 v 20" stroke="#fbbf24" stroke-width="2" stroke-opacity="0.7" />
+      <ellipse class="body-seg" cx="126" cy="75" rx="18" ry="13" fill="#581c87" stroke="#f5d0fe" stroke-width="2" />
+      <circle class="body-seg" cx="156" cy="75" r="13" fill="#4c1d95" stroke="#f5d0fe" stroke-width="2" />
+      <circle cx="161" cy="70" r="3.4" fill="#ffffff" /><circle cx="162" cy="70" r="1.6" fill="#1e1033" />
+      <circle cx="161" cy="80" r="3.4" fill="#ffffff" /><circle cx="162" cy="80" r="1.6" fill="#1e1033" />
+    `;
+    antennae = `
+      <path d="M 166 67 Q 182 46 196 42" /><circle cx="196" cy="42" r="3.5" fill="#fde68a" stroke="none" />
+      <path d="M 166 83 Q 182 104 196 108" /><circle cx="196" cy="108" r="3.5" fill="#fde68a" stroke="none" />
+    `;
+    callouts = `
+      <ellipse cx="84" cy="75" rx="30" ry="15" />
+      <ellipse cx="126" cy="75" rx="22" ry="17" />
+      <circle cx="156" cy="75" r="17" />
+    `;
+  } else if (kind === 'ladybug') {
+    legs =
+      legPair(112, 62, 88, -14, 29) +
+      legPair(125, 62, 88, 2, 31) +
+      legPair(138, 62, 88, 16, 28);
+    body = `
+      <ellipse class="body-seg" cx="84" cy="75" rx="30" ry="26" fill="#ef4444" stroke="#fecdd3" stroke-width="2.2" />
+      <line x1="56" y1="75" x2="112" y2="75" stroke="#1e1033" stroke-width="2.5" />
+      <circle cx="74" cy="61" r="5" fill="#1e1033" /><circle cx="94" cy="62" r="4.5" fill="#1e1033" /><circle cx="67" cy="70" r="3.5" fill="#1e1033" />
+      <circle cx="74" cy="89" r="5" fill="#1e1033" /><circle cx="94" cy="88" r="4.5" fill="#1e1033" /><circle cx="67" cy="80" r="3.5" fill="#1e1033" />
+      <ellipse class="body-seg" cx="125" cy="75" rx="16" ry="19" fill="#312e81" stroke="#c7d2fe" stroke-width="2" />
+      <circle cx="125" cy="66" r="3.5" fill="#fef08a" fill-opacity="0.85" />
+      <circle cx="125" cy="84" r="3.5" fill="#fef08a" fill-opacity="0.85" />
+      <circle class="body-seg" cx="152" cy="75" r="14" fill="#1e1b4b" stroke="#e9d5ff" stroke-width="2" />
+      <circle cx="157" cy="69" r="3.8" fill="#ffffff" /><circle cx="158" cy="69" r="1.8" fill="#0f172a" />
+      <circle cx="157" cy="81" r="3.8" fill="#ffffff" /><circle cx="158" cy="81" r="1.8" fill="#0f172a" />
+      <circle cx="152" cy="64" r="2.2" fill="#fda4af" /><circle cx="152" cy="86" r="2.2" fill="#fda4af" />
+    `;
+    antennae = `
+      <path d="M 163 67 Q 178 48 192 46" /><circle cx="192" cy="46" r="3.4" fill="#fde68a" stroke="none" />
+      <path d="M 163 83 Q 178 102 192 104" /><circle cx="192" cy="104" r="3.4" fill="#fde68a" stroke="none" />
+    `;
+    callouts = `
+      <ellipse cx="84" cy="75" rx="34" ry="29" />
+      <ellipse cx="125" cy="75" rx="19" ry="22" />
+      <circle cx="152" cy="75" r="17" />
+    `;
+  } else if (kind === 'firefly') {
+    wings = `
+      <g class="critter-wings">
+        <ellipse cx="102" cy="50" rx="28" ry="12" transform="rotate(-18 102 50)" fill="#c4b5fd" fill-opacity="0.42" stroke="#ede9fe" stroke-width="1.6" />
+        <ellipse cx="102" cy="100" rx="28" ry="12" transform="rotate(18 102 100)" fill="#c4b5fd" fill-opacity="0.42" stroke="#ede9fe" stroke-width="1.6" />
+      </g>
+    `;
+    legs =
+      legPair(114, 65, 85, -10, 29) +
+      legPair(126, 65, 85, 2, 31) +
+      legPair(138, 65, 85, 14, 28);
+    body = `
+      <ellipse class="body-seg" cx="82" cy="75" rx="30" ry="16" fill="#4c1d95" stroke="#d8b4fe" stroke-width="2" />
+      <ellipse class="glow-core" cx="68" cy="75" rx="17" ry="12" fill="#d9f99d" />
+      <ellipse class="body-seg" cx="126" cy="75" rx="17" ry="14" fill="#f59e0b" stroke="#fef3c7" stroke-width="2" />
+      <circle class="body-seg" cx="154" cy="75" r="13" fill="#3b0764" stroke="#e9d5ff" stroke-width="2" />
+      <circle cx="159" cy="70" r="3.6" fill="#ffffff" /><circle cx="160" cy="70" r="1.7" fill="#0f172a" />
+      <circle cx="159" cy="80" r="3.6" fill="#ffffff" /><circle cx="160" cy="80" r="1.7" fill="#0f172a" />
+    `;
+    antennae = `
+      <path d="M 164 67 Q 180 48 196 42" /><circle cx="196" cy="42" r="3.4" fill="#bef264" stroke="none" />
+      <path d="M 164 83 Q 180 102 196 108" /><circle cx="196" cy="108" r="3.4" fill="#bef264" stroke="none" />
+    `;
+    callouts = `
+      <ellipse cx="82" cy="75" rx="34" ry="20" />
+      <ellipse cx="126" cy="75" rx="21" ry="18" />
+      <circle cx="154" cy="75" r="17" />
+    `;
+  } else if (kind === 'spider') {
+    extra = `<line x1="82" y1="6" x2="82" y2="52" stroke="rgba(226, 232, 240, 0.55)" stroke-width="1.6" stroke-dasharray="4 3" />`;
+    legs =
+      legPair(116, 62, 88, -28, 38) +
+      legPair(126, 60, 90, -10, 42) +
+      legPair(136, 60, 90, 12, 42) +
+      legPair(145, 63, 87, 30, 36);
+    body = `
+      <ellipse class="body-seg" cx="84" cy="75" rx="33" ry="25" fill="#7c3aed" stroke="#e9d5ff" stroke-width="2.2" />
+      <path d="M 68 62 Q 82 75 68 88 M 82 56 Q 96 75 82 94" fill="none" stroke="#c4b5fd" stroke-width="2.5" stroke-linecap="round" />
+      <circle class="body-seg" cx="134" cy="75" r="20" fill="#5b21b6" stroke="#ddd6fe" stroke-width="2.2" />
+      <circle cx="145" cy="68" r="3.6" fill="#ffffff" /><circle cx="146" cy="68" r="1.6" fill="#0f172a" />
+      <circle cx="145" cy="82" r="3.6" fill="#ffffff" /><circle cx="146" cy="82" r="1.6" fill="#0f172a" />
+      <circle cx="150" cy="73" r="2.2" fill="#ffffff" /><circle cx="150" cy="77" r="2.2" fill="#ffffff" />
+    `;
+    callouts = `
+      <ellipse cx="84" cy="75" rx="37" ry="29" />
+      <circle cx="134" cy="75" r="24" />
+    `;
+  } else if (kind === 'centipede') {
+    const segs = 10;
+    for (let i = 0; i < segs; i++) {
+      const x = 162 - i * 13.5;
+      const y = 75 + Math.sin(i * 0.7) * 5;
+      legs += legPair(x, y - 9, y + 9, -4, 20);
+      body += `<ellipse class="body-seg" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" rx="9" ry="11" fill="${i % 2 === 0 ? '#f59e0b' : '#fb923c'}" stroke="#fef3c7" stroke-width="1.6" />`;
     }
+    body += `
+      <circle class="body-seg" cx="176" cy="75" r="12" fill="#ea580c" stroke="#fed7aa" stroke-width="2" />
+      <circle cx="181" cy="70" r="3.2" fill="#ffffff" /><circle cx="182" cy="70" r="1.5" fill="#0f172a" />
+      <circle cx="181" cy="80" r="3.2" fill="#ffffff" /><circle cx="182" cy="80" r="1.5" fill="#0f172a" />
+    `;
+    antennae = `
+      <path d="M 186 68 Q 198 54 210 50" /><circle cx="210" cy="50" r="3" fill="#fde68a" stroke="none" />
+      <path d="M 186 82 Q 198 96 210 100" /><circle cx="210" cy="100" r="3" fill="#fde68a" stroke="none" />
+    `;
+    callouts = `<rect x="34" y="54" width="156" height="42" rx="20" />`;
+  } else if (kind === 'pillbug') {
+    const pairs = Math.max(7, Math.min(8, Math.round(cr.legs / 2)));
+    for (let i = 0; i < pairs; i++) {
+      const x = 62 + i * (94 / Math.max(1, pairs - 1));
+      legs += legPair(x, 54, 96, -3, 22);
+    }
+    body = `
+      <ellipse class="body-seg" cx="110" cy="75" rx="64" ry="27" fill="#64748b" stroke="#cbd5e1" stroke-width="2.2" />
+      ${[1, 2, 3, 4, 5, 6]
+        .map(
+          (i) =>
+            `<path d="M ${58 + i * 16} 50 Q ${63 + i * 16} 75 ${58 + i * 16} 100" fill="none" stroke="#1e293b" stroke-opacity="0.55" stroke-width="2.5" />`,
+        )
+        .join('')}
+      <circle cx="164" cy="69" r="3.2" fill="#ffffff" /><circle cx="165" cy="69" r="1.5" fill="#0f172a" />
+      <circle cx="164" cy="81" r="3.2" fill="#ffffff" /><circle cx="165" cy="81" r="1.5" fill="#0f172a" />
+    `;
+    antennae = `
+      <path d="M 172 68 Q 186 54 198 52" /><circle cx="198" cy="52" r="2.8" fill="#e2e8f0" stroke="none" />
+      <path d="M 172 82 Q 186 96 198 98" /><circle cx="198" cy="98" r="2.8" fill="#e2e8f0" stroke="none" />
+    `;
+    callouts = `<ellipse cx="110" cy="75" rx="68" ry="31" />`;
+  } else if (kind === 'snail') {
+    body = `
+      <path class="body-seg" d="M 52 96 Q 112 104 176 90 Q 186 84 178 76 Q 158 70 132 76 L 56 84 Z" fill="#f9a8d4" stroke="#fce7f3" stroke-width="2" />
+      <circle class="body-seg" cx="102" cy="68" r="28" fill="#c084fc" stroke="#f5d0fe" stroke-width="2.5" />
+      <path d="M 102 68 m -16 0 a 16 16 0 1 0 32 0 a 12 12 0 1 0 -24 0 a 7 7 0 1 0 14 0" fill="none" stroke="#3b0764" stroke-width="2.4" />
+    `;
+    antennae = `
+      <path d="M 172 78 L 188 56" /><circle cx="188" cy="56" r="4" fill="#ffffff" stroke="none" /><circle cx="189" cy="56" r="1.8" fill="#0f172a" stroke="none" />
+      <path d="M 176 82 L 194 64" /><circle cx="194" cy="64" r="4" fill="#ffffff" stroke="none" /><circle cx="195" cy="64" r="1.8" fill="#0f172a" stroke="none" />
+    `;
+    callouts = `<ellipse cx="116" cy="78" rx="68" ry="34" />`;
+  } else {
+    // Bumblebee / generic 6-leg insect
+    wings = `
+      <g class="critter-wings">
+        <ellipse cx="112" cy="48" rx="22" ry="13" transform="rotate(-16 112 48)" fill="#e0f2fe" fill-opacity="0.58" stroke="#bae6fd" stroke-width="1.8" />
+        <ellipse cx="112" cy="102" rx="22" ry="13" transform="rotate(16 112 102)" fill="#e0f2fe" fill-opacity="0.58" stroke="#bae6fd" stroke-width="1.8" />
+      </g>
+    `;
+    legs =
+      legPair(114, 64, 86, -10, 29) +
+      legPair(126, 64, 86, 2, 31) +
+      legPair(138, 64, 86, 14, 28);
+    body = `
+      <ellipse class="body-seg" cx="84" cy="75" rx="28" ry="18" fill="#facc15" stroke="#fef9c3" stroke-width="2" />
+      <path d="M 72 60 v 30 M 86 58 v 34 M 98 61 v 28" stroke="#1e1033" stroke-width="5" />
+      <ellipse class="body-seg" cx="126" cy="75" rx="17" ry="15" fill="#eab308" stroke="#fef9c3" stroke-width="2" />
+      <circle class="body-seg" cx="154" cy="75" r="13" fill="#1e1033" stroke="#fde68a" stroke-width="2" />
+      <circle cx="159" cy="70" r="3.4" fill="#ffffff" /><circle cx="160" cy="70" r="1.6" fill="#0f172a" />
+      <circle cx="159" cy="80" r="3.4" fill="#ffffff" /><circle cx="160" cy="80" r="1.6" fill="#0f172a" />
+    `;
+    antennae = `
+      <path d="M 164 67 Q 180 48 194 44" /><circle cx="194" cy="44" r="3.2" fill="#fde68a" stroke="none" />
+      <path d="M 164 83 Q 180 102 194 106" /><circle cx="194" cy="106" r="3.2" fill="#fde68a" stroke="none" />
+    `;
+    callouts = `
+      <ellipse cx="84" cy="75" rx="32" ry="22" />
+      <ellipse cx="126" cy="75" rx="21" ry="19" />
+      <circle cx="154" cy="75" r="17" />
+    `;
   }
+
   return `
-    <svg class="creature-sketch" viewBox="0 0 200 120" width="200" height="120" role="img" aria-label="${cr.name} sketch">
-      <g class="sketch-legs" fill="none" stroke="#e9d5ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">${legs}</g>
-      ${body}
-      ${head}
-      <g fill="none" stroke="#f9a8d4" stroke-width="2.5" stroke-linecap="round">${antennae}</g>
+    <svg class="creature-sketch critter-svg critter-${kind} ${litCls}" viewBox="0 0 240 150" width="240" height="150" role="img" aria-label="${cr.name}">
+      ${extra}
+      <g class="anatomy-callouts" fill="none" stroke="#fde047" stroke-width="2.4" stroke-dasharray="5 4">${callouts}</g>
+      <g class="sketch-legs" fill="none" stroke="#f5d0fe" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round">${legs}</g>
+      ${wings}
+      <g class="critter-body-parts">${body}</g>
+      <g class="critter-antennae" fill="none" stroke="#f9a8d4" stroke-width="2.8" stroke-linecap="round">${antennae}</g>
     </svg>
   `;
 }
@@ -209,7 +391,7 @@ export function mountArena4InsectDome(
   let grammarFeedback = '';
   let grammarTone: 'neutral' | 'good' | 'warn' = 'neutral';
 
-  // Step 2 — Phase A: Build-a-Bug, Phase B: Insect vs. Impostor bouncer
+  // Step 2 — Phase A: Build-a-Bug, Phase B: Snow-Dome Bug Catcher
   const placedParts = new Set<InsectSegment>();
   let thoraxLegs = 0;
   let antennaeCount = 0;
@@ -217,6 +399,9 @@ export function mountArena4InsectDome(
   let creatureIdx = 0;
   let admitted = 0;
   let bounced = 0;
+  const caughtCritters: CreatureScan[] = [];
+  let wrongGuessOnCritter = false;
+  let lastCatchOutcome: 'caught' | 'shooed' | null = null;
   let insectFeedback = '';
   let insectTone: 'neutral' | 'good' | 'warn' = 'neutral';
 
@@ -438,17 +623,37 @@ export function mountArena4InsectDome(
   };
 
   const renderDome = (): string => {
-    const fireflies = Array.from({ length: admitted }, (_, i) => {
-      const x = 56 + i * 24;
-      const y = 92 - (i % 2) * 18;
-      return `<circle class="dome-firefly" cx="${x}" cy="${y}" r="7" style="animation-delay:${i * 240}ms" />`;
-    }).join('');
-    const flakes = [28, 62, 98, 128].map((x, i) => `<circle cx="${x}" cy="${40 + (i % 2) * 22}" r="2" fill="#ffffff" fill-opacity="0.7" />`).join('');
+    const caughtBugs = caughtCritters
+      .map((bug, i) => {
+        const x = 48 + (i % 3) * 32 + (i >= 3 ? 14 : 0);
+        const y = 92 - (i % 2) * 24;
+        const fill = caughtBugAccent(bug);
+        return `
+          <g class="dome-caught-bug" style="animation-delay:${i * 220}ms" data-caught-id="${bug.id}">
+            <circle cx="${x}" cy="${y}" r="11" fill="${fill}" fill-opacity="0.24" />
+            <ellipse cx="${x - 5}" cy="${y - 4}" rx="4.5" ry="2.6" fill="#f8fafc" fill-opacity="0.72" />
+            <ellipse cx="${x + 5}" cy="${y - 4}" rx="4.5" ry="2.6" fill="#f8fafc" fill-opacity="0.72" />
+            <circle class="dome-firefly" cx="${x}" cy="${y}" r="5.5" style="fill:${fill};animation-delay:${i * 240}ms" />
+          </g>
+        `;
+      })
+      .join('');
+    const flakes = [
+      [44, 96, 2],
+      [60, 74, 1.8],
+      [82, 66, 2.2],
+      [104, 76, 1.8],
+      [118, 96, 2],
+    ]
+      .map(([x, y, r]) => `<circle class="dome-flake" cx="${x}" cy="${y}" r="${r}" fill="#ffffff" fill-opacity="0.72" />`)
+      .join('');
     return `
-      <svg class="snow-dome-svg" viewBox="0 0 160 150" width="160" height="150" role="img" aria-label="Snow-Dome: ${admitted} insects inside">
+      <svg class="snow-dome-svg ${lastCatchOutcome === 'caught' ? 'is-catching' : ''}" viewBox="0 0 160 150" width="160" height="150" role="img" aria-label="Snow-Dome: ${admitted} insects inside">
         <path d="M 14 118 A 66 66 0 0 1 146 118 Z" class="dome-glass" />
+        <path d="M 28 104 A 54 54 0 0 1 66 66" fill="none" stroke="rgba(255,255,255,0.42)" stroke-width="3" stroke-linecap="round" />
+        <ellipse cx="80" cy="116" rx="58" ry="8" fill="rgba(52, 211, 153, 0.25)" />
         ${flakes}
-        ${fireflies}
+        ${caughtBugs}
         <rect x="8" y="116" width="144" height="22" rx="8" class="dome-base" />
       </svg>
     `;
@@ -461,7 +666,7 @@ export function mountArena4InsectDome(
         <div class="studio-card center-stack" data-pk="s2-done">
           <div class="complete-emblem">${icon('check', 28)}</div>
           <h2>Certified Snow-Dome Entomologist</h2>
-          <p>You built a true 6-legged insect and bounced every sneaky impostor out of the Snow-Dome.</p>
+          <p>You built a true 6-legged insect, caught every real bug into the Snow-Dome, and shooed every sneaky impostor!</p>
           <button type="button" class="big-btn gold" data-goto-stage="3">
             ${icon('sparkle', 17)}
             <span>Enter Movement Break</span>
@@ -470,54 +675,68 @@ export function mountArena4InsectDome(
         </div>
       `;
     }
+    const kind = classifyCritter(cr);
+    const motion = critterMotionClass(kind);
+    const highlightAnatomy = wrongGuessOnCritter || pip.ladder.level >= 2;
+    const outcomeCls = lastCatchOutcome === 'caught' ? 'is-caught' : lastCatchOutcome === 'shooed' ? 'is-shooed' : '';
     const pips = bouncerRound
       .map((_, i) => `<span class="deck-pip ${i < creatureIdx || (i === creatureIdx && solved) ? 'is-done' : i === creatureIdx ? 'is-current' : ''}"></span>`)
       .join('');
     return `
-      <div class="studio-card bouncer-card" data-pk="s2-bouncer">
+      <div class="studio-card bouncer-card bug-catcher-card" data-pk="s2-bouncer">
         <div class="studio-head">
-          <h2>Insect vs. Impostor <span class="head-count tabular-num">${creatureIdx + 1}/${bouncerRound.length}</span></h2>
-          <p>Snow-Dome Bouncer: check the legs, body parts and antennae. Let real insects in — bounce the impostors!</p>
+          <h2>Snow-Dome Bug Catcher <span class="head-count tabular-num">${creatureIdx + 1}/${bouncerRound.length}</span></h2>
+          <p>Look closely at the critter! Catch true 6-leg insects into the Snow-Dome — shoo sneaky impostors away.</p>
         </div>
 
-        <div class="bouncer-grid">
+        <div class="bouncer-grid bug-catcher-grid">
           <div class="bouncer-dome-col">
             ${renderDome()}
             <div class="bouncer-tally tabular-num">
-              <span>${icon('snowflake', 13)} In the Dome <strong>${admitted}</strong></span>
-              <span>${icon('refresh', 13)} Bounced <strong>${bounced}</strong></span>
+              <span>${icon('snowflake', 13)} Caught in Dome <strong>${admitted}</strong></span>
+              <span>${icon('refresh', 13)} Shooed <strong>${bounced}</strong></span>
             </div>
             <div class="deck-track-pips bouncer-pips" aria-hidden="true">${pips}</div>
           </div>
 
           <div class="bouncer-main-col">
-            <div class="creature-scan-card bouncer-creature glide-in ${solved ? 'is-solved' : ''}" data-pk="cr-${creatureIdx}">
+            <div class="critter-viewport bouncer-creature glide-in ${solved ? 'is-solved' : ''} ${outcomeCls} ${highlightAnatomy ? 'has-pip-spotlight' : ''}" data-pk="cr-${creatureIdx}">
               ${solveBurst()}
-              <div class="creature-portrait">${renderCreatureSvg(cr)}</div>
-              <h4>${cr.name}</h4>
-              <div class="creature-habitat">Found in: ${cr.habitat}</div>
-              <div class="creature-stats tabular-num ${pip.ladder.level >= 2 ? 'is-pip-lit' : ''}">
-                <span class="stat-pill">Body Parts: <strong>${cr.bodyParts}</strong></span>
-                <span class="stat-pill">Legs: <strong>${cr.legs}</strong></span>
-                <span class="stat-pill">Antennae: <strong>${cr.antennae}</strong></span>
+              <div class="catcher-net-burst" aria-hidden="true">
+                <svg viewBox="0 0 120 120" width="96" height="96">
+                  <circle cx="64" cy="48" r="28" fill="rgba(253, 224, 71, 0.16)" stroke="#fde68a" stroke-width="3.5" stroke-dasharray="6 4" />
+                  <line x1="42" y1="68" x2="14" y2="106" stroke="#f5d0fe" stroke-width="5" stroke-linecap="round" />
+                </svg>
+              </div>
+              <div class="critter-stage-sky" aria-hidden="true">
+                <span class="stage-star s1"></span><span class="stage-star s2"></span><span class="stage-star s3"></span>
+              </div>
+              <div class="creature-portrait">
+                <div class="critter-mover ${motion}">${renderCritterSvg(cr, highlightAnatomy)}</div>
+              </div>
+              <div class="critter-nameplate">
+                <h4>${cr.name}</h4>
+                <span class="creature-habitat">${cr.habitat}</span>
               </div>
             </div>
+
+            <div class="lever-row bouncer-row">
+              <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="in">
+                <strong>${icon('snowflake', 16)} Catch into Dome</strong>
+                <small>True 6-leg insect</small>
+              </button>
+              <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="out">
+                <strong>${icon('refresh', 16)} Shoo Impostor</strong>
+                <small>Bounce away!</small>
+              </button>
+            </div>
+
             ${renderPipStrip({
-              message: insectFeedback || 'Scientist rule: 3 body parts + 6 legs + 2 antennae = True Insect.',
+              message: insectFeedback || 'Count the body parts, legs, and antennae right on the critter!',
               tone: insectTone,
               ladder: pip.ladder,
               hints: creatureHints(cr),
             })}
-            <div class="lever-row bouncer-row">
-              <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="in">
-                <strong>${icon('snowflake', 16)} LET IN</strong>
-                <small>Into the Snow-Dome</small>
-              </button>
-              <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="out">
-                <strong>${icon('refresh', 16)} BOUNCE</strong>
-                <small>Impostor out!</small>
-              </button>
-            </div>
           </div>
         </div>
       </div>
@@ -613,7 +832,7 @@ export function mountArena4InsectDome(
     const s3 = isStage3Done();
     const steps: FocusStepSpec[] = [
       { id: '1', label: 'Grammar Block-Bridge', done: s1, unlocked: true },
-      { id: '2', label: 'Insect Builder & Bouncer', done: s2, unlocked: s1 },
+      { id: '2', label: 'Insect Lab & Bug Catcher', done: s2, unlocked: s1 },
       { id: '3', label: 'Movement Break Wheel', done: s3, unlocked: s1 && s2 },
     ];
 
@@ -790,7 +1009,7 @@ export function mountArena4InsectDome(
     if (!checkInsectComplete()) render();
   });
 
-  // Phase B — Insect vs. Impostor bouncer
+  // Phase B — Snow-Dome Bug Catcher (Catch into Dome / Shoo Impostor)
   kit.on('click', '[data-bounce-ans]', (btn) => {
     const cr = bouncerRound[creatureIdx];
     if (!cr || kit.beat.busy) return;
@@ -798,13 +1017,22 @@ export function mountArena4InsectDome(
     if (letIn === cr.isInsect) {
       pip.ladder.hideBubble();
       sfx.playGoldenCrit();
-      ctx.awardGems(12, `Bouncer: ${cr.name}`);
+      ctx.awardGems(12, `Bug Catcher: ${cr.name}`);
       insectTone = 'good';
       insectFeedback = cr.fact;
-      if (letIn) admitted++;
-      else bounced++;
+      wrongGuessOnCritter = false;
+      if (letIn) {
+        admitted++;
+        caughtCritters.push(cr);
+        lastCatchOutcome = 'caught';
+      } else {
+        bounced++;
+        lastCatchOutcome = 'shooed';
+      }
       solveWithBeat(() => {
         creatureIdx++;
+        lastCatchOutcome = null;
+        wrongGuessOnCritter = false;
         if (creatureIdx >= bouncerRound.length) {
           const alreadyDone = isStage2Done();
           ctx.updateState((s) => ({
@@ -825,10 +1053,11 @@ export function mountArena4InsectDome(
       });
     } else {
       sfx.playSoftBoing();
-      insectTone = 'warn';
-      insectFeedback = `${cr.name}: ${cr.bodyParts} body parts, ${cr.legs} legs, ${cr.antennae} antennae. A true insect needs exactly 3, 6 and 2 — check each one!`;
+      wrongGuessOnCritter = true;
+      insectTone = 'neutral';
+      insectFeedback = 'Pip spotlighted the legs and body parts! Count them closely — a true insect has 3 body parts, 6 legs, and 2 antennae.';
       pip.ladder.recordMiss();
-      slipWithBeat('.bouncer-row');
+      slipWithBeat('.critter-viewport');
     }
   });
 

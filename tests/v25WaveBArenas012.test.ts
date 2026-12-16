@@ -178,7 +178,7 @@ describe('v2.5 Wave B — Arenas 0/1/2 juice: Hear pill, progress tracks, partic
 
     for (let i = 0; i < A2.readClocks.length; i++) {
       const ch = A2.readClocks[i];
-      for (const c of clockTime(ch.hour, ch.minute)) {
+      for (const c of clockTime(ch.hour, ch.minute).replace(':', '')) {
         h.host.querySelector<HTMLButtonElement>(`.touch-keypad [data-key="${c}"]`)!.click();
       }
       h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();

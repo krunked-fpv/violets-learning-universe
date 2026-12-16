@@ -508,6 +508,11 @@ describe('v3.0 Pillar 1 — Arena 2 Automatic Colon', () => {
     };
 
     const arena = mountArena2ClockMarket(host, ctx);
+    // Zero redundant on-screen ':' button on Arena 2 TouchKeypad
+    expect(host.querySelector('.touch-keypad [data-key=":"]')).toBeNull();
+    expect(host.querySelector('.touch-keypad .kp-colon')).toBeNull();
+    expect(host.querySelectorAll('.touch-keypad .kp-btn')).toHaveLength(12);
+    expect(host.querySelector('.touch-keypad .kp-submit-btn')?.textContent).toContain('Check Time');
     const headText = host.querySelector('.studio-head')?.textContent ?? '';
     expect(headText).toContain(TIME_ENTRY_PLACEHOLDER);
     // Zero live readClocks answers spoiled in helper text

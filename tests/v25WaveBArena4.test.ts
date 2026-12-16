@@ -214,10 +214,11 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
     expect(h.host.querySelector('.bug-antennae')).not.toBeNull();
     expect(h.getState().gems).toBe(createDefaultState().gems + 20);
 
-    // The finished bug glows, then the Insect vs. Impostor bouncer glides in
+    // The finished bug glows, then the animated Snow-Dome Bug Catcher glides in
     settle(800);
-    expect(h.host.textContent).toContain('Insect vs. Impostor');
+    expect(h.host.textContent).toContain('Snow-Dome Bug Catcher');
     expect(h.host.querySelectorAll('[data-bounce-ans]')).toHaveLength(2);
+    expect(h.host.querySelector('.creature-stats')).toBeNull();
     mounted.destroy?.();
   });
 
@@ -279,7 +280,7 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
     mounted.destroy?.();
   });
 
-  it('Insect vs. Impostor: 4 shuffled cards, wrong verdicts bounce back, finishing certifies the Entomologist', () => {
+  it('Snow-Dome Bug Catcher: zero pre-guess stat spoilers, anatomy spotlight only after wrong guess, catch/shoo completes cleanly', () => {
     const h = harness(withArena4({ grammarDone: true }));
     const mounted = mountArena4InsectDome(h.host, h.ctx);
     for (const seg of ['head', 'thorax', 'abdomen', 'thorax', 'head']) {
@@ -292,18 +293,27 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
       const name = h.host.querySelector('.bouncer-creature h4')!.textContent!.trim();
       const cr = A4.creatures.find((c) => c.name === name)!;
       seen.push(cr.id);
-      // Stat pills print the evidence; the sketch draws countable legs
-      expect(h.host.querySelector('.creature-stats')!.textContent).toContain(`Legs: ${cr.legs}`);
-      expect(h.host.querySelector('.creature-stats')!.textContent).toContain(`Antennae: ${cr.antennae}`);
+      // Zero pre-guess stat-spoiler pills anywhere in the Bug Catcher DOM
+      expect(h.host.querySelector('.creature-stats')).toBeNull();
+      expect(h.host.querySelector('.stat-pill')).toBeNull();
+      expect(h.host.textContent).not.toMatch(/Legs:\s*\d+/);
+      expect(h.host.textContent).not.toMatch(/Body Parts:\s*\d+/);
+      expect(h.host.textContent).not.toMatch(/Antennae:\s*\d+/);
+      // Animated vector critter draws countable legs and does NOT light anatomy spotlight before a guess
       expect(h.host.querySelectorAll('.creature-sketch .sketch-legs polyline').length).toBeGreaterThan(0);
-      // Neutral verdict buttons
+      expect(h.host.querySelector('.critter-svg')!.classList.contains('is-anatomy-lit')).toBe(false);
+      // Neutral Catch into Dome / Shoo Impostor verdict buttons
       const btns = Array.from(h.host.querySelectorAll<HTMLButtonElement>('[data-bounce-ans]'));
       expect(new Set(btns.map((b) => b.className)).size).toBe(1);
+      expect(btns[0].textContent).toContain('Catch into Dome');
+      expect(btns[1].textContent).toContain('Shoo Impostor');
       if (i === 0) {
         h.host.querySelector<HTMLButtonElement>(`[data-bounce-ans="${cr.isInsect ? 'out' : 'in'}"]`)!.click();
         expect(h.host.querySelector('.bouncer-creature h4')!.textContent!.trim()).toBe(name);
-        expect(h.host.querySelector('.pip-strip')!.className).toContain('tone-warn');
+        // Only AFTER a wrong guess does Pip spotlight the critter's legs/body parts (without spoiling the verdict)
+        expect(h.host.querySelector('.critter-svg')!.classList.contains('is-anatomy-lit')).toBe(true);
         expect(h.host.querySelector('.pip-strip')!.textContent).not.toMatch(/\bnot an insect\b|\bis an insect\b/i);
+        expect(h.host.querySelector('.pip-strip')!.textContent).not.toMatch(/Legs:\s*\d+|Body Parts:\s*\d+/);
         settle(500);
       }
       h.host.querySelector<HTMLButtonElement>(`[data-bounce-ans="${cr.isInsect ? 'in' : 'out'}"]`)!.click();

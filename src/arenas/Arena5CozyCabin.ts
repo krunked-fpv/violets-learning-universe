@@ -5,7 +5,7 @@ import { icon, petPortrait, type IconName } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import type { ReadingPassage } from '../weeks/types';
 import { findClueSentence, readingHints, splitSentences, wrongChoiceToClose } from './pipHints';
-import { BEAT_MS, createStudio, replayClass } from './studioKit';
+import { BEAT_MS, createStudio, replayClass, solveBurst } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -71,8 +71,80 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function highlightQuotes(text: string): string {
-  return text.replace(/"([^"]+)"/g, `<span class="quote-highlight">&ldquo;$1&rdquo;</span>`);
+type StorySceneTheme = 'soccer' | 'skating';
+
+function getStorySceneTheme(pas: ReadingPassage, idx: number): StorySceneTheme {
+  const hint = `${pas.id} ${pas.title}`.toLowerCase();
+  if (hint.includes('skate') || hint.includes('ice')) return 'skating';
+  if (hint.includes('soccer') || hint.includes('pass')) return 'soccer';
+  return idx % 2 === 0 ? 'soccer' : 'skating';
+}
+
+function renderStoryPropsSvg(theme: StorySceneTheme): string {
+  if (theme === 'soccer') {
+    return `
+      <svg class="stage-props-svg props-soccer" viewBox="0 0 150 96" width="140" height="90" aria-hidden="true">
+        <rect x="6" y="68" width="138" height="22" rx="10" fill="rgba(52, 211, 153, 0.24)" stroke="rgba(110, 231, 183, 0.45)" stroke-width="1.5" />
+        <line x1="22" y1="79" x2="128" y2="79" stroke="rgba(255,255,255,0.22)" stroke-width="1.5" stroke-dasharray="6 5" />
+        <g class="prop-goal">
+          <path d="M 88 26 H 136 V 72 H 88 Z" fill="rgba(255,255,255,0.08)" stroke="#e9d5ff" stroke-width="3" stroke-linejoin="round" />
+          <path d="M 100 26 V 72 M 112 26 V 72 M 124 26 V 72 M 88 41 H 136 M 88 56 H 136" stroke="rgba(233, 213, 255, 0.34)" stroke-width="1.3" />
+        </g>
+        <g class="prop-hero-piece prop-ball">
+          <circle cx="42" cy="64" r="15" fill="#f8fafc" stroke="#312e81" stroke-width="2.2" />
+          <polygon points="42,55 48,60 46,68 38,68 36,60" fill="#4c1d95" />
+          <path d="M 42 55 L 42 49 M 48 60 L 55 58 M 36 60 L 29 58 M 46 68 L 51 74 M 38 68 L 33 74" stroke="#4c1d95" stroke-width="1.6" />
+          <circle cx="37" cy="58" r="2.5" fill="#fde047" fill-opacity="0.7" />
+        </g>
+      </svg>
+    `;
+  }
+  return `
+    <svg class="stage-props-svg props-skating" viewBox="0 0 150 96" width="140" height="90" aria-hidden="true">
+      <ellipse cx="76" cy="76" rx="68" ry="15" fill="rgba(125, 211, 252, 0.24)" stroke="rgba(186, 230, 253, 0.58)" stroke-width="1.8" />
+      <path d="M 28 76 Q 58 66 94 76 T 132 72" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.6" stroke-dasharray="5 4" />
+      <g class="prop-cone">
+        <polygon points="116,32 103,72 129,72" fill="#f472b6" stroke="#fbcfe8" stroke-width="2" stroke-linejoin="round" />
+        <line x1="108" y1="56" x2="124" y2="56" stroke="#ffffff" stroke-width="3" />
+        <circle cx="116" cy="27" r="4" fill="#fde047" />
+      </g>
+      <g class="prop-hero-piece prop-skate">
+        <path d="M 28 34 H 46 V 52 C 46 57 54 57 62 59 C 68 60 70 64 68 68 H 26 Z" fill="#c084fc" stroke="#f5d0fe" stroke-width="2" stroke-linejoin="round" />
+        <line x1="22" y1="74" x2="72" y2="74" stroke="#e0f2fe" stroke-width="3.2" stroke-linecap="round" />
+        <path d="M 33 68 V 74 M 58 68 V 74" stroke="#bae6fd" stroke-width="2.5" />
+        <path d="M 72 74 Q 78 74 79 69" fill="none" stroke="#e0f2fe" stroke-width="3" stroke-linecap="round" />
+        <circle cx="38" cy="45" r="2.2" fill="#fde047" /><circle cx="44" cy="49" r="2" fill="#fde047" />
+      </g>
+    </svg>
+  `;
+}
+
+function highlightQuoteCues(
+  text: string,
+  activeQuoteKey: string | null,
+  counter: { idx: number },
+  passageIdx: number,
+): string {
+  const parts: string[] = [];
+  const re = /"([^"]+)"/g;
+  let last = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    if (match.index > last) {
+      parts.push(escapeHtml(text.slice(last, match.index)));
+    }
+    const quote = match[1];
+    const cueKey = `${passageIdx}-${counter.idx++}`;
+    const isActive = activeQuoteKey === cueKey;
+    parts.push(
+      `<button type="button" class="quote-highlight quote-cue-btn ${isActive ? 'is-active-cue' : ''}" data-quote-cue="${cueKey}" data-quote-text="${escapeHtml(quote)}">&ldquo;${escapeHtml(quote)}&rdquo;</button>`,
+    );
+    last = re.lastIndex;
+  }
+  if (last < text.length) {
+    parts.push(escapeHtml(text.slice(last)));
+  }
+  return parts.join('');
 }
 
 /**
@@ -96,16 +168,20 @@ export function mountArena5CozyCabin(
 
   let activeStage: StageKey = !isStage1Done() ? '1' : !isStage2Done() ? '2' : !isStage3Done() ? '3' : '1';
 
-  // Step 1: Reading & Local Mic Sparkle Bar
+  // Step 1: Pip's Story Director & Optional Local Mic Sparkle Bar
   let passageIdx = 0;
   const answeredQuestions = new Set<string>();
   let readingFeedback = '';
   let readingTone: 'neutral' | 'good' | 'warn' = 'neutral';
+  let activeQuoteKey: string | null = null;
+  let stageReaction: 'idle' | 'quote' | 'celebrate' | 'nudge' = 'idle';
+  let stageBadge = 'SCENE READY';
+  let stageSpeech = 'Tap a glowing quote line in the story to hear Pip act it out — or direct the next beat!';
   let micActive = false;
   let micPending = false;
   let micRequestToken = 0;
   let destroyed = false;
-  let micStatus = 'Optional: Turn on Mic Sparkle Bar (100% local, never recorded).';
+  let micStatus = '100% local, never recorded';
   let micStream: MediaStream | null = null;
   let micAudioCtx: AudioContext | null = null;
   let micRaf: number | null = null;
@@ -146,16 +222,21 @@ export function mountArena5CozyCabin(
     const q = pipQuestion();
     return q ? `read-${passageIdx}-${q.id}` : null;
   };
-  /** Passage paragraph with the clue sentence softly lit (Hint 2). */
-  const renderParagraph = (pas: ReadingPassage, pIdx: number): string => {
+  /** Passage paragraph with interactive quote cues and optional clue sentence highlight (Hint 2). */
+  const renderParagraph = (pas: ReadingPassage, pIdx: number, counter: { idx: number }): string => {
     const q = pip.ladder.level >= 2 ? pipQuestion() : null;
     const clue = q ? findClueSentence(pas, q.id) : null;
     const para = pas.paragraphs[pIdx];
-    if (!clue || clue.paragraph !== pIdx) return `<p>${highlightQuotes(para)}</p>`;
-    const marked = splitSentences(para)
-      .map((sentence, i) => (i === clue.sentence ? `\u0001${sentence}\u0002` : sentence))
+    if (!clue || clue.paragraph !== pIdx) {
+      return `<p>${highlightQuoteCues(para, activeQuoteKey, counter, passageIdx)}</p>`;
+    }
+    const rendered = splitSentences(para)
+      .map((sentence, i) => {
+        const html = highlightQuoteCues(sentence, activeQuoteKey, counter, passageIdx);
+        return i === clue.sentence ? `<mark class="pip-clue-sentence">${html}</mark>` : html;
+      })
       .join(' ');
-    return `<p>${highlightQuotes(marked).replace('\u0001', '<mark class="pip-clue-sentence">').replace('\u0002', '</mark>')}</p>`;
+    return `<p>${rendered}</p>`;
   };
   window.addEventListener('pointerup', onWindowPointerUp);
   window.addEventListener('pointercancel', onWindowPointerUp);
@@ -283,92 +364,176 @@ export function mountArena5CozyCabin(
     const activePetId = ctx.getState().activePetId;
     const petSpec = ctx.cartridge.pets.find((pet) => pet.id === activePetId) ?? ctx.cartridge.pets[0];
     const canAdvance = isStage1Done();
+    const allQuestions = data.passages.flatMap((pas, sIdx) =>
+      pas.questions.map((q) => ({ q, sIdx, title: pas.title })),
+    );
+    const totalBeats = allQuestions.length;
+    const sceneTheme = getStorySceneTheme(p, passageIdx);
+
+    // Current single Scene Director Beat (keeps solved beat visible during calm celebration beat)
+    const activeBeat =
+      (solvingQuestion ? p.questions.find((q) => q.id === solvingQuestion) : null) ??
+      p.questions.find((q) => !answeredQuestions.has(q.id)) ??
+      null;
+    const activeGlobalIdx = activeBeat ? allQuestions.findIndex((entry) => entry.q.id === activeBeat.id) : -1;
+    const unfinishedStoryIdx = data.passages.findIndex((pas) =>
+      pas.questions.some((q) => !answeredQuestions.has(q.id)),
+    );
+    const displayedBeatNum = Math.min(
+      totalBeats,
+      activeGlobalIdx >= 0 ? activeGlobalIdx + 1 : answeredQuestions.size || 1,
+    );
+    const quoteCounter = { idx: 0 };
+    const takeLetters = ['A', 'B', 'C', 'D'];
 
     return `
-      <div class="studio-card" data-pk="s1-reading">
+      <div class="studio-card story-director-card" data-pk="s1-reading">
         <div class="studio-head reading-head">
-          <div>
-          <h2>Live-Pet Reading Stage <span class="head-count tabular-num">${passageIdx + 1}/${data.passages.length}</span></h2>
-          <p>Read aloud with expressive voices inside the highlighted <span class="quote-highlight">&ldquo;quotation marks&rdquo;</span>.</p>
+          <div class="director-title-col">
+            <h2>Pip's Story Director <span class="head-count tabular-num">${displayedBeatNum}/${totalBeats}</span></h2>
+            <p>Tap any glowing <span class="quote-highlight">&ldquo;quote cue&rdquo;</span> to act it out, then direct each story beat!</p>
           </div>
-        <div class="passage-tabs" role="tablist" aria-label="Stories">
-          ${data.passages
-            .map(
-              (pas, idx) => `
-            <button type="button" class="pill-btn ${idx === passageIdx ? 'primary' : 'secondary'}" data-passage="${idx}">
-              ${icon('book', 14)}
-              <span>Story ${idx + 1}: ${pas.title}</span>
-            </button>
-          `,
-            )
-            .join('')}
-        </div>
-        </div>
 
-        <div class="reading-split">
-        <div class="reading-left">
-        <div class="reading-pet-bar">
-          <div class="reading-pet-avatar" data-role="reading-pet" style="--pet-accent:${petSpec.accentColor};">
-            ${petPortrait(petSpec.id, 36)}
-          </div>
-          <div class="mic-bar-info">
-            <div class="mic-status-row">
-              <strong>${petSpec.name} the ${petSpec.species} is listening</strong>
+          <div class="director-head-controls">
+            <div class="passage-tabs" role="tablist" aria-label="Stories">
+              ${data.passages
+                .map((pas, idx) => {
+                  const storyDone = pas.questions.every((q) => answeredQuestions.has(q.id));
+                  return `
+                    <button type="button" class="pill-btn ${idx === passageIdx ? 'primary' : 'secondary'}" data-passage="${idx}">
+                      ${storyDone ? icon('check', 14) : icon('book', 14)}
+                      <span>Story ${idx + 1}: ${pas.title}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+
+            <div class="reading-pet-bar director-mic-strip" title="${escapeHtml(micStatus)}">
               <button type="button" class="pill-btn ${micActive || micPending ? 'gold' : 'secondary'}" data-action="toggle-mic">
-                ${icon('mic', 15)}
-                <span>${micPending ? 'Cancel Mic' : micActive ? 'Stop Mic Bar' : 'Mic Sparkle Bar'}</span>
+                ${icon('mic', 14)}
+                <span>${micPending ? 'Cancel Mic' : micActive ? 'Mic Live' : 'Mic Sparkle Bar'}</span>
               </button>
+              <div class="mic-meter" aria-hidden="true"><div class="mic-meter-fill" data-role="mic-bar-fill" style="width:${micActive ? 16 : 0}%"></div></div>
+              <small class="muted-note">${escapeHtml(micStatus)}</small>
             </div>
-            <div class="mic-meter"><div class="mic-meter-fill" data-role="mic-bar-fill" style="width:${micActive ? 12 : 0}%"></div></div>
-            <small class="muted-note">${micStatus}</small>
           </div>
         </div>
 
-        <article class="passage-box glide-in" data-pk="passage-${passageIdx}">
-          <h4>${p.title}</h4>
-          ${p.paragraphs.map((_para, pIdx) => renderParagraph(p, pIdx)).join('')}
-        </article>
+        <div class="director-clapboard" role="progressbar" aria-label="Scene Director Beats" aria-valuemin="0" aria-valuemax="${totalBeats}" aria-valuenow="${answeredQuestions.size}">
+          <span class="clapboard-stripes" aria-hidden="true"></span>
+          <span class="clapboard-label">DIRECTOR BEATS</span>
+          <div class="clapboard-pips">
+            ${allQuestions
+              .map((entry, idx) => {
+                const isDone = answeredQuestions.has(entry.q.id);
+                const isCur = activeBeat?.id === entry.q.id;
+                return `<span class="clapboard-pip ${isDone ? 'is-done' : isCur ? 'is-current' : ''}" title="Beat ${idx + 1}: ${escapeHtml(entry.title)}"></span>`;
+              })
+              .join('')}
+          </div>
+          <span class="clapboard-count tabular-num">${answeredQuestions.size}/${totalBeats}</span>
         </div>
 
-        <div class="reading-right">
-        <div class="comp-questions">
-          ${p.questions
-            .map(
-              (q) => `
-            <div class="comp-q-card ${answeredQuestions.has(q.id) ? 'done' : ''} ${solvingQuestion === q.id ? 'is-solved' : ''}" data-pk="q-${q.id}">
-              <div class="comp-q-prompt">
-                ${answeredQuestions.has(q.id) ? icon('check', 15, 'icon-mint') : icon('sparkle', 14, 'icon-amethyst')}
-                <span>${q.prompt}</span>
+        <div class="reading-split director-split">
+          <div class="reading-left">
+            <article class="passage-box director-script-box glide-in" data-pk="passage-${passageIdx}">
+              <div class="script-head-row">
+                <h4>${p.title}</h4>
+                <span class="script-cue-tip">${icon('sparkle', 13)} Tap quotes for stage cues</span>
               </div>
-              <div class="comp-choices">
-                ${q.choices
-                  .map(
-                    (c, ci) => `
-                  <button type="button" class="comp-choice-btn ${closedChoice?.qId === q.id && closedChoice.idx === ci ? 'is-pip-closed' : ''}" data-q-id="${q.id}" data-choice="${ci}" ${closedChoice?.qId === q.id && closedChoice.idx === ci ? 'disabled' : ''}>${c}</button>
-                `,
-                  )
-                  .join('')}
+              ${p.paragraphs.map((_para, pIdx) => renderParagraph(p, pIdx, quoteCounter)).join('')}
+            </article>
+          </div>
+
+          <div class="reading-right">
+            <section class="story-stage scene-${sceneTheme} reaction-${stageReaction} ${stageReaction === 'celebrate' ? 'is-solved' : ''}" data-scene="${sceneTheme}" data-reaction="${stageReaction}" aria-live="polite">
+              ${solveBurst()}
+              <div class="stage-actors">
+                <div class="stage-pip-actor">
+                  <div class="reading-pet-avatar stage-actor-avatar" data-role="reading-pet" style="--pet-accent:#f9a8d4;">
+                    ${petPortrait('pip', 42)}
+                  </div>
+                  <span class="stage-actor-tag">Pip</span>
+                </div>
+                ${
+                  petSpec.id !== 'pip'
+                    ? `<div class="stage-costar" title="${escapeHtml(petSpec.name)} the ${escapeHtml(petSpec.species)}">${petPortrait(petSpec.id, 28)}</div>`
+                    : ''
+                }
+                ${renderStoryPropsSvg(sceneTheme)}
               </div>
+              <div class="stage-speech-bubble" data-role="stage-speech">
+                <span class="stage-speech-badge">${escapeHtml(stageBadge)}</span>
+                <p class="stage-speech-text">${escapeHtml(stageSpeech)}</p>
+              </div>
+            </section>
+
+            <div class="comp-questions director-beat-wrap">
+              ${
+                activeBeat
+                  ? `
+                <div class="comp-q-card director-beat-card glide-in ${answeredQuestions.has(activeBeat.id) ? 'done' : ''} ${solvingQuestion === activeBeat.id ? 'is-solved' : ''}" data-pk="q-${activeBeat.id}">
+                  <div class="director-beat-kicker tabular-num">
+                    <span>${icon('sparkle', 13)} BEAT ${activeGlobalIdx + 1} OF ${totalBeats}</span>
+                    <span>${escapeHtml(p.title)}</span>
+                  </div>
+                  <div class="comp-q-prompt">
+                    ${answeredQuestions.has(activeBeat.id) ? icon('check', 16, 'icon-mint') : icon('play', 14, 'icon-amethyst')}
+                    <span>${activeBeat.prompt}</span>
+                  </div>
+                  <div class="comp-choices director-action-cards">
+                    ${activeBeat.choices
+                      .map(
+                        (c, ci) => `
+                      <button type="button" class="comp-choice-btn director-action-card ${closedChoice?.qId === activeBeat.id && closedChoice.idx === ci ? 'is-pip-closed' : ''}" data-q-id="${activeBeat.id}" data-choice="${ci}" ${closedChoice?.qId === activeBeat.id && closedChoice.idx === ci ? 'disabled' : ''}>
+                        <span class="action-card-badge" aria-hidden="true">${takeLetters[ci] ?? ci + 1}</span>
+                        <span class="action-card-copy">${c}</span>
+                      </button>
+                    `,
+                      )
+                      .join('')}
+                  </div>
+                </div>
+              `
+                  : unfinishedStoryIdx >= 0
+                    ? `
+                <div class="comp-q-card director-beat-card director-story-done done" data-pk="story-done-${passageIdx}">
+                  <div class="comp-q-prompt">${icon('check', 16, 'icon-mint')} <span>${escapeHtml(p.title)} beats complete!</span></div>
+                  <p class="muted-note">Tap any quote to replay it, or hop to Story ${unfinishedStoryIdx + 1} to direct the next scene.</p>
+                  <button type="button" class="big-btn gold" data-passage="${unfinishedStoryIdx}">
+                    ${icon('play', 15)}
+                    <span>Direct Story ${unfinishedStoryIdx + 1}: ${escapeHtml(data.passages[unfinishedStoryIdx].title)}</span>
+                  </button>
+                </div>
+              `
+                    : `
+                <div class="comp-q-card director-beat-card director-story-done done" data-pk="all-beats-done">
+                  <div class="comp-q-prompt">${icon('starFilled', 16, 'icon-gold')} <span>All ${totalBeats} Story Director Beats Complete!</span></div>
+                  <p class="muted-note">Bravo, Director! Replay any glowing quote or step into the Writing Studio.</p>
+                  <button type="button" class="big-btn gold" data-goto-stage="2">
+                    ${icon('chevronRight', 16)}
+                    <span>Continue to Writing Studio</span>
+                  </button>
+                </div>
+              `
+              }
             </div>
-          `,
-            )
-            .join('')}
-        </div>
-        </div>
+          </div>
         </div>
 
         <div class="stage-footer reading-footer">
           ${renderPipStrip({
-            message: readingFeedback || 'Answer all 4 questions across both stories to unlock Writing Studio.',
+            message: readingFeedback || `Direct all ${totalBeats} story beats across both stories to unlock Writing Studio.`,
             tone: readingTone,
             ladder: pip.ladder,
             hints: pipQuestion() ? readingHints() : null,
             extraClass: 'footer-feedback',
           })}
-          <span class="tabular-num">Mastered: <strong>${answeredQuestions.size} / 4</strong></span>
+          <span class="tabular-num">Beats: <strong>${answeredQuestions.size} / ${totalBeats}</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
-            <span>${canAdvance ? 'Continue to Writing Studio' : 'Answer all 4 questions to unlock'}</span>
+            <span>${canAdvance ? 'Continue to Writing Studio' : `Direct all ${totalBeats} beats to unlock`}</span>
           </button>
         </div>
       </div>
@@ -528,7 +693,7 @@ export function mountArena5CozyCabin(
     const s2 = isStage2Done();
     const s3 = isStage3Done();
     const steps: FocusStepSpec[] = [
-      { id: '1', label: 'Live-Pet Reading Stage', done: s1, unlocked: true },
+      { id: '1', label: 'Story Director', done: s1, unlocked: true },
       { id: '2', label: 'Opinion & Narrative', done: s2, unlocked: s1 },
       { id: '3', label: 'Live 3D Voxel Easel', done: s3, unlocked: s1 && s2 },
     ];
@@ -581,8 +746,26 @@ export function mountArena5CozyCabin(
     const next = Number(btn.dataset.passage);
     if (next === passageIdx || kit.beat.busy) return;
     passageIdx = next;
+    activeQuoteKey = null;
+    stageReaction = 'idle';
+    stageBadge = 'SCENE READY';
+    stageSpeech = `Lights up on "${data.passages[next].title}"! Tap a glowing quote or direct the beat.`;
     sfx.playGlideIn();
     render();
+  });
+
+  // Interactive Quote Cues: tapping any highlighted quotation line makes Pip act it out live on stage!
+  kit.on('click', '[data-quote-cue]', (btn) => {
+    const quoteText = btn.dataset.quoteText || btn.textContent?.trim() || '';
+    const cueKey = btn.dataset.quoteCue || null;
+    if (!quoteText) return;
+    activeQuoteKey = cueKey;
+    stageReaction = 'quote';
+    stageBadge = 'STAGE CUE';
+    stageSpeech = `"${quoteText}"`;
+    sfx.playSparkle();
+    render();
+    replayClass(container.querySelector('.story-stage'), 'is-cue-pop');
   });
 
   kit.on('click', '[data-q-id]', (btn) => {
@@ -600,9 +783,12 @@ export function mountArena5CozyCabin(
       pip.ladder.hideBubble();
       sfx.playGoldenCrit();
       answeredQuestions.add(q.id);
-      ctx.awardGems(10, 'Reading Comprehension');
+      ctx.awardGems(10, 'Story Director Beat');
       readingTone = 'good';
-      readingFeedback = 'Spot-on reading detective work!';
+      readingFeedback = 'Action! Spot-on Story Director beat!';
+      stageReaction = 'celebrate';
+      stageBadge = 'GREAT TAKE!';
+      stageSpeech = 'Bravo, Director! That beat brought the whole scene to life!';
       solvingQuestion = q.id;
       const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
       kit.beat.run(BEAT_MS.advance, () => {
@@ -616,17 +802,43 @@ export function mountArena5CozyCabin(
               arena5: { ...s.dailyBoards.arena5, readingDone: true },
             },
           }));
-          if (!alreadyDone) ctx.awardBlocks(10, 'Live-Pet Reading Stage');
+          if (!alreadyDone) ctx.awardBlocks(10, "Pip's Story Director");
           const starRes = ctx.completeArena(5);
           if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
+          stageBadge = 'WRAP PARTY!';
+          stageSpeech = 'All 4 story beats directed! Writing Studio is unlocked!';
+        } else {
+          // Smoothly cue Story 2 (or whichever story still has beats) when current story finishes
+          const currentDone = pas.questions.every((item) => answeredQuestions.has(item.id));
+          if (currentDone) {
+            const nextStoryIdx = data.passages.findIndex((item) =>
+              item.questions.some((qq) => !answeredQuestions.has(qq.id)),
+            );
+            if (nextStoryIdx >= 0 && nextStoryIdx !== passageIdx) {
+              passageIdx = nextStoryIdx;
+              activeQuoteKey = null;
+              stageReaction = 'idle';
+              stageBadge = 'NEXT STORY';
+              stageSpeech = `Scene change! Now directing "${data.passages[nextStoryIdx].title}"!`;
+              sfx.playGlideIn();
+            }
+          } else {
+            stageReaction = 'idle';
+            stageBadge = 'NEXT BEAT';
+            stageSpeech = 'Nice take! Ready for the next beat in this story?';
+          }
         }
         render();
       });
       render();
+      replayClass(container.querySelector('.story-stage'), 'is-cue-pop');
     } else {
       sfx.playSoftBoing();
       readingTone = 'warn';
       readingFeedback = `Rewind Shield: ${q.hint}`;
+      stageReaction = 'nudge';
+      stageBadge = 'RETAKE';
+      stageSpeech = 'Let us check the script together and try another take!';
       pip.ladder.recordMiss();
       kit.beat.run(BEAT_MS.slip);
       render();

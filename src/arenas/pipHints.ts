@@ -375,7 +375,7 @@ export function insectMicroTip(s: InsectBuildState, picked: InsectSegment): stri
 export function creatureHints(cr: CreatureScan): PipHints {
   return {
     strategy: 'Scientist rule: count the body parts, the legs and the antennae. A true insect has exactly 3, 6 and 2.',
-    scaffold: 'Pip lit up all three stat pills. Compare each number to 3, 6 and 2.',
+    scaffold: 'Pip lit up the legs, body parts and antennae right on the critter — count them closely!',
     rescue: `Pip checked the first rule: ${cr.bodyParts} body part${cr.bodyParts === 1 ? '' : 's'} (insects need 3). Now you check the legs and antennae!`,
   };
 }

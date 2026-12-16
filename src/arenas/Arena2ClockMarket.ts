@@ -531,7 +531,6 @@ export function mountArena2ClockMarket(
           label: 'Type Time (H:MM)',
           placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
-          allowColon: true,
           autoColon: true,
           submitLabel: 'Check Time',
           onSubmit: (val) => {
@@ -562,7 +561,6 @@ export function mountArena2ClockMarket(
           label: 'Ending Time (H:MM)',
           placeholder: TIME_ENTRY_PLACEHOLDER,
           maxDigits: 4,
-          allowColon: true,
           autoColon: true,
           submitLabel: 'Check Answer',
           onSubmit: (val) => {

@@ -7,6 +7,7 @@ export interface TouchKeypadOptions {
   maxDigits?: number;
   suffix?: string;
   submitLabel?: string;
+  /** Allows physical keyboard `:` entry (never renders a redundant on-screen `:` button). */
   allowColon?: boolean;
   /** Automatically inserts `:` as digits are entered (`930` -> `9:30`, `1215` -> `12:15`). */
   autoColon?: boolean;
@@ -86,12 +87,12 @@ export interface TouchKeypadController {
  */
 export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadController {
   const maxDigits = opts.maxDigits ?? 3;
-  const allowColon = Boolean(opts.allowColon);
-  const autoColon = Boolean(opts.autoColon && allowColon);
+  const allowColon = Boolean(opts.allowColon || opts.autoColon);
+  const autoColon = Boolean(opts.autoColon);
   let current = '';
 
   const root = document.createElement('div');
-  root.className = allowColon ? 'touch-keypad has-colon' : 'touch-keypad';
+  root.className = 'touch-keypad';
 
   root.innerHTML = `
     ${opts.label ? `<div class="keypad-label">${opts.label}</div>` : ''}
@@ -117,7 +118,6 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       <button type="button" class="kp-btn kp-action" data-key="back" aria-label="Backspace">${icon('delete', 18)}</button>
     </div>
     <div class="keypad-submit-row">
-      ${allowColon ? `<button type="button" class="kp-btn kp-colon" data-key=":">:</button>` : ''}
       <button type="button" class="kp-submit-btn" data-key="submit">${icon('check', 16)} <span>${opts.submitLabel ?? 'Check'}</span></button>
     </div>
   `;
