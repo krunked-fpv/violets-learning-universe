@@ -227,7 +227,7 @@ export function mountArena1AnvilForge(
     if (starRes.newlyAwarded) {
       ctx.toast('Arena 1 Star & +25 Bonus Blocks earned!', 'gold');
     } else {
-      ctx.toast('Ore Sorter mastered! Boss Forge unlocked.', 'gold');
+      ctx.toast('Sorting done! Spell It is open.', 'gold');
     }
   };
 
@@ -242,17 +242,17 @@ export function mountArena1AnvilForge(
       const goldenCrit = elapsedMs >= 800 && !card.missedThisCard;
       if (card.missedThisCard) {
         sorterTone = 'good';
-        sorterFeedback = `Nice fix on "${card.word.word}" — it returns 2 cards later for clean mastery.`;
+        sorterFeedback = `Yes! "${card.word.word}" comes back soon for one more try.`;
       } else {
         sorterDoneCount++;
         if (goldenCrit) {
            ctx.awardGems(15, `Golden Crit: ${card.word.word}`, `sort/${card.word.word}`);
           sorterTone = 'gold';
-           sorterFeedback = `Golden Crit! "${card.word.word}" uses ${choice.toUpperCase()}.`;
+           sorterFeedback = `Super! "${card.word.word}" uses ${choice.toUpperCase()}.`;
         } else {
            ctx.awardGems(8, `Sorted ${card.word.word}`, `sort/${card.word.word}`);
           sorterTone = 'good';
-           sorterFeedback = `Sorted! "${card.word.word}" belongs in ${choice.toUpperCase()}.`;
+           sorterFeedback = `Yes! "${card.word.word}" uses ${choice.toUpperCase()}.`;
         }
       }
       sfx.playCrystalForge();
@@ -282,7 +282,7 @@ export function mountArena1AnvilForge(
     card.missedThisCard = true;
     pip.ladder.recordMiss();
     sorterTone = 'warn';
-    sorterFeedback = `Rewind Shield: ${card.word.nonSpoilerHint}`;
+    sorterFeedback = `Try again! ${card.word.nonSpoilerHint}`;
     ctx.updateState((s) => logSpellingSlip(s, card.word.word, card.word.pattern, false));
     kit.beat.run(BEAT_MS.slip);
     render();
@@ -296,7 +296,7 @@ export function mountArena1AnvilForge(
     if (!attempt) {
       sfx.playSoftBoing();
       forgeTone = 'warn';
-      forgeFeedback = 'Type the mystery word on your keyboard first.';
+      forgeFeedback = 'Type the word first.';
       render();
       return;
     }
@@ -307,7 +307,7 @@ export function mountArena1AnvilForge(
       if (card.missedThisCard) {
         sfx.playAnvilStrike();
         forgeTone = 'good';
-        forgeFeedback = 'Forged cleanly! It returns 2 turns later for a hint-free star.';
+        forgeFeedback = 'Yes! It comes back soon for one more try.';
       } else {
         forgeDoneCount++;
         // Bell-anvil ping as the word is forged, then the golden shimmer for clean mastery
@@ -315,7 +315,7 @@ export function mountArena1AnvilForge(
         kit.later(() => sfx.playGoldenCrit(), 220);
         ctx.awardGems(15, `Boss-forged ${target}`);
         forgeTone = 'good';
-         forgeFeedback = 'Clean mastery forge!';
+         forgeFeedback = 'Yes! You spelled it!';
       }
       forgeSolving = true;
       kit.beat.run(BEAT_MS.advance, () => {
@@ -367,11 +367,11 @@ export function mountArena1AnvilForge(
 
     if (cVsKSlip) {
       forgeFeedback =
-        'Rewind Shield: Check the opening /k/ sound — before a, o, u, or r, use C instead of K!';
+        'Try again! Before a, o, u, or r, we use C instead of K.';
     } else if (usedWrongAwTeam) {
-      forgeFeedback = `Good ear for /aw/! Try a different /aw/ team. ${card.word.nonSpoilerHint}`;
+      forgeFeedback = `Good ear! Try a different /aw/ team. ${card.word.nonSpoilerHint}`;
     } else {
-      forgeFeedback = `Rewind Shield: Listen again and tap out each sound. ${card.word.nonSpoilerHint}`;
+      forgeFeedback = `Try again! Listen and tap each sound. ${card.word.nonSpoilerHint}`;
     }
     kit.beat.run(BEAT_MS.slip);
     render();
@@ -428,15 +428,15 @@ export function mountArena1AnvilForge(
     return `
       <div class="studio-card" data-pk="stage-1">
         <div class="studio-head">
-          <h2>Arm-Tap Soundboard</h2>
-          <p>Tap all 10 words to arm-tap each /aw/ sound and unlock the Ore Sorter.</p>
+          <h2>Tap Each Word</h2>
+          <p>Tap a word. Tap your arm for each sound.</p>
         </div>
 
-        <div class="arm-tap-visualizer ${armTapStep >= 0 ? 'is-waving' : ''}">
+        <div class="arm-tap-visualizer arena-hero ${armTapStep >= 0 ? 'is-waving' : ''}">
           <div class="arm-word-big">
-            <span>${sel.word}</span>
+            <span class="arena-hero-prompt">${sel.word}</span>
             <span class="pattern-pill pat-${sel.pattern}">${sel.pattern.toUpperCase()}</span>
-            ${sel.cStarterSpotlight ? `<span class="c-spotlight-badge">C-Starter Rule</span>` : ''}
+            ${sel.cStarterSpotlight ? `<span class="c-spotlight-badge">Starts with C</span>` : ''}
           </div>
           <div class="arm-dots-row">
             ${sel.armTaps
@@ -473,10 +473,10 @@ export function mountArena1AnvilForge(
         </div>
 
         <div class="stage-footer">
-          <span class="tabular-num">Explored <strong>${tappedWords.size} / ${words.length}</strong></span>
+          <span class="tabular-num">Tapped <strong>${tappedWords.size} / ${words.length}</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
-            <span>${canAdvance ? 'Continue to Ore Sorter' : 'Tap all 10 words to unlock'}</span>
+            <span>${canAdvance ? 'Next: Sort the Words' : 'Tap all 10 words first'}</span>
           </button>
         </div>
       </div>
@@ -489,11 +489,11 @@ export function mountArena1AnvilForge(
       return `
         <div class="studio-card center-stack" data-pk="stage-2-done">
           <div class="complete-emblem">${icon('check', 28)}</div>
-          <h2>All 10 Crystal Ores Sorted</h2>
-          <p>Zero guesses — pure /aw/ pattern mastery. Ready for the Cold Keyboard Boss Forge?</p>
+          <h2>All 10 Words Sorted!</h2>
+          <p>Great sorting! Next up: spell the words.</p>
           <button type="button" class="big-btn gold" data-goto-stage="3">
             ${icon('anvil', 17)}
-            <span>Enter Boss Forge</span>
+            <span>Next: Spell It</span>
             ${icon('chevronRight', 16)}
           </button>
         </div>
@@ -503,21 +503,21 @@ export function mountArena1AnvilForge(
     return `
       <div class="studio-card" data-pk="stage-2">
         <div class="studio-head">
-          <h2>3-Crystal Ore Sorter</h2>
-          <p>Take a calm beat (&gt;0.8s) before tapping the matching /aw/ hopper for a Golden Crit.</p>
+          <h2>Sort the Words</h2>
+          <p>Which /aw/ spelling is in the word?</p>
         </div>
 
-        ${deckTrack('Crystal Ores', sorterDoneCount, words.length, {
+        ${deckTrack('Words', sorterDoneCount, words.length, {
           current: !forging,
           countHtml: `Mastered: <strong>${sorterDoneCount} / ${words.length}</strong>`,
         })}
 
         <div class="ore-stage-box ${forging ? 'is-forging' : ''}">
-          <div class="ore-card-slot">
+          <div class="ore-card-slot arena-hero">
             <div class="ore-card" data-pk="ore-${sorterTurn}-${card.word.word}">
-              ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
+              ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Try it again</div>` : ''}
               <div class="ore-crystal-block">
-                <span class="ore-word" data-role="ore-word">${card.word.word}</span>
+                <span class="ore-word arena-hero-prompt" data-role="ore-word">${card.word.word}</span>
                 ${pip.ladder.level >= 2 ? renderSkeleton(card.word, '', 'is-compact') : ''}
                 ${hearWordPill(card.word.word)}
               </div>
@@ -525,7 +525,7 @@ export function mountArena1AnvilForge(
             </div>
           </div>
           ${renderPipStrip({
-            message: sorterFeedback || 'Pick the /aw/ crystal team for this word.',
+            message: sorterFeedback || 'Tap the team that spells /aw/ in this word.',
             tone: sorterTone,
             ladder: pip.ladder,
             hints: oreSorterHints(card.word),
@@ -560,8 +560,8 @@ export function mountArena1AnvilForge(
       return `
         <div class="studio-card center-stack" data-pk="stage-3-done">
           <div class="complete-emblem is-gold">${icon('starFilled', 30)}</div>
-          <h2>Crystal Anvil Mastered</h2>
-          <p>Every /aw/ word blind-forged cleanly from memory. +25 Bonus Build Blocks added to your Terrace!</p>
+          <h2>Spelling Forge Done!</h2>
+          <p>You spelled every /aw/ word! +25 bonus blocks.</p>
           <button type="button" class="big-btn gold" data-action="close">
             ${icon('sparkle', 17)}
             <span>Return to Sanctuary</span>
@@ -575,11 +575,11 @@ export function mountArena1AnvilForge(
     return `
       <div class="studio-card" data-pk="stage-3">
         <div class="studio-head">
-          <h2>Cold Keyboard Boss Forge</h2>
-          <p>Listen with zero spelling hints, then type the word on your keyboard and press Enter.</p>
+          <h2>Spell It</h2>
+          <p>Listen, then type the word.</p>
         </div>
 
-        ${deckTrack('Boss Forge', forgeDoneCount, words.length, {
+        ${deckTrack('Words', forgeDoneCount, words.length, {
           current: !forgeSolving,
           countHtml: `Mastered: <strong>${forgeDoneCount} / ${words.length}</strong> <span class="deck-track-sub">Remaining: <strong>${forgeQueue.length}</strong></span>`,
         })}
@@ -587,7 +587,7 @@ export function mountArena1AnvilForge(
         <div class="blind-audio-box ${forgeSolving ? 'is-solved' : ''}">
           ${solveBurst()}
           <div class="forge-top-row" data-pk="forge-${forgeTurn}">
-            ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</div>` : ''}
+            ${card.secondChance ? `<div class="second-chance-pill">${icon('sparkle', 13)} Try it again</div>` : ''}
             <div class="blind-audio-controls">
               <button type="button" class="big-btn primary" data-action="speak-forge-word">
                 ${icon('volume', 17)}
@@ -595,25 +595,27 @@ export function mountArena1AnvilForge(
               </button>
               <button type="button" class="pill-btn secondary" data-action="speak-forge-clue">
                 ${icon('book', 15)}
-                <span>Read Sentence</span>
+                <span>Hear Sentence</span>
               </button>
             </div>
             <p class="sentence-clue">&ldquo;${card.word.sentenceClue}&rdquo;</p>
           </div>
 
-          <div class="cold-type-display ${pip.ladder.level >= 2 ? 'has-skeleton' : ''}" data-role="forge-typed" aria-live="polite">
+          <div class="arena-hero forge-hero">
+          <div class="cold-type-display arena-hero-prompt ${pip.ladder.level >= 2 ? 'has-skeleton' : ''}" data-role="forge-typed" aria-live="polite">
             ${
               pip.ladder.level >= 2
                 ? renderSkeleton(card.word, typedLetters, '')
                 : letters.length === 0
-                  ? `<span class="anvil-placeholder">Type on your keyboard or tap letters below</span>`
+                  ? `<span class="anvil-placeholder">Spell the word you hear</span>`
                   : letters.map((ch) => `<span class="typed-letter-tile">${ch}</span>`).join('')
             }
             <span class="typed-caret" aria-hidden="true"></span>
           </div>
+          </div>
 
           ${renderPipStrip({
-            message: forgeFeedback || 'Press Enter or tap Forge Word when ready.',
+            message: forgeFeedback || 'Press Enter or tap Check.',
             tone: forgeTone,
             ladder: pip.ladder,
             hints: forgeHints(card.word),
@@ -643,7 +645,7 @@ export function mountArena1AnvilForge(
             <button type="button" class="pill-btn secondary" data-action="clear-anvil">Clear</button>
             <button type="button" class="big-btn gold" data-action="check-forge">
               ${icon('anvil', 17)}
-              <span>Forge Word</span>
+              <span>Check</span>
             </button>
           </div>
         </div>
@@ -658,9 +660,9 @@ export function mountArena1AnvilForge(
     const step3Done = isStage3Done();
 
     const steps: FocusStepSpec[] = [
-      { id: '1', label: 'Arm-Tap Soundboard', done: step1Done, unlocked: true },
-      { id: '2', label: '3-Crystal Ore Sorter', done: step2Done, unlocked: step1Done },
-      { id: '3', label: 'Cold Keyboard Boss Forge', done: step3Done, unlocked: step1Done && step2Done },
+      { id: '1', label: 'Tap Each Word', done: step1Done, unlocked: true },
+      { id: '2', label: 'Sort the Words', done: step2Done, unlocked: step1Done },
+      { id: '3', label: 'Spell It', done: step3Done, unlocked: step1Done && step2Done },
     ];
 
     kit.patch(`

@@ -9682,3 +9682,409 @@ mark.pip-clue-sentence {
     margin-top: 4px;
   }
 }
+
+
+/* =========================================================================
+   FLAT 3-ZONE CARD GRAMMAR (Arenas 0–5)
+   Zone 1 · slim plain head  →  Zone 2 · HUGE foreground question  →  Zone 3 · flat work area.
+   The Focus Studio is the ONE frosted glass stage; nothing inside it is a bordered card any more.
+   Sections are separated by open space and hairline dividers, never box-inside-box.
+   ========================================================================= */
+:root {
+  /* The active question is always the largest, clearest thing on screen */
+  --hero-prompt-size: clamp(2.25rem, 1.5rem + 1.9vw, 3.1rem);
+  --hero-question-size: clamp(2.25rem, 1.6rem + 1vw, 2.6rem);
+  --hero-prompt-weight: 800;
+  --hero-prompt-color: #fff;
+  --hero-answer-color: var(--gold);
+  --flat-divider: 1px solid rgba(255, 255, 255, 0.09);
+  --flat-tint: rgba(255, 255, 255, 0.04);
+}
+
+/* ---- Zone 0: the ONE stage. Cards and sub-cards inside it lose every border & fill ---- */
+.overlay-backdrop.is-focus .focus-studio > .studio-card,
+.overlay-backdrop.is-focus .focus-studio .glass-subcard {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio > .studio-card.is-solved {
+  border-radius: var(--radius-lg);
+}
+
+.overlay-backdrop.is-focus .focus-studio :is(
+    .fact-card-box, .crystal-track, .make-ten-box, .shatter-slot, .expanded-tally-box, .ppw-gate-box,
+    .arm-tap-visualizer, .ore-stage-box, .blind-audio-box, .bug-question, .movement-result-card,
+    .movement-timer-box, .director-clapboard, .passage-box, .comp-q-card, .assembled-paragraph,
+    .checkout-mat, .touch-keypad, .ignited-banner, .beacon-preview, .reading-pet-bar, .clock-goal-banner,
+    .pair-stage-box, .ampm-card, .spirit-day-chip) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.overlay-backdrop.is-focus .focus-studio :is(.fact-card-box, .crystal-track, .ore-stage-box, .blind-audio-box,
+    .ppw-gate-box, .expanded-tally-box, .make-ten-box, .comp-q-card, .passage-box, .touch-keypad, .checkout-mat) {
+  border-radius: 0;
+}
+
+/* Hairline dividers instead of boxes */
+.overlay-backdrop.is-focus .focus-studio :is(.crystal-track, .make-ten-box, .ppw-gate-box, .expanded-tally-box,
+    .movement-timer-box, .assembled-paragraph) {
+  border: 0;
+  border-top: var(--flat-divider);
+  padding: 10px 0 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio .checkout-mat {
+  border: 0;
+  border-top: var(--flat-divider);
+  border-bottom: var(--flat-divider);
+}
+
+/* Arena 0 sections stack as open bands with a hairline between them */
+.overlay-backdrop.is-focus .focus-studio .beacon-col > .glass-subcard {
+  padding: 4px 0 12px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .beacon-col > .glass-subcard + .glass-subcard {
+  border-top: var(--flat-divider);
+  padding-top: 12px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .beacon-layout {
+  gap: 28px;
+}
+
+/* ---- Zone 1: slim, plain head (never competes with the question) ---- */
+.overlay-backdrop.is-focus .focus-studio .studio-head {
+  margin-bottom: 6px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .studio-head h2 {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio .studio-head p {
+  font-size: 0.95rem;
+  color: var(--ink-secondary);
+}
+
+.overlay-backdrop.is-focus .focus-studio .card-tag {
+  color: var(--ink-secondary);
+  letter-spacing: 0.04em;
+}
+
+/* ---- Zone 2: the HUGE foreground question ---- */
+.overlay-backdrop.is-focus .focus-studio .arena-hero {
+  position: relative;
+  text-align: center;
+  padding: 4px 0 10px;
+  margin: 0 0 10px;
+  border: 0;
+  border-bottom: var(--flat-divider);
+  border-radius: 0;
+  background: transparent;
+}
+
+.overlay-backdrop.is-focus .focus-studio .arena-hero.is-solved {
+  border-radius: var(--radius-lg);
+}
+
+.overlay-backdrop.is-focus .focus-studio .arena-hero-prompt,
+.overlay-backdrop.is-focus .focus-studio .math-hero-equation {
+  display: block;
+  margin: 0;
+  font-size: var(--hero-prompt-size);
+  font-weight: var(--hero-prompt-weight);
+  color: var(--hero-prompt-color);
+  line-height: 1.14;
+  letter-spacing: -0.015em;
+}
+
+.overlay-backdrop.is-focus .focus-studio .math-hero-equation {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.overlay-backdrop.is-focus .focus-studio .arena-hero-prompt.math-hero-question {
+  font-size: var(--hero-question-size);
+  text-wrap: balance;
+}
+
+/* The live answer box inside the question: `56 + 27 = [ ? ]` (fixed width = zero sideways shift) */
+.math-hero-answer {
+  display: inline-block;
+  box-sizing: content-box;
+  min-width: calc(var(--slot-ch, 2) * 0.64em);
+  padding: 0 0.2em;
+  border: 3px solid rgba(251, 191, 36, 0.8);
+  border-radius: 0.28em;
+  background: rgba(251, 191, 36, 0.1);
+  color: var(--hero-answer-color);
+  text-align: center;
+  line-height: 1.08;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.math-hero-answer.is-empty {
+  color: rgba(251, 191, 36, 0.6);
+}
+
+.math-hero-answer.is-waiting {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.24);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.42);
+}
+
+.math-hero-answer.is-cracked,
+.math-hero-answer[data-locked='true'] {
+  border-color: rgba(52, 211, 153, 0.85);
+  background: rgba(52, 211, 153, 0.14);
+  color: #6ee7b7;
+}
+
+/* One answer readout only: the keypad's own small display row hides when the hero shows the answer */
+.overlay-backdrop.is-focus .touch-keypad.has-external-display .keypad-display-row {
+  display: none;
+}
+
+.overlay-backdrop.is-focus .focus-studio .touch-keypad {
+  padding: 0;
+}
+
+.overlay-backdrop.is-focus .touch-keypad.has-external-display .keypad-feedback:empty {
+  display: none;
+}
+
+/* ---- Zone 3: flat work area ---- */
+.overlay-backdrop.is-focus .focus-studio .feedback-banner {
+  border-color: transparent;
+}
+
+.overlay-backdrop.is-focus .focus-studio .feedback-banner.tone-neutral {
+  background: var(--flat-tint);
+}
+
+/* Arena 3 · +6 Facts: the fact itself is the hero */
+.overlay-backdrop.is-focus .quarry-workstation .fact-card-box.arena-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 0;
+  padding: 18px 0 22px;
+  margin-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .fact-card-box .fact-card-top {
+  margin: 0;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .fact-card-box .fact-tier-badge {
+  margin: 0;
+}
+
+/* Arena 3 · Tens & Ones: active step line + truthful notebook */
+.overlay-backdrop.is-focus .exp-card .exp-hero {
+  padding-bottom: 8px;
+}
+
+.overlay-backdrop.is-focus .exp-step-prompt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  min-height: 48px;
+  margin: 0 0 8px;
+}
+
+.overlay-backdrop.is-focus .exp-step-label {
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: #fff;
+}
+
+.overlay-backdrop.is-focus .exp-step-math {
+  font-size: 1.7rem;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.overlay-backdrop.is-focus .exp-step-math .math-hero-answer {
+  border-width: 2px;
+}
+
+.overlay-backdrop.is-focus .exp-later {
+  color: rgba(255, 255, 255, 0.35);
+}
+
+.overlay-backdrop.is-focus .exp-step-prompt .bundle-btn {
+  min-height: 44px;
+  margin: 0;
+}
+
+.overlay-backdrop.is-focus .exp-card .shatter-slot {
+  padding: 0;
+}
+
+.overlay-backdrop.is-focus .exp-card .expanded-tally-box {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+}
+
+.overlay-backdrop.is-focus .exp-card .tally-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-size: 1.12rem;
+}
+
+.overlay-backdrop.is-focus .exp-card .tally-label {
+  min-width: 7.5em;
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.overlay-backdrop.is-focus .exp-card .tally-math {
+  color: #fff;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.overlay-backdrop.is-focus .exp-card .tally-bridge .tally-math {
+  color: var(--gold);
+}
+
+.shatter-workspace.pip-focus-tens-row .exp-step-prompt,
+.shatter-workspace.pip-focus-ones-row .exp-step-prompt,
+.shatter-workspace.pip-focus-tens-digit .exp-step-prompt,
+.shatter-workspace.pip-focus-ones-digit .exp-step-prompt {
+  border-radius: 12px;
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.55), 0 0 18px rgba(251, 191, 36, 0.25);
+}
+
+/* Arena 3 · Story Problems: short readable story, bold numbers */
+.overlay-backdrop.is-focus .story-card .story-problem-text {
+  max-width: 62ch;
+  margin: 2px auto 0;
+  text-align: center;
+  font-size: 1.08rem;
+  line-height: 1.45;
+  color: #f4f2ff;
+}
+
+.overlay-backdrop.is-focus .story-card .story-problem-text strong {
+  color: var(--gold);
+  font-weight: 800;
+}
+
+.overlay-backdrop.is-focus .story-card .story-header-row {
+  justify-content: center;
+}
+
+/* Choice pills stay clean and flat inside the open stage */
+.overlay-backdrop.is-focus .focus-studio .hero-sub {
+  margin: 4px 0 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 520px) {
+  .overlay-backdrop.is-focus .focus-studio .arena-hero-prompt.math-hero-question {
+    font-size: 2.25rem;
+  }
+
+  .overlay-backdrop.is-focus .exp-step-math {
+    font-size: 1.4rem;
+  }
+}
+/* Flat follow-ups: old banner/box fills that sat behind the new heroes */
+.overlay-backdrop.is-focus .focus-studio .expanded-equation-banner {
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  text-align: center;
+}
+
+.overlay-backdrop.is-focus .quarry-workstation .fact-card-box.arena-hero {
+  border-bottom: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio :is(.ppw-whole-bar, .ppw-part-box) {
+  background: var(--flat-tint);
+  border-color: transparent;
+}
+/* Arenas 1 & 4: the word IS the hero — no purple pill box around it */
+.overlay-backdrop.is-focus .focus-studio .ore-crystal-block {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio .ore-word.arena-hero-prompt,
+.overlay-backdrop.is-focus .focus-studio .pair-chip.arena-hero-prompt {
+  font-size: var(--hero-prompt-size);
+}
+
+.overlay-backdrop.is-focus .focus-studio .pair-chip.arena-hero-prompt {
+  display: inline-block;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.overlay-backdrop.is-focus .focus-studio .forge-hero {
+  display: flex;
+  justify-content: center;
+}
+
+.overlay-backdrop.is-focus .focus-studio .cold-type-display.arena-hero-prompt {
+  display: flex;
+  justify-content: center;
+  min-height: 1.5em;
+  max-width: 100%;
+}
+
+.overlay-backdrop.is-focus .focus-studio .cold-type-display.arena-hero-prompt .anvil-placeholder {
+  font-size: 1em;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.overlay-backdrop.is-focus .focus-studio .cold-type-display.arena-hero-prompt .typed-letter-tile {
+  font-size: 0.86em;
+}
+/* Arena 2 word heroes ("What time is it? [H:MM]", "How much money? [?]c") stay on one line where they fit,
+   but on a phone the words wrap above the answer slot instead of being clipped. The slot + unit never split. */
+.overlay-backdrop.is-focus .focus-studio .math-hero-keep {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .overlay-backdrop.is-focus .focus-studio :is(.clock-hero, .coin-hero) .math-hero-equation {
+    white-space: normal;
+    text-wrap: balance;
+  }
+}

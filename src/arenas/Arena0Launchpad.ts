@@ -51,7 +51,7 @@ export function mountArena0Launchpad(
    * step (charge-0..3) and with the live hold (--hold), so the launch visibly "flows" into the
    * island's Aurora Sky-Beam celebration (engine.igniteBeacon) that plays right after ignition.
    */
-  const BEACON_PREVIEW_TITLE = 'Ignite the Plaza Aurora Beam &amp; Wake Station 1';
+  const BEACON_PREVIEW_TITLE = 'Light the Beacon &amp; Wake Station 1';
   const renderBeaconPreview = (note: string): string => {
     const charge = ignited ? 3 : Math.min(3, checkedCount);
     return `
@@ -86,15 +86,21 @@ export function mountArena0Launchpad(
     const state = ctx.getState();
     const allStepsChecked = checkedCount >= stepCount;
     const settling = kit.beat.busy;
+    // One plain line that always matches the CURRENT step (never a stale instruction)
+    const heroText = ignited
+      ? 'The beacon is on. Let&rsquo;s go!'
+      : allStepsChecked
+        ? 'Hold together to light the beacon!'
+        : `Ready check: step ${Math.min(checkedCount + 1, stepCount)} of ${stepCount}`;
 
     const ignitionBody = ignited
       ? `
           <div class="ignited-banner">
-            <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon Online</span>
+            <span class="ignited-label">${icon('sparkle', 16, 'icon-gold')} Beacon is on!</span>
             <div class="row-actions">
               <button type="button" class="big-btn gold" data-action="launch-arena1">
                 ${icon('anvil', 17)}
-                <span>Start Arena 1: Spelling Forge</span>
+                <span>Start Arena 1: Spelling</span>
                 ${icon('chevronRight', 16)}
               </button>
               <button type="button" class="pill-btn secondary" data-action="close">
@@ -124,7 +130,7 @@ export function mountArena0Launchpad(
             <div class="single-ignite-wrap">
               <button type="button" class="big-btn primary mega-ignite hold-launch-btn" data-action="hold-launch" ${allStepsChecked ? '' : 'disabled'}>
                 ${icon('sparkle', 17)}
-                <span data-role="hold-label">${allStepsChecked ? 'Press &amp; Hold to Launch (1.5s)' : 'Finish the Champion Check first'}</span>
+                <span data-role="hold-label">${allStepsChecked ? 'Press &amp; Hold to Launch' : 'Check all 3 steps first'}</span>
               </button>
             </div>
           `
@@ -150,15 +156,19 @@ export function mountArena0Launchpad(
       <div class="focus-studio arena-beacon">
         ${renderFocusBar({ title: 'Co-Op Beacon Launchpad', ctx })}
 
+        <div class="arena-hero beacon-hero">
+          <div class="arena-hero-prompt" data-role="beacon-hero">${heroText}</div>
+        </div>
+
         <div class="beacon-layout">
           <div class="beacon-col">
             <section class="glass-subcard affirmation-card">
-              <div class="card-tag">${icon('heart', 13)} DAILY AFFIRMATION</div>
+              <div class="card-tag">${icon('heart', 13)} SAY IT TOGETHER</div>
               <blockquote class="affirmation-quote">&ldquo;${cartridge.affirmation}&rdquo;</blockquote>
               <div class="row-actions">
                 <button type="button" class="big-btn primary" data-action="read-affirmation">
                   ${icon('volume', 17)}
-                   <span>${state.affirmationClaimed ? 'Read Aloud Again' : 'Read Aloud Together'}</span>
+                   <span>${state.affirmationClaimed ? 'Hear It Again' : 'Read It Together'}</span>
                 </button>
               </div>
             </section>
@@ -170,7 +180,7 @@ export function mountArena0Launchpad(
             </section>
 
             <section class="glass-subcard spirit-inline-card">
-              <div class="card-tag">${icon('snowflake', 13)} THIS WEEK'S SPIRIT DAYS</div>
+              <div class="card-tag">${icon('snowflake', 13)} SPIRIT DAYS</div>
               <div class="spirit-days-strip">
                 ${cartridge.spiritWeek
                   .map(
@@ -188,7 +198,7 @@ export function mountArena0Launchpad(
 
           <div class="beacon-col">
             <section class="glass-subcard champion-check-card">
-              <div class="card-tag">${icon('check', 13)} 3-STEP CHAMPION CHECK</div>
+              <div class="card-tag">${icon('check', 13)} READY CHECK</div>
               <div class="check-steps">
                 ${cartridge.championCheckSteps
                   .map((step, i) => {
@@ -208,15 +218,15 @@ export function mountArena0Launchpad(
             </section>
 
             <section class="glass-subcard coop-ignition-card ${allStepsChecked ? 'ready' : 'locked'}">
-              <div class="card-tag">${icon('sparkle', 13)} CO-OP BEACON IGNITION</div>
+              <div class="card-tag">${icon('sparkle', 13)} LIGHT THE BEACON</div>
               ${renderBeaconPreview(
                 ignited
-                  ? 'Aurora Beam is lit and Station 1 is awake. Arena 1 is ready.'
+                  ? 'The beam is lit and Station 1 is awake!'
                   : !allStepsChecked
-                    ? 'Check all 3 Champion steps to unlock ignition.'
+                    ? 'Check all 3 steps first.'
                     : igniteMode === 'touch'
-                      ? 'Violet and Coach hold both Crystal Pads together for 1.5 seconds.'
-                      : 'Press and hold the glowing button together for 1.5 seconds.',
+                      ? 'Both of you hold a pad together for 1.5 seconds.'
+                      : 'Press and hold the button for 1.5 seconds.',
               )}
               ${ignitionBody}
             </section>
@@ -252,7 +262,7 @@ export function mountArena0Launchpad(
     const holdLabel = container.querySelector<HTMLElement>('[data-role="hold-label"]');
     if (holdLabel && mouseHolding) holdLabel.textContent = `Charging… ${pct}%`;
     else if (holdLabel && checkedCount >= stepCount && pct === 0) {
-      holdLabel.textContent = 'Press & Hold to Launch (1.5s)';
+      holdLabel.textContent = 'Press & Hold to Launch';
     }
   };
 

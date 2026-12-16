@@ -104,7 +104,7 @@ describe('v2.5 Wave B — Arenas 0/1/2 juice: Hear pill, progress tracks, partic
     // The bulky progress strip is gone; a slim segmented track replaces it
     expect(h.host.querySelector('.progress-strip')).toBeNull();
     const track = h.host.querySelector('.deck-track')!;
-    expect(track.textContent).toContain('Crystal Ores');
+    expect(track.textContent).toContain('Words');
     expect(pips(h.host)).toBe(10);
     expect(pips(h.host, '.is-done')).toBe(0);
     expect(pips(h.host, '.is-current')).toBe(1);
@@ -189,9 +189,9 @@ describe('v2.5 Wave B — Arenas 0/1/2 juice: Hear pill, progress tracks, partic
     // Now in the Set phase: the track carries over (no reset to zero) and bold Goal Banner is visible
     expect(h.host.textContent).toContain('Set the Clock');
     expect(h.host.querySelector('[data-role="clock-goal-banner"]')?.textContent).toContain(
-      `Set the Frost-Clock to ${clockTime(A2.setClocks[0].targetHour, A2.setClocks[0].targetMinute)}!`,
+      `Make it ${clockTime(A2.setClocks[0].targetHour, A2.setClocks[0].targetMinute)}`,
     );
-    expect(h.host.querySelector('.clock-digital-readout.is-current')?.textContent).toContain('Current:');
+    expect(h.host.querySelector('.clock-digital-readout.is-current')?.textContent).toContain('Your clock:');
     expect(pips(h.host, '.is-done')).toBe(A2.readClocks.length);
     expect(pips(h.host, '.is-current')).toBe(1);
     mounted.destroy?.();
@@ -209,12 +209,12 @@ describe('v2.5 Wave B — Arenas 0/1/2 juice: Hear pill, progress tracks, partic
     const h = harness(createDefaultState());
     const mounted = mountArena0Launchpad(h.host, h.ctx);
     const preview = h.host.querySelector('[data-role="beacon-preview"]')!;
-    expect(preview.textContent).toContain('Ignite the Plaza Aurora Beam & Wake Station 1');
+    expect(preview.textContent).toContain('Light the Beacon & Wake Station 1');
     expect(preview.classList.contains('charge-0')).toBe(true);
     expect(preview.classList.contains('is-lit')).toBe(false);
     expect(h.host.querySelectorAll('#beaconPreviewBeam')).toHaveLength(1);
     // Exactly one copy of the preview title, and the focus title is still single
-    expect(h.host.textContent!.split('Ignite the Plaza Aurora Beam').length - 1).toBe(1);
+    expect(h.host.textContent!.split('Light the Beacon & Wake').length - 1).toBe(1);
     expect(h.host.querySelector('.focus-bar')!.textContent!.split('Co-Op Beacon Launchpad').length - 1).toBe(1);
 
     for (let i = 0; i < CART.championCheckSteps.length; i++) {

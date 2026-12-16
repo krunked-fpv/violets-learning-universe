@@ -97,7 +97,7 @@ describe('v2.5 Wave B — Arena 5 Stage 2 (Opinion & Narrative Studio) 2-column 
       dailyBoards: { ...base.dailyBoards, arena5: { ...base.dailyBoards.arena5, readingDone: true } },
     });
     const mounted = mountArena5CozyCabin(h.host, h.ctx);
-    expect(h.host.textContent).toContain('Opinion & Narrative Studio');
+    expect(h.host.textContent).toContain('Writing Time');
     const split = h.host.querySelector('.writing-split')!;
     const cols = Array.from(split.children);
     expect(cols).toHaveLength(2);
@@ -206,7 +206,7 @@ describe("Track B — Arena 5 Stage 1 (Pip's Story Director)", () => {
     expect(stage2Btn).not.toBeNull();
     expect(stage2Btn!.disabled).toBe(false);
     stage2Btn!.click();
-    expect(h.host.textContent).toContain('Opinion & Narrative Studio');
+    expect(h.host.textContent).toContain('Writing Time');
     mounted.destroy?.();
   });
 });

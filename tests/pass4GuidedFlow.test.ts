@@ -124,7 +124,7 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
   it('Ore Sorter locks the hoppers during the ~800ms crystal-forge beat, then the next word glides in', () => {
     const h = harness(withBoards({ arena1: { soundboardTapped: REQUIRED, sorterDone: false, forgeDone: false } }));
     const mounted = mountArena1AnvilForge(h.host, h.ctx);
-    expect(h.host.textContent).toContain('3-Crystal Ore Sorter');
+    expect(h.host.textContent).toContain('Sort the Words');
 
     const shownOrder: string[] = [];
     const currentWord = () => h.host.querySelector('[data-role="ore-word"]')!.textContent!.trim();
@@ -160,7 +160,7 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
       expect(shownTeams[i] === shownTeams[i - 1] && shownTeams[i] === shownTeams[i - 2]).toBe(false);
     }
     expect(h.getState().dailyBoards.arena1.sorterDone).toBe(true);
-    expect(h.host.textContent).toContain('All 10 Crystal Ores Sorted');
+    expect(h.host.textContent).toContain('All 10 Words Sorted!');
     mounted.destroy?.();
   });
 
@@ -215,7 +215,7 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
       expect(h.host.querySelectorAll('.typed-letter-tile').length).toBe(w.length);
       settle();
     }
-    expect(h.host.textContent).toContain('Crystal Anvil Mastered');
+    expect(h.host.textContent).toContain('Spelling Forge Done!');
     const ctas = Array.from(h.host.querySelectorAll<HTMLButtonElement>('[data-action="close"]'));
     const returnBtn = ctas.find((b) => b.textContent?.includes('Return to Sanctuary'))!;
     expect(returnBtn).toBeTruthy();

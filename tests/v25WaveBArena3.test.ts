@@ -125,7 +125,7 @@ describe('v2.5 Wave B — Arena 3 workstation (Crystal Progress track, crystal-s
     }
     expect(shown.join(',')).not.toBe(CARDS.map((c) => c.id).join(','));
     expect(h.getState().dailyBoards.arena3.flashcardsDone).toBe(true);
-    expect(h.host.textContent).toContain('+6 Challenger Deck Mastered');
+    expect(h.host.textContent).toContain('+6 Facts Done!');
     mounted.destroy?.();
   });
 
@@ -150,7 +150,7 @@ describe('v2.5 Wave B — Arena 3 workstation (Crystal Progress track, crystal-s
       settle();
     }
     expect(readCard(h.host).id).toBe(first.id);
-    expect(h.host.textContent).toContain('Second-Chance Mastery Try');
+    expect(h.host.textContent).toContain('Try it again');
     submit(h.host, String(first.answer));
     expect(h.host.querySelector(`.crystal-pip[data-card="${first.id}"]`)!.classList.contains('is-mastered')).toBe(true);
     mounted.destroy?.();

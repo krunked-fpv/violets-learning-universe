@@ -21,7 +21,7 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
 };
 
-function findChromiumExecutable() {
+export function findChromiumExecutable() {
   const localAppData = process.env.LOCALAPPDATA || '';
   const msPlaywright = path.join(localAppData, 'ms-playwright');
   if (fs.existsSync(msPlaywright)) {

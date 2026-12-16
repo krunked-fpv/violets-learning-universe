@@ -6,6 +6,7 @@ import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import {
   createTouchKeypad,
   formatAutoColon,
+  mirrorLiveAnswer,
   stepTimeInput,
   type TouchKeypadController,
 } from '../ui/TouchKeypad';
@@ -20,7 +21,17 @@ import {
   coinHints,
   timeStoryHints,
 } from './pipHints';
-import { BEAT_MS, createKeypadSlot, createStudio, deckTrack, replayClass, solveBurst } from './studioKit';
+import {
+  BEAT_MS,
+  boldNumbers,
+  createKeypadSlot,
+  createStudio,
+  deckTrack,
+  liveAnswerSlot,
+  replayClass,
+  solveBurst,
+  splitStoryQuestion,
+} from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2';
@@ -237,7 +248,7 @@ export function mountArena2ClockMarket(
     } else {
       sfx.playRewindShield();
       clockTone = 'warn';
-      clockFeedback = `Rewind Shield: ${st.hint}`;
+      clockFeedback = `Try again! ${st.hint}`;
       pip.ladder.recordMiss();
       ctx.updateState((s) => logClockSlip(s, `${st.displayTime} ${st.answer}`, 'ampm'));
       slip('.ampm-card .lever-row');
@@ -256,7 +267,7 @@ export function mountArena2ClockMarket(
       sfx.playRewindShield();
       coinOrderWarn = true;
       coinTone = 'warn';
-      coinFeedback = 'Count biggest coins first! Pick the largest coin that fits before smaller ones.';
+      coinFeedback = 'Biggest coins first! Pick the biggest coin that fits.';
       pip.ladder.recordMiss();
       ctx.updateState((s) => logCoinSlip(s, 'order'));
       render();
@@ -267,7 +278,7 @@ export function mountArena2ClockMarket(
     if (currentSum + coinVal > 100) {
       sfx.playRewindShield();
       coinTone = 'warn';
-      coinFeedback = 'Past $1.00 (100¢) — tap a coin on the mat to remove it.';
+      coinFeedback = 'That is more than $1.00. Tap a coin to take it back.';
       render();
       return;
     }
@@ -276,7 +287,7 @@ export function mountArena2ClockMarket(
     coinOrderWarn = false;
     trayCoins.push(cid);
     coinTone = 'neutral';
-    coinFeedback = 'Count your coins and enter the cent total on the keypad.';
+    coinFeedback = 'Count your coins. Then type the total.';
     render();
   };
 
@@ -320,15 +331,18 @@ export function mountArena2ClockMarket(
         <div class="studio-card" data-pk="s1-read">
           <div class="studio-head">
             <h2>Read the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.readClocks.length}</span></h2>
-            <p>${ch.label} — type the numbers for <code>${TIME_ENTRY_PLACEHOLDER}</code> (510 &rarr; 5:10) — we add the <code>:</code> for you!</p>
+            <p>Type it like <code>${TIME_ENTRY_PLACEHOLDER}</code>. We add the <code>:</code> for you!</p>
           </div>
           ${clockTrack}
+          <div class="arena-hero clock-hero">
+            <div class="arena-hero-prompt math-hero-equation">What time is it? ${solved ? liveAnswerSlot(formatTime(ch.hour, ch.minute), { chars: 4, locked: true }) : liveAnswerSlot('', { placeholder: TIME_ENTRY_PLACEHOLDER, chars: 4 })}</div>
+          </div>
           <div class="clock-split glide-in ${solvedCls}" data-pk="read-${phaseIdx}">
             ${solveBurst()}
             <div class="clock-face-wrap">${buildClockSvg(ch.hour, ch.minute, false, pip.ladder.level >= 2)}</div>
             <div class="clock-side-panel">
               ${renderPipStrip({
-                message: clockFeedback || 'Short lavender hand = Hour. Long rose hand = Minutes.',
+                message: clockFeedback || 'Short hand = hour. Long hand = minutes.',
                 tone: clockTone,
                 ladder: pip.ladder,
                 hints: clockReadHints(),
@@ -346,14 +360,17 @@ export function mountArena2ClockMarket(
         <div class="studio-card" data-pk="s1-set">
           <div class="studio-head">
             <h2>Set the Clock <span class="head-count tabular-num">${phaseIdx + 1}/${data.setClocks.length}</span></h2>
-            <p>Drag the rose minute hand or tap buttons to match the goal time below.</p>
+            <p>Drag the long hand or tap the buttons.</p>
           </div>
           ${clockTrack}
+          <div class="arena-hero clock-hero" data-role="clock-goal-banner">
+            <div class="arena-hero-prompt math-hero-equation">Make it <span class="clock-goal-time tabular-num">${formatTime(ch.targetHour, ch.targetMinute)}</span></div>
+          </div>
           <div class="clock-split glide-in ${solvedCls}" data-pk="set-${phaseIdx}">
             ${solveBurst()}
             <div class="clock-face-wrap">
               ${buildClockSvg(userHour, userMinute, true, pip.ladder.level >= 2)}
-              <div class="clock-digital-readout is-current tabular-num">Current: <strong>${formatTime(userHour, userMinute)}</strong></div>
+              <div class="clock-digital-readout is-current tabular-num">Your clock: <strong>${formatTime(userHour, userMinute)}</strong></div>
             </div>
             <div class="clock-side-panel">
               <div class="clock-controls-grid">
@@ -363,20 +380,16 @@ export function mountArena2ClockMarket(
                 <button type="button" class="kp-btn" data-clock-delta="m:5">+5m</button>
               </div>
               ${renderPipStrip({
-                message: clockFeedback || 'Line up both hands, then tap Check Clock.',
+                message: clockFeedback || 'Move both hands, then tap Check.',
                 tone: clockTone,
                 ladder: pip.ladder,
                 hints: clockSetHints(),
               })}
               <button type="button" class="big-btn gold full-width" data-action="check-set-clock">
                 ${icon('check', 17)}
-                <span>Check Clock</span>
+                <span>Check</span>
               </button>
             </div>
-          </div>
-          <div class="clock-goal-banner" data-role="clock-goal-banner">
-            <span class="clock-goal-kicker">GOAL</span>
-            <span class="clock-goal-text">Set the Frost-Clock to <strong class="clock-goal-time tabular-num">${formatTime(ch.targetHour, ch.targetMinute)}</strong>!</span>
           </div>
         </div>
       `;
@@ -387,13 +400,15 @@ export function mountArena2ClockMarket(
       return `
         <div class="studio-card" data-pk="s1-ampm">
           <div class="studio-head">
-            <h2>Sun AM or Moon PM <span class="head-count tabular-num">${phaseIdx + 1}/${data.amPmStories.length}</span></h2>
-            <p>Choose Sun AM for morning or Moon PM for afternoon and evening.</p>
+            <h2>AM or PM <span class="head-count tabular-num">${phaseIdx + 1}/${data.amPmStories.length}</span></h2>
+            <p>AM is morning. PM is afternoon and night.</p>
           </div>
           ${clockTrack}
           <div class="ampm-card glide-in ${solvedCls}" data-pk="ampm-${phaseIdx}">
             ${solveBurst()}
-            <div class="ampm-time-badge tabular-num">${st.displayTime}</div>
+            <div class="arena-hero ampm-hero">
+              <div class="arena-hero-prompt math-hero-equation"><span class="ampm-time-badge tabular-num">${st.displayTime}</span> &mdash; AM or PM?</div>
+            </div>
             <p class="ampm-story">${pip.ladder.level >= 2 ? markClueWords(st.story, amPmClueWords(st)) : st.story}</p>
             <div class="lever-row">
               <button type="button" class="lever-btn ${amPmLever === 'AM' ? 'active-am' : ''}" data-lever="AM">
@@ -408,14 +423,14 @@ export function mountArena2ClockMarket(
               </button>
             </div>
             ${renderPipStrip({
-              message: clockFeedback || 'Select AM or PM, then lock in your choice.',
+              message: clockFeedback || 'Pick AM or PM, then tap Check.',
               tone: clockTone,
               ladder: pip.ladder,
               hints: amPmHints(),
             })}
             <button type="button" class="big-btn gold" data-action="check-ampm">
               ${icon('check', 17)}
-              <span>Lock In ${amPmLever}</span>
+              <span>Check ${amPmLever}</span>
             </button>
           </div>
         </div>
@@ -423,13 +438,18 @@ export function mountArena2ClockMarket(
     }
 
     const puzzle = data.timeStories[phaseIdx];
+    const { body: storyBody, question: storyQuestion } = splitStoryQuestion(puzzle.story);
+    const endTime = formatTime(puzzle.answerHour, puzzle.answerMinute);
     return `
       <div class="studio-card" data-pk="s1-story">
         <div class="studio-head">
           <h2>Time Story <span class="head-count tabular-num">${phaseIdx + 1}/${data.timeStories.length}</span></h2>
-          <p class="target-callout">${puzzle.story}</p>
+          ${storyBody ? `<p class="target-callout">${boldNumbers(storyBody)}</p>` : ''}
         </div>
         ${clockTrack}
+        <div class="arena-hero clock-hero">
+          <div class="arena-hero-prompt math-hero-question">${storyQuestion} ${solved ? liveAnswerSlot(endTime, { chars: 4, locked: true }) : liveAnswerSlot('', { placeholder: TIME_ENTRY_PLACEHOLDER, chars: 4 })}</div>
+        </div>
         <div class="clock-split glide-in ${solvedCls}" data-pk="story-${phaseIdx}">
           ${solveBurst()}
           <div class="clock-face-wrap">
@@ -471,10 +491,14 @@ export function mountArena2ClockMarket(
       <div class="studio-card" data-pk="s2-coins">
         <div class="studio-head">
           <h2>Coin Checkout <span class="head-count tabular-num">${coinIdx + 1}/${data.coinChallenges.length}</span></h2>
-          <p><strong>${ch.itemName}</strong> &mdash; Target: <span class="price-pill tabular-num">${ch.targetCents}&cent;</span></p>
+          <p><strong>${ch.itemName}</strong> costs <span class="price-pill tabular-num">${ch.targetCents}&cent;</span>. Pay with coins, biggest first.</p>
         </div>
 
         ${deckTrack('Market', coinIdx + (solved ? 1 : 0), data.coinChallenges.length, { current: !solved })}
+
+        <div class="arena-hero coin-hero">
+          <div class="arena-hero-prompt math-hero-equation">How much money? <span class="math-hero-keep">${liveAnswerSlot(solved ? String(ch.targetCents) : '', { placeholder: '?', chars: 3, locked: solved })}&cent;</span></div>
+        </div>
 
         <div class="coin-layout glide-in ${solved ? 'is-solved' : ''}" data-pk="coin-${coinIdx}">
           ${solveBurst()}
@@ -492,7 +516,7 @@ export function mountArena2ClockMarket(
 
             <div class="checkout-mat ${coinOrderWarn ? 'wobble' : ''}">
               <div class="mat-header">
-                <span>Checkout Mat (tap a coin to remove)</span>
+                <span>Your coins (tap one to take it back)</span>
                 <button type="button" class="pill-btn secondary" data-action="clear-coins">Clear</button>
               </div>
               <div class="placed-coins">
@@ -507,11 +531,11 @@ export function mountArena2ClockMarket(
                         .join('')
                 }
               </div>
-              <div class="mat-count-hint tabular-num">Coins placed: <strong>${trayCoins.length}</strong>${traySum === ch.targetCents ? ' &middot; Ready to enter total!' : ''}</div>
+              <div class="mat-count-hint tabular-num">Coins: <strong>${trayCoins.length}</strong>${traySum === ch.targetCents ? ' &middot; Now type the total!' : ''}</div>
             </div>
 
             ${renderPipStrip({
-              message: coinFeedback || 'Build exact change largest-first, then type the total cents.',
+              message: coinFeedback || 'Add coins, biggest first. Then type the total.',
               tone: coinTone,
               ladder: pip.ladder,
               hints: coinHints(),
@@ -531,8 +555,9 @@ export function mountArena2ClockMarket(
       const ch = data.readClocks[phaseIdx];
       keypad.sync('[data-mount="clock-keypad"]', `read-${phaseIdx}`, () =>
         createTouchKeypad({
-          label: 'Type Time (H:MM)',
           placeholder: TIME_ENTRY_PLACEHOLDER,
+          externalDisplay: true,
+          onChange: mirror,
           maxDigits: 4,
           autoColon: true,
           submitLabel: 'Check Time',
@@ -546,7 +571,7 @@ export function mountArena2ClockMarket(
             } else {
               sfx.playRewindShield();
               clockTone = 'warn';
-              clockFeedback = `Check the short Hour hand first, then count by 5s around the rose minutes.`;
+              clockFeedback = `Try again! Read the short hand first, then count the long hand by 5s.`;
               pip.ladder.recordMiss();
               ctx.updateState((s) => logClockSlip(s, expected, 'read'));
               slip('.clock-side-panel');
@@ -561,11 +586,12 @@ export function mountArena2ClockMarket(
       const puzzle = data.timeStories[phaseIdx];
       keypad.sync('[data-mount="story-keypad"]', `story-${phaseIdx}`, () =>
         createTouchKeypad({
-          label: 'Ending Time (H:MM)',
           placeholder: TIME_ENTRY_PLACEHOLDER,
+          externalDisplay: true,
+          onChange: mirror,
           maxDigits: 4,
           autoColon: true,
-          submitLabel: 'Check Answer',
+          submitLabel: 'Check Time',
           onSubmit: (val) => {
             if (kit.beat.busy) return;
             const expected = formatTime(puzzle.answerHour, puzzle.answerMinute);
@@ -576,7 +602,7 @@ export function mountArena2ClockMarket(
             } else {
               sfx.playRewindShield();
               clockTone = 'warn';
-              clockFeedback = `Rewind Shield: ${puzzle.hint}`;
+              clockFeedback = `Try again! ${puzzle.hint}`;
               pip.ladder.recordMiss();
               ctx.updateState((s) => logClockSlip(s, expected, 'story'));
               slip('.clock-side-panel');
@@ -591,11 +617,12 @@ export function mountArena2ClockMarket(
       const ch = data.coinChallenges[coinIdx];
       keypad.sync('[data-mount="coin-keypad"]', `coin-${coinIdx}`, () =>
         createTouchKeypad({
-          label: 'Enter Cent Total',
           placeholder: '00',
           maxDigits: 3,
           suffix: '¢',
-          submitLabel: 'Pay & Check',
+          submitLabel: 'Pay',
+          externalDisplay: true,
+          onChange: mirror,
           onSubmit: (val) => {
             if (kit.beat.busy) return;
             const entered = parseInt(val, 10);
@@ -605,8 +632,8 @@ export function mountArena2ClockMarket(
               coinTone = 'warn';
               coinFeedback =
                 actual < ch.targetCents
-                  ? `Your mat has ${actual}¢ — add more coins (biggest first) to reach ${ch.targetCents}¢.`
-                  : `Your mat has ${actual}¢ — tap a coin on the mat to take some off.`;
+                  ? `You have ${actual}¢. Add more coins to make ${ch.targetCents}¢.`
+                  : `You have ${actual}¢. That is too much. Tap a coin to take it back.`;
               ctx.updateState((s) => logCoinSlip(s, 'total'));
               pip.ladder.recordMiss();
               slip('.checkout-mat');
@@ -615,7 +642,7 @@ export function mountArena2ClockMarket(
             if (entered !== ch.targetCents) {
               sfx.playRewindShield();
               coinTone = 'warn';
-              coinFeedback = `Your coins match! Recount 25s, 10s, 5s, 1s and enter the total.`;
+              coinFeedback = `Your coins are right! Count them again and type the total.`;
               pip.ladder.recordMiss();
               ctx.updateState((s) => logCoinSlip(s, 'total'));
               slip('.checkout-mat');
@@ -625,7 +652,7 @@ export function mountArena2ClockMarket(
             ctx.awardGems(18, `Paid ${ch.targetCents}¢`);
             pip.ladder.hideBubble();
             coinTone = 'good';
-            coinFeedback = `Paid exactly ${ch.targetCents}¢ — thank you, shopper!`;
+            coinFeedback = `Yes! You paid ${ch.targetCents}¢.`;
             solved = true;
             kit.beat.run(BEAT_MS.advance, () => {
               solved = false;
@@ -663,6 +690,9 @@ export function mountArena2ClockMarket(
     keypad.sync('', null, () => null as never);
   };
 
+  /** The live answer shows up in the huge foreground question, so the keypad keeps no 2nd readout. */
+  const mirror = (val: string) => mirrorLiveAnswer(container, val);
+
   const render = () => {
     pip.ladder.setPrompt(currentPipPrompt());
     const s1 = isStage1Done();
@@ -685,6 +715,8 @@ export function mountArena2ClockMarket(
     `);
 
     syncKeypads();
+    // Re-renders rebuild the answer box empty: put the typed digits straight back (same frame, no blink)
+    mirror(keypad.current()?.getValue() ?? '');
   };
 
   const gotoStage = (next: StageKey) => {

@@ -462,16 +462,16 @@ export function mountArena4InsectDome(
       return `
         <div class="studio-card word-sort-card" data-pk="s1-gram">
           <div class="studio-head">
-            <h2>Grammar Block-Bridge <span class="head-count tabular-num">${grammarIdx + 1}/${grammarDeck.length}</span></h2>
-            <p>Sort each word into Noun, Verb, or Adjective.</p>
+            <h2>Word Types <span class="head-count tabular-num">${grammarIdx + 1}/${grammarDeck.length}</span></h2>
+            <p>Is it a noun, a verb, or an adjective?</p>
           </div>
-          ${renderDeckTrack('Word Blocks', grammarIdx, grammarDeck.length)}
+          ${renderDeckTrack('Words', grammarIdx, grammarDeck.length)}
 
           <div class="ore-stage-box word-stage ${solved ? 'is-solved' : ''}">
             ${solveBurst()}
-            <div class="word-stage-row">
+            <div class="word-stage-row arena-hero">
               <div class="ore-crystal-block glide-in" data-pk="gram-${grammarIdx}">
-                <span class="ore-word" data-role="gram-word">${w.word}</span>
+                <span class="ore-word arena-hero-prompt" data-role="gram-word">${w.word}</span>
                 ${
                   pip.ladder.level >= 2
                     ? `<span class="pip-frames" aria-label="Test sentences">${grammarFrames(w)
@@ -483,7 +483,7 @@ export function mountArena4InsectDome(
               ${hearWordPill(w.word)}
             </div>
             ${renderPipStrip({
-              message: grammarFeedback || 'Pick the matching grammar pillar.',
+              message: grammarFeedback || 'Pick noun, verb, or adjective.',
               tone: grammarTone,
               ladder: pip.ladder,
               hints: grammarHints(w),
@@ -491,9 +491,9 @@ export function mountArena4InsectDome(
           </div>
 
           <div class="hopper-row">
-            <button type="button" class="hopper-btn pat-au ${closedGram === 'noun' ? 'is-pip-closed' : ''}" data-gram="noun" ${closedGram === 'noun' ? 'disabled' : ''}><strong>NOUN</strong><small>Person, Place, Thing</small></button>
-            <button type="button" class="hopper-btn pat-aw ${closedGram === 'verb' ? 'is-pip-closed' : ''}" data-gram="verb" ${closedGram === 'verb' ? 'disabled' : ''}><strong>VERB</strong><small>Action Word</small></button>
-            <button type="button" class="hopper-btn pat-augh ${closedGram === 'adjective' ? 'is-pip-closed' : ''}" data-gram="adjective" ${closedGram === 'adjective' ? 'disabled' : ''}><strong>ADJECTIVE</strong><small>Describes a Noun</small></button>
+            <button type="button" class="hopper-btn pat-au ${closedGram === 'noun' ? 'is-pip-closed' : ''}" data-gram="noun" ${closedGram === 'noun' ? 'disabled' : ''}><strong>NOUN</strong><small>Person, place, thing</small></button>
+            <button type="button" class="hopper-btn pat-aw ${closedGram === 'verb' ? 'is-pip-closed' : ''}" data-gram="verb" ${closedGram === 'verb' ? 'disabled' : ''}><strong>VERB</strong><small>Action word</small></button>
+            <button type="button" class="hopper-btn pat-augh ${closedGram === 'adjective' ? 'is-pip-closed' : ''}" data-gram="adjective" ${closedGram === 'adjective' ? 'disabled' : ''}><strong>ADJECTIVE</strong><small>Tells what it is like</small></button>
           </div>
         </div>
       `;
@@ -504,32 +504,32 @@ export function mountArena4InsectDome(
       return `
         <div class="studio-card word-sort-card" data-pk="s1-pair">
           <div class="studio-head">
-            <h2>Synonyms vs. Antonyms <span class="head-count tabular-num">${pairIdx + 1}/${pairDeck.length}</span></h2>
-            <p>Do these words mean the same or the opposite?</p>
+            <h2>Same or Opposite? <span class="head-count tabular-num">${pairIdx + 1}/${pairDeck.length}</span></h2>
+            <p>Do the words mean the same or the opposite?</p>
           </div>
-          ${renderDeckTrack('Word Twins', pairIdx, pairDeck.length)}
+          ${renderDeckTrack('Word pairs', pairIdx, pairDeck.length)}
 
           <div class="pair-stage-box word-stage ${solved ? 'is-solved' : ''}">
             ${solveBurst()}
-            <div class="pair-pills glide-in ${pip.ladder.level >= 2 ? 'is-pip-lit' : ''}" data-pk="pair-${pairIdx}">
-              <span class="pair-word"><span class="pair-chip">${pair.left}</span>${hearWordPill(pair.left, 'is-compact')}</span>
+            <div class="pair-pills arena-hero glide-in ${pip.ladder.level >= 2 ? 'is-pip-lit' : ''}" data-pk="pair-${pairIdx}">
+              <span class="pair-word"><span class="pair-chip arena-hero-prompt">${pair.left}</span>${hearWordPill(pair.left, 'is-compact')}</span>
               <span class="pair-vs">&harr;</span>
-              <span class="pair-word"><span class="pair-chip">${pair.right}</span>${hearWordPill(pair.right, 'is-compact')}</span>
+              <span class="pair-word"><span class="pair-chip arena-hero-prompt">${pair.right}</span>${hearWordPill(pair.right, 'is-compact')}</span>
             </div>
             ${renderPipStrip({
-              message: grammarFeedback || 'Pick Synonym Twins or Antonym Opposites.',
+              message: grammarFeedback || 'Same meaning, or opposite?',
               tone: grammarTone,
               ladder: pip.ladder,
               hints: pairHints(pair),
             })}
             <div class="lever-row">
               <button type="button" class="lever-btn active-am" data-pair-ans="synonym">
-                <strong>SYNONYM TWINS</strong>
-                <small>Same meaning</small>
+                <strong>SAME</strong>
+                <small>Synonyms</small>
               </button>
               <button type="button" class="lever-btn active-pm" data-pair-ans="antonym">
-                <strong>ANTONYM OPPOSITES</strong>
-                <small>Opposite meaning</small>
+                <strong>OPPOSITE</strong>
+                <small>Antonyms</small>
               </button>
             </div>
           </div>
@@ -540,11 +540,11 @@ export function mountArena4InsectDome(
     return `
       <div class="studio-card center-stack" data-pk="s1-done">
         <div class="complete-emblem">${icon('check', 28)}</div>
-        <h2>Grammar Block-Bridge Complete</h2>
-        <p>Every Noun, Verb, Adjective, Synonym, and Antonym snapped cleanly into place.</p>
+        <h2>Word Types Done!</h2>
+        <p>Great job with nouns, verbs, adjectives, and word pairs!</p>
         <button type="button" class="big-btn gold" data-goto-stage="2">
           ${icon('bug', 17)}
-          <span>Enter Insect Lab</span>
+          <span>Next: Bug Lab</span>
           ${icon('chevronRight', 16)}
         </button>
       </div>
@@ -576,8 +576,8 @@ export function mountArena4InsectDome(
     return `
       <div class="studio-card bug-lab-card" data-pk="s2-build">
         <div class="studio-head">
-          <h2>Entomologist Build-a-Bug <span class="head-count">Part 1 of 2</span></h2>
-          <p>Build a glowing firefly-beetle: pick each body part, then decide where the legs and antennae belong.</p>
+          <h2>Build a Bug <span class="head-count">Part 1 of 2</span></h2>
+          <p>Pick each body part. Then add the legs and antennae.</p>
         </div>
 
         <div class="bug-lab-grid">
@@ -599,7 +599,7 @@ export function mountArena4InsectDome(
 
             <div class="bug-question glide-in ${pip.ladder.level >= 2 ? 'is-pip-target' : ''}" data-pk="bugq-${qKey}">
               <div class="card-tag">${tag}</div>
-              <h3 class="bug-question-text">${question}</h3>
+              <h3 class="bug-question-text arena-hero-prompt math-hero-question">${question}</h3>
               <div class="bug-choice-row" role="group" aria-label="${question}">
                 ${choiceOrder(qKey)
                   .map(
@@ -665,11 +665,11 @@ export function mountArena4InsectDome(
       return `
         <div class="studio-card center-stack" data-pk="s2-done">
           <div class="complete-emblem">${icon('check', 28)}</div>
-          <h2>Certified Snow-Dome Entomologist</h2>
-          <p>You built a true 6-legged insect, caught every real bug into the Snow-Dome, and shooed every sneaky impostor!</p>
+          <h2>Bug Lab Done!</h2>
+          <p>You built an insect and found every real bug!</p>
           <button type="button" class="big-btn gold" data-goto-stage="3">
             ${icon('sparkle', 17)}
-            <span>Enter Movement Break</span>
+            <span>Next: Wiggle Break</span>
             ${icon('chevronRight', 16)}
           </button>
         </div>
@@ -685,21 +685,24 @@ export function mountArena4InsectDome(
     return `
       <div class="studio-card bouncer-card bug-catcher-card" data-pk="s2-bouncer">
         <div class="studio-head">
-          <h2>Snow-Dome Bug Catcher <span class="head-count tabular-num">${creatureIdx + 1}/${bouncerRound.length}</span></h2>
-          <p>Look closely at the critter! Catch true 6-leg insects into the Snow-Dome — shoo sneaky impostors away.</p>
+          <h2>Bug Catcher <span class="head-count tabular-num">${creatureIdx + 1}/${bouncerRound.length}</span></h2>
+          <p>Count the legs and body parts.</p>
         </div>
 
         <div class="bouncer-grid bug-catcher-grid">
           <div class="bouncer-dome-col">
             ${renderDome()}
             <div class="bouncer-tally tabular-num">
-              <span>${icon('snowflake', 13)} Caught in Dome <strong>${admitted}</strong></span>
+              <span>${icon('snowflake', 13)} Caught <strong>${admitted}</strong></span>
               <span>${icon('refresh', 13)} Shooed <strong>${bounced}</strong></span>
             </div>
             <div class="deck-track-pips bouncer-pips" aria-hidden="true">${pips}</div>
           </div>
 
           <div class="bouncer-main-col">
+            <div class="arena-hero catcher-hero">
+              <div class="arena-hero-prompt">Is it an insect?</div>
+            </div>
             <div class="critter-viewport bouncer-creature glide-in ${solved ? 'is-solved' : ''} ${outcomeCls} ${highlightAnatomy ? 'has-pip-spotlight' : ''}" data-pk="cr-${creatureIdx}">
               ${solveBurst()}
               <div class="catcher-net-burst" aria-hidden="true">
@@ -722,17 +725,17 @@ export function mountArena4InsectDome(
 
             <div class="lever-row bouncer-row">
               <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="in">
-                <strong>${icon('snowflake', 16)} Catch into Dome</strong>
-                <small>True 6-leg insect</small>
+                <strong>${icon('snowflake', 16)} Catch it!</strong>
+                <small>It is an insect</small>
               </button>
               <button type="button" class="lever-btn bouncer-btn" data-bounce-ans="out">
-                <strong>${icon('refresh', 16)} Shoo Impostor</strong>
-                <small>Bounce away!</small>
+                <strong>${icon('refresh', 16)} Shoo it!</strong>
+                <small>Not an insect</small>
               </button>
             </div>
 
             ${renderPipStrip({
-              message: insectFeedback || 'Count the body parts, legs, and antennae right on the critter!',
+              message: insectFeedback || 'Insects have 6 legs and 3 body parts.',
               tone: insectTone,
               ladder: pip.ladder,
               hints: creatureHints(cr),
@@ -772,8 +775,8 @@ export function mountArena4InsectDome(
     return `
       <div class="studio-card" data-pk="s3-wheel">
         <div class="studio-head">
-          <h2>5-Minute Spirit Movement Break</h2>
-          <p>Spin the wheel for a cozy body reset and claim your Arena 4 Star.</p>
+          <h2>Wiggle Break</h2>
+          <p>Spin the wheel, then move for 5 minutes!</p>
         </div>
 
         <div class="wheel-layout">
@@ -793,12 +796,12 @@ export function mountArena4InsectDome(
             ${
               chosen
                 ? `
-              <div class="movement-result-card">
-                <div class="mv-title">${chosen.title}</div>
+              <div class="movement-result-card arena-hero">
+                <div class="mv-title arena-hero-prompt">${chosen.title}</div>
                 <p>${chosen.prompt}</p>
               </div>
             `
-                : `<div class="movement-result-card"><p>Tap <strong>Spin Wheel</strong> to pick your movement break.</p></div>`
+                : `<div class="movement-result-card arena-hero"><div class="mv-title arena-hero-prompt">Spin the wheel!</div><p>The wheel picks your wiggle.</p></div>`
             }
 
             <div class="movement-timer-box">
@@ -814,7 +817,7 @@ export function mountArena4InsectDome(
 
             <button type="button" class="big-btn gold full-width" data-action="claim-movement" ${canClaimBreak ? '' : 'disabled'}>
               ${icon(canClaimBreak ? 'starFilled' : 'lock', 16)}
-              <span>${canClaimBreak ? 'Finish Movement Break & Claim Star' : 'Spin Wheel First'}</span>
+              <span>${canClaimBreak ? 'I Did It! Get My Star' : 'Spin the Wheel First'}</span>
             </button>
           </div>
         </div>
@@ -831,9 +834,9 @@ export function mountArena4InsectDome(
     const s2 = isStage2Done();
     const s3 = isStage3Done();
     const steps: FocusStepSpec[] = [
-      { id: '1', label: 'Grammar Block-Bridge', done: s1, unlocked: true },
-      { id: '2', label: 'Insect Lab & Bug Catcher', done: s2, unlocked: s1 },
-      { id: '3', label: 'Movement Break Wheel', done: s3, unlocked: s1 && s2 },
+      { id: '1', label: 'Word Types', done: s1, unlocked: true },
+      { id: '2', label: 'Bug Lab', done: s2, unlocked: s1 },
+      { id: '3', label: 'Wiggle Break', done: s3, unlocked: s1 && s2 },
     ];
 
     kit.patch(`
@@ -934,7 +937,7 @@ export function mountArena4InsectDome(
     } else {
       sfx.playSoftBoing();
       grammarTone = 'warn';
-      grammarFeedback = `Rewind Shield: ${w.hint}`;
+      grammarFeedback = `Try again! ${w.hint}`;
       pip.ladder.recordMiss();
       slipWithBeat('.ore-stage-box');
     }

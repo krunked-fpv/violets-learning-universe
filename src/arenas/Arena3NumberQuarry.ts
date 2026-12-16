@@ -3,10 +3,19 @@ import { logExpandedFormSlip, logMathFactSlip } from '../state/storage';
 import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
-import { createTouchKeypad, type TouchKeypadController } from '../ui/TouchKeypad';
+import { createTouchKeypad, mirrorLiveAnswer, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { MathFactCard } from '../weeks/types';
 import { expandedHints, factHints, numberLineHints, ppwHints } from './pipHints';
-import { BEAT_MS, createKeypadSlot, createStudio, replayClass, shuffleDeck } from './studioKit';
+import {
+  BEAT_MS,
+  boldNumbers,
+  createKeypadSlot,
+  createStudio,
+  liveAnswerSlot,
+  replayClass,
+  shuffleDeck,
+  splitStoryQuestion,
+} from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
 type StageKey = '1' | '2' | '3';
@@ -48,6 +57,47 @@ type ExpandedSubStep =
   | 'bundle'
   | 'final-sum';
 
+export interface ExpandedNotebookState {
+  tensSumDone: boolean;
+  onesSumDone: boolean;
+  bundled: boolean;
+}
+
+export interface ExpandedNotebookLine {
+  key: 'tens' | 'ones' | 'bridge';
+  label: string;
+  math: string;
+}
+
+/**
+ * The finished lines of the Tens & Ones notebook, always TRUE equations in 2nd-grade expanded form.
+ * A bundle (10 ones -> 1 ten) never rewrites a sum: `50 + 20 = 70` and `6 + 7 = 13` stay exactly as
+ * solved, and the regroup appears as its own honest bridge line `70 + 13 = 80 + 3`.
+ */
+export function expandedNotebookLines(a: number, b: number, st: ExpandedNotebookState): ExpandedNotebookLine[] {
+  const aT = Math.floor(a / 10) * 10;
+  const bT = Math.floor(b / 10) * 10;
+  const aO = a % 10;
+  const bO = b % 10;
+  const tens = aT + bT;
+  const ones = aO + bO;
+  const lines: ExpandedNotebookLine[] = [];
+  if (st.tensSumDone) lines.push({ key: 'tens', label: 'Tens', math: `${aT} + ${bT} = ${tens}` });
+  if (st.onesSumDone) lines.push({ key: 'ones', label: 'Ones', math: `${aO} + ${bO} = ${ones}` });
+  if (st.bundled && ones >= 10) {
+    lines.push({ key: 'bridge', label: 'Trade 10 ones', math: `${tens} + ${ones} = ${tens + 10} + ${ones - 10}` });
+  }
+  return lines;
+}
+
+/** Calm default strip text that always matches the CURRENT step (never a stale instruction). */
+function expandedIdleMessage(step: ExpandedSubStep): string {
+  if (step === 'shatter-a' || step === 'shatter-b') return 'Tap the glowing block.';
+  if (step === 'bundle') return 'Tap the gold Trade button.';
+  if (step === 'final-sum') return 'Type the total on the keypad.';
+  return 'Type the answer on the keypad.';
+}
+
 function renderMakeTenBridge(a: number, b: number, autoBridge: boolean): string {
   const big = Math.max(a, b);
   const small = Math.min(a, b);
@@ -76,8 +126,8 @@ function renderMakeTenBridge(a: number, b: number, autoBridge: boolean): string 
       <div class="make-ten-title">
         ${
           canBridge && autoBridge
-            ? `Make-10 Bridge: Move <strong>${need}</strong> to make 10 &rarr; <strong>10 + ${rem} = ?</strong>`
-            : `Ten-Frame Visual (${big} + ${small})`
+            ? `Make 10: move <strong>${need}</strong> &rarr; <strong>10 + ${rem} = ?</strong>`
+            : `Ten-frame: ${big} + ${small}`
         }
       </div>
       <div class="ten-frames-row">
@@ -146,8 +196,9 @@ function buildNumberLineSvg(
  * Arena 3 — Number-Block Quarry (1-on-1 Focus Studio)
  * Strict 3-step sequential mastery lock with 3-Dot Progress Stepper:
  * - Step 1: +6 Challenger Deck (physical 0-9 keyboard + touch keypad, auto Make-10 Bridge on misses, 2-turn re-queue)
- * - Step 2: Fade-the-Scaffold Block-Shatter Expanded Form (#1 Guided Model, #2-#4 manual Tens/Ones splits + shatter pop + Bundle 10)
- * - Step 3: Part-Part-Whole Retell Gate + Open Number Line
+ * - Step 2: Add Tens & Ones in expanded form (#1 guided, #2-#4 split / break apart / add / trade 10 ones),
+ *           every line a TRUE equation (see expandedNotebookLines), the live answer in the hero
+ * - Step 3: Story Problems: Parts & Whole gate + Open Number Line, the question as the hero
  */
 export function mountArena3NumberQuarry(
   container: HTMLElement,
@@ -300,11 +351,11 @@ export function mountArena3NumberQuarry(
       return `
         <div class="studio-card center-stack">
           <div class="complete-emblem">${icon('check', 28)}</div>
-          <h2>+6 Challenger Deck Mastered</h2>
-          <p>Every fact answered cleanly! Ready to shatter number blocks in Expanded Form?</p>
+          <h2>+6 Facts Done!</h2>
+          <p>Great job! Next up: add tens and ones.</p>
           <button type="button" class="big-btn gold" data-goto-stage="2">
             ${icon('pickaxe', 17)}
-            <span>Enter Block-Shatter Math</span>
+            <span>Next: Tens &amp; Ones</span>
             ${icon('chevronRight', 16)}
           </button>
         </div>
@@ -316,29 +367,27 @@ export function mountArena3NumberQuarry(
     return `
       <div class="studio-card quarry-workstation" data-pk="s1-deck">
         <div class="studio-head">
-          <h2>+6 Challenger Deck</h2>
-          <p>Take your time — type the sum on your keyboard or tap the keypad.</p>
+          <h2>+6 Facts</h2>
         </div>
 
         <div class="fact-layout workstation-grid">
           <div class="fact-main-col">
-            <div class="fact-card-box glide-in ${card.tier === 'plus6' ? 'tier-plus6' : ''} ${solved ? 'is-solved' : ''}" data-pk="fact-${factTurn}">
+            <div class="fact-card-box arena-hero glide-in ${card.tier === 'plus6' ? 'tier-plus6' : ''} ${solved ? 'is-solved' : ''}" data-pk="fact-${factTurn}">
               <span class="solve-burst crystal-shards" aria-hidden="true">${'<i></i>'.repeat(8)}</span>
               <div class="fact-card-top">
                 <span class="fact-tier-badge">${card.tag}</span>
-                ${item.secondChance ? `<span class="second-chance-pill">${icon('sparkle', 13)} Second-Chance Mastery Try</span>` : ''}
+                ${item.secondChance ? `<span class="second-chance-pill">${icon('sparkle', 13)} Try it again</span>` : ''}
               </div>
-              <div class="fact-equation tabular-num">${card.a} + ${card.b} = <span class="eq-q ${solved ? 'is-cracked' : ''}">${solved ? card.answer : '?'}</span></div>
+              <div class="fact-equation math-hero-equation tabular-num">${card.a} + ${card.b} = ${liveAnswerSlot(solved ? String(card.answer) : '', { chars: 2, locked: solved, extraClass: `eq-q ${solved ? 'is-cracked' : ''}` })}</div>
             </div>
 
-            <div class="crystal-track" role="progressbar" aria-label="Crystal Progress" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${factMastered}">
+            <div class="crystal-track" role="progressbar" aria-label="Facts done" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${factMastered}">
               <div class="crystal-track-head">
-                <span class="card-tag">${icon('gem', 13)} CRYSTAL PROGRESS</span>
                 <span class="crystal-track-count tabular-num">Mastered <strong>${factMastered}/${total}</strong></span>
                 <span class="streak-flame heat-${heat} tabular-num">${icon('flame', 15)} Streak <strong>${factStreak}</strong></span>
                 <button type="button" class="pill-btn secondary crystal-tool-btn" data-action="toggle-ten-frame">
                   ${icon('gem', 13)}
-                  <span>${showTenFrame ? 'Hide Ten-Frame' : 'Ten-Frame Helper'}</span>
+                  <span>${showTenFrame ? 'Hide Ten-Frame' : 'Ten-Frame'}</span>
                 </button>
               </div>
               <div class="crystal-pips">
@@ -361,7 +410,7 @@ export function mountArena3NumberQuarry(
 
             ${showTenFrame || showMakeTenBridge || pip.ladder.level >= 2 ? renderMakeTenBridge(card.a, card.b, showMakeTenBridge || pip.ladder.level >= 2) : ''}
             ${renderPipStrip({
-              message: factFeedback || 'Enter the sum using 0-9 keys or the touch keypad.',
+              message: factFeedback || 'Type the answer.',
               tone: factTone,
               ladder: pip.ladder,
               hints: factHints(card),
@@ -379,11 +428,11 @@ export function mountArena3NumberQuarry(
       return `
         <div class="studio-card center-stack">
           <div class="complete-emblem">${icon('check', 28)}</div>
-          <h2>All 4 Blocks Shattered &amp; Bundled</h2>
-          <p>Expanded Form &amp; regrouping mastered! Ready for Open Number Line stories?</p>
+          <h2>Tens &amp; Ones Done!</h2>
+          <p>You added tens and ones like a pro. Next up: story problems!</p>
           <button type="button" class="big-btn gold" data-goto-stage="3">
             ${icon('compass', 17)}
-            <span>Enter Open Number Line</span>
+            <span>Next: Story Problems</span>
             ${icon('chevronRight', 16)}
           </button>
         </div>
@@ -399,33 +448,55 @@ export function mountArena3NumberQuarry(
     const finalTens = bundled ? rawTens + 10 : rawTens;
     const finalOnes = bundled ? rawOnes - 10 : rawOnes;
 
-    const stepPromptMap: Record<ExpandedSubStep, string> = {
-      'split-a-tens': `Enter the TENS value inside ${prob.a} (${Math.floor(prob.a / 10)} tens).`,
-      'split-a-ones': `Enter the ONES value inside ${prob.a}.`,
-      'shatter-a': `Tap block ${prob.a} to shatter it into Tens & Ones!`,
-      'split-b-tens': `Enter the TENS value inside ${prob.b}.`,
-      'split-b-ones': `Enter the ONES value inside ${prob.b}.`,
-      'shatter-b': `Tap block ${prob.b} to shatter it into Tens & Ones!`,
-      'sum-tens': `Add the Tens: ${aT} + ${bT} = ?`,
-      'sum-ones': `Add the Ones: ${aO} + ${bO} = ?`,
-      bundle: `${rawOnes} Ones is 10 or more — tap "Bundle 10 Ones -> 1 Ten"!`,
-      'final-sum': `Combine ${finalTens} + ${finalOnes} for the final sum.`,
+    // The active step line: a short plain instruction + (for typing steps) the live answer box
+    const live = () => liveAnswerSlot('', { chars: 2 });
+    const later = `<span class="exp-later">?</span>`;
+    const stepLine: Record<ExpandedSubStep, { label: string; math: string }> = {
+      'split-a-tens': { label: `Split ${prob.a}`, math: `${prob.a} = ${live()} + ${later}` },
+      'split-a-ones': { label: `Split ${prob.a}`, math: `${prob.a} = ${aT} + ${live()}` },
+      'shatter-a': { label: `Tap ${prob.a} to break it into tens and ones`, math: '' },
+      'split-b-tens': { label: `Split ${prob.b}`, math: `${prob.b} = ${live()} + ${later}` },
+      'split-b-ones': { label: `Split ${prob.b}`, math: `${prob.b} = ${bT} + ${live()}` },
+      'shatter-b': { label: `Tap ${prob.b} to break it into tens and ones`, math: '' },
+      'sum-tens': { label: 'Add the tens', math: `${aT} + ${bT} = ${live()}` },
+      'sum-ones': { label: 'Add the ones', math: `${aO} + ${bO} = ${live()}` },
+      bundle: { label: `${rawOnes} ones! Trade 10 ones for 1 ten`, math: '' },
+      'final-sum': { label: `Add ${finalTens} + ${finalOnes}. Type the total up top!`, math: '' },
     };
+    const step = stepLine[expStep];
+    const notebook = expandedNotebookLines(prob.a, prob.b, { tensSumDone, onesSumDone, bundled });
+    const heroSlot = solved
+      ? liveAnswerSlot(String(prob.a + prob.b), { chars: 3, locked: true })
+      : expStep === 'final-sum'
+        ? liveAnswerSlot('', { chars: 3 })
+        : `<span class="math-hero-answer is-empty is-waiting" style="--slot-ch:3">?</span>`;
+    const blockHint = (ready: boolean) => (ready ? 'Tap to break apart' : '&nbsp;');
 
     return `
-      <div class="studio-card glide-in" data-pk="s2-${expIdx}">
+      <div class="studio-card glide-in exp-card" data-pk="s2-${expIdx}" data-exp-step="${expStep}" data-exp-a="${prob.a}" data-exp-b="${prob.b}">
         <div class="studio-head">
           <div class="story-header-row">
-            <h2>Block-Shatter Expanded Form <span class="head-count tabular-num">${expIdx + 1}/${data.expandedProblems.length}</span></h2>
-            ${prob.guidedModel ? `<span class="guided-pill">Guided Model</span>` : `<span class="scaffold-pill">Your Turn</span>`}
+            <h2>Add Tens &amp; Ones <span class="head-count tabular-num">${expIdx + 1}/${data.expandedProblems.length}</span></h2>
+            ${prob.guidedModel ? `<span class="guided-pill">Pip shows you</span>` : `<span class="scaffold-pill">Your Turn</span>`}
           </div>
-          <p>${prob.story}</p>
         </div>
 
-        <div class="expanded-equation-banner tabular-num">${prob.a} + ${prob.b}</div>
+        <div class="arena-hero exp-hero">
+          <div class="expanded-equation-banner math-hero-equation tabular-num">${prob.a} + ${prob.b} = ${heroSlot}</div>
+        </div>
 
         <div class="shatter-workspace ${solved ? 'is-solved' : ''} ${pip.ladder.level >= 2 ? `pip-focus-${pipFocusForStep()}` : ''}">
           <div class="shatter-left">
+            <div class="exp-step-prompt ${step.math ? 'has-math' : ''}" data-role="step-prompt">
+              <span class="exp-step-label">${step.label}</span>
+              ${step.math ? `<span class="exp-step-math tabular-num">${step.math}</span>` : ''}
+              ${
+                expStep === 'bundle'
+                  ? `<button type="button" class="big-btn gold bundle-btn" data-action="bundle-ten">${icon('sparkle', 16)}<span>Trade 10 ones</span></button>`
+                  : ''
+              }
+            </div>
+
             <div class="block-pair-grid">
               <div class="shatter-slot">
                 ${
@@ -437,7 +508,7 @@ export function mountArena3NumberQuarry(
                     : `
                   <button type="button" class="voxel-ore-block block-a ${expStep === 'shatter-a' ? 'pulse-ready' : ''}" data-action="shatter-a" ${expStep === 'shatter-a' ? '' : 'disabled'}>
                     <span class="ore-num tabular-num ${expStep.startsWith('split-a') ? 'is-pip-subject' : ''}">${digitSpans(prob.a)}</span>
-                    <small>${expStep === 'shatter-a' ? 'Tap to Shatter' : 'Split Tens & Ones First'}</small>
+                    <small>${blockHint(expStep === 'shatter-a')}</small>
                   </button>
                 `
                 }
@@ -453,7 +524,7 @@ export function mountArena3NumberQuarry(
                     : `
                   <button type="button" class="voxel-ore-block block-b ${expStep === 'shatter-b' ? 'pulse-ready' : ''}" data-action="shatter-b" ${expStep === 'shatter-b' ? '' : 'disabled'}>
                     <span class="ore-num tabular-num ${expStep.startsWith('split-b') ? 'is-pip-subject' : ''}">${digitSpans(prob.b)}</span>
-                    <small>${expStep === 'shatter-b' ? 'Tap to Shatter' : 'Finish Block 1 / Split'}</small>
+                    <small>${blockHint(expStep === 'shatter-b')}</small>
                   </button>
                 `
                 }
@@ -461,35 +532,18 @@ export function mountArena3NumberQuarry(
             </div>
 
             ${
-              aShattered && bShattered
-                ? `
-              <div class="expanded-tally-box">
-                <div class="tally-row tally-tens tabular-num">
-                  <span>Tens: ${aT} + ${bT} =</span>
-                  <strong>${tensSumDone ? finalTens : '?'}</strong>
-                  ${bundled ? `<span class="bundle-tag">+10 bundled</span>` : ''}
-                </div>
-                <div class="tally-row tally-ones tabular-num">
-                  <span>Ones: ${aO} + ${bO} =</span>
-                  <strong>${onesSumDone ? (bundled ? `${finalOnes} (was ${rawOnes})` : rawOnes) : '?'}</strong>
-                </div>
-                ${
-                  expStep === 'bundle'
-                    ? `
-                  <button type="button" class="big-btn gold bundle-btn" data-action="bundle-ten">
-                    ${icon('sparkle', 16)}
-                    <span>Bundle 10 Ones &rarr; 1 Ten</span>
-                  </button>
-                `
-                    : ''
-                }
-              </div>
-            `
+              notebook.length
+                ? `<div class="expanded-tally-box">${notebook
+                    .map(
+                      (line) =>
+                        `<div class="tally-row tally-${line.key} tabular-num"><span class="tally-label">${line.label}</span><strong class="tally-math">${line.math}</strong></div>`,
+                    )
+                    .join('')}</div>`
                 : ''
             }
 
             ${renderPipStrip({
-              message: expFeedback || stepPromptMap[expStep],
+              message: expFeedback || expandedIdleMessage(expStep),
               tone: expTone,
               ladder: pip.ladder,
               hints: expandedHints(prob, expStep, bundled),
@@ -509,7 +563,7 @@ export function mountArena3NumberQuarry(
         <div class="studio-card center-stack">
           <div class="complete-emblem is-gold">${icon('starFilled', 30)}</div>
           <h2>Number-Block Quarry Mastered</h2>
-          <p>You conquered +6 facts, Block-Shatter Expanded Form, and Open Number Lines! +25 Bonus Blocks added.</p>
+          <p>You did +6 facts, tens and ones, and story problems! +25 bonus blocks.</p>
           <button type="button" class="big-btn gold" data-action="close">
             ${icon('sparkle', 17)}
             <span>Return to Sanctuary</span>
@@ -525,24 +579,34 @@ export function mountArena3NumberQuarry(
 
     const nextTenAdd = (Math.floor(nlCurrent / 10) + 1) * 10 - nlCurrent;
     const prevTenSub = nlCurrent % 10 === 0 ? 10 : nlCurrent % 10;
+    const { body, question } = splitStoryQuestion(st.story);
+    const heroSlot = solved
+      ? ` ${liveAnswerSlot(String(st.targetAnswer), { chars: 3, locked: true })}`
+      : coachUnlocked
+        ? ` ${liveAnswerSlot('', { chars: 3 })}`
+        : '';
 
     return `
-      <div class="studio-card glide-in ${solved ? 'is-solved' : ''}" data-pk="s3-${storyIdx}">
+      <div class="studio-card glide-in story-card ${solved ? 'is-solved' : ''}" data-pk="s3-${storyIdx}">
         <div class="studio-head">
           <div class="story-header-row">
-            <h2>${st.title} <span class="head-count tabular-num">${storyIdx + 1}/${data.storyProblems.length}</span></h2>
-            <span class="scratch-paper-badge">${icon('feather', 13)} Scratch Paper Ready</span>
+            <h2>Story Problem <span class="head-count tabular-num">${storyIdx + 1}/${data.storyProblems.length}</span></h2>
           </div>
-          <p class="story-problem-text">${st.story}</p>
+          ${body ? `<p class="story-problem-text">${boldNumbers(body)}</p>` : ''}
         </div>
 
-        <section class="ppw-gate-box ${coachUnlocked ? 'unlocked' : 'locked'} ${!coachUnlocked && pip.ladder.level >= 2 ? 'pip-glow-whole' : ''}">
-          <div class="card-tag">PART-PART-WHOLE RETELL GATE</div>
-          ${
-            coachUnlocked
-              ? `<div class="gate-unlocked-pill">${icon('check', 15)} Snow-Bridge unlocked! Hop on the number line and enter your answer.</div>`
-              : `
-            <p class="muted-note">Map the <strong>WHOLE</strong> and <strong>PARTS</strong> (use <code>?</code> for what we are finding).</p>
+        <div class="arena-hero story-hero">
+          <div class="arena-hero-prompt math-hero-question">${question}${heroSlot}</div>
+        </div>
+
+        ${
+          coachUnlocked
+            ? ''
+            : `
+        <section class="ppw-gate-box locked ${pip.ladder.level >= 2 ? 'pip-glow-whole' : ''}">
+          <div class="card-tag">PARTS AND WHOLE</div>
+          ${`
+            <p class="muted-note">Which number is the <strong>whole</strong>? Which are the <strong>parts</strong>? Use <code>?</code> for the number we need.</p>
             <div class="ppw-diagram">
               <div class="ppw-whole-bar">
                 <span>WHOLE</span>
@@ -569,15 +633,16 @@ export function mountArena3NumberQuarry(
               </div>
             </div>
             <div class="row-actions">
-              <button type="button" class="pill-btn primary" data-action="check-ppw">Check Map</button>
+              <button type="button" class="pill-btn primary" data-action="check-ppw">Check</button>
               <button type="button" class="big-btn gold" data-action="coach-unlock" ${ppwVerified ? '' : 'disabled'}>
                 ${icon('check', 16)}
-                <span>Coach: Explained Aloud — Unlock</span>
+                <span>I told Coach my plan</span>
               </button>
             </div>
-          `
-          }
+          `}
         </section>
+        `
+        }
 
         ${
           coachUnlocked
@@ -589,14 +654,14 @@ export function mountArena3NumberQuarry(
                 <button type="button" class="hop-btn tabular-num" data-hop="-10">-10</button>
                 <button type="button" class="hop-btn tabular-num" data-hop="-1">-1</button>
                 <button type="button" class="hop-btn friendly tabular-num ${pip.ladder.level >= 2 ? 'is-pip-target' : ''}" data-hop="${st.direction === 'add' ? nextTenAdd : -prevTenSub}">
-                  Friendly-10 (${st.direction === 'add' ? `+${nextTenAdd}` : `-${prevTenSub}`})
+                  Next ten (${st.direction === 'add' ? `+${nextTenAdd}` : `-${prevTenSub}`})
                 </button>
                 <button type="button" class="hop-btn tabular-num" data-hop="1">+1</button>
                 <button type="button" class="hop-btn tabular-num" data-hop="10">+10</button>
                 <button type="button" class="pill-btn secondary" data-action="reset-hops">Reset</button>
               </div>
               ${renderPipStrip({
-                message: nlFeedback || `At ${nlCurrent}. Make clean hops, then type your final answer.`,
+                message: nlFeedback || `You are on ${nlCurrent}. Hop, then type the answer.`,
                 tone: nlTone,
                 ladder: pip.ladder,
                 hints: numberLineHints(st, nlCurrent),
@@ -606,7 +671,7 @@ export function mountArena3NumberQuarry(
           </div>
         `
             : renderPipStrip({
-                message: nlFeedback || 'Complete the Part-Part-Whole map and explain your plan aloud.',
+                message: nlFeedback || 'Pick the whole and the parts, then tell Coach your plan.',
                 tone: nlTone,
                 ladder: pip.ladder,
                 hints: ppwHints(st),
@@ -622,9 +687,9 @@ export function mountArena3NumberQuarry(
     const s2 = isStage2Done();
     const s3 = isStage3Done();
     const steps: FocusStepSpec[] = [
-      { id: '1', label: '+6 Challenger Deck', done: s1, unlocked: true },
-      { id: '2', label: 'Block-Shatter Expanded Form', done: s2, unlocked: s1 },
-      { id: '3', label: 'Open Number Line', done: s3, unlocked: s1 && s2 },
+      { id: '1', label: '+6 Facts', done: s1, unlocked: true },
+      { id: '2', label: 'Add Tens & Ones', done: s2, unlocked: s1 },
+      { id: '3', label: 'Story Problems', done: s3, unlocked: s1 && s2 },
     ];
 
     kit.patch(`
@@ -674,7 +739,7 @@ export function mountArena3NumberQuarry(
         sfx.playSparkle();
         factStatus.set(item.card.id, 'retry');
         factTone = 'good';
-        factFeedback = `Nice fix! ${item.card.a} + ${item.card.b} = ${item.card.answer}. Returns 2 cards later.`;
+        factFeedback = `Yes! ${item.card.a} + ${item.card.b} = ${item.card.answer}. It comes back soon.`;
       } else {
         factStatus.set(item.card.id, 'mastered');
         factMastered++;
@@ -683,7 +748,7 @@ export function mountArena3NumberQuarry(
         const bonus = factStreak >= 3 ? 12 : 8;
         ctx.awardGems(bonus, `Fact ${item.card.a}+${item.card.b}`);
         factTone = 'gold';
-         factFeedback = `Clean mastery! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
+        factFeedback = `Yes! ${item.card.a} + ${item.card.b} = ${item.card.answer}.`;
       }
       solveWithBeat(() => {
         factQueue.shift();
@@ -705,12 +770,12 @@ export function mountArena3NumberQuarry(
               arena3: { ...s.dailyBoards.arena3, flashcardsDone: true },
             },
           }));
-          if (!alreadyDone) ctx.awardBlocks(10, '+6 Challenger Deck');
+          if (!alreadyDone) ctx.awardBlocks(10, '+6 Facts');
           const starRes = ctx.completeArena(3);
           if (starRes.newlyAwarded) {
             ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
           } else {
-            ctx.toast('+6 Deck mastered! Block-Shatter unlocked.', 'gold');
+            ctx.toast('+6 Facts done! Tens & Ones is open.', 'gold');
           }
         } else {
           sfx.playGlideIn();
@@ -730,8 +795,8 @@ export function mountArena3NumberQuarry(
     const need = 10 - big;
     factFeedback =
       item.card.answer > 10 && need > 0
-        ? `Use the Make-10 Bridge: move ${need} from ${small} to fill 10, then add what is left.`
-        : `Check the Ten-Frame dots and try again.`;
+        ? `Try again! Move ${need} from ${small} to make 10, then add the rest.`
+        : `Try again! Count the dots.`;
     ctx.updateState((s) => logMathFactSlip(s, `${item.card.a} + ${item.card.b}`, item.card.answer));
     slipWithBeat('.fact-main-col');
   };
@@ -744,8 +809,8 @@ export function mountArena3NumberQuarry(
       expTone = 'neutral';
       expFeedback =
         expStep === 'bundle'
-          ? 'Tap the glowing "Bundle 10 Ones -> 1 Ten" button first.'
-          : 'Tap the glowing number block to shatter it first.';
+          ? 'Tap the gold Trade button first.'
+          : 'Tap the glowing block first.';
       render();
       return;
     }
@@ -774,9 +839,9 @@ export function mountArena3NumberQuarry(
       ctx.updateState((s) => logExpandedFormSlip(s));
       if (expStep === 'split-a-tens' || expStep === 'split-b-tens') {
         const targetNum = expStep === 'split-a-tens' ? prob.a : prob.b;
-        expFeedback = `The tens digit in ${targetNum} stands for ${Math.floor(targetNum / 10)} tens (${Math.floor(targetNum / 10)}0).`;
+        expFeedback = `Try again! The ${Math.floor(targetNum / 10)} in ${targetNum} means ${Math.floor(targetNum / 10)} tens.`;
       } else {
-        expFeedback = `Rewind Shield: Count the Ten-Pillars and Ones carefully and try again.`;
+        expFeedback = `Try again!`;
       }
       slipWithBeat('.shatter-workspace');
       return;
@@ -787,31 +852,31 @@ export function mountArena3NumberQuarry(
     keypad.current()?.setValue('');
     if (expStep === 'split-a-tens') {
       expStep = 'split-a-ones';
-      expFeedback = `Yes! ${aT} tens. Now enter the ones in ${prob.a}.`;
+      expFeedback = `Yes! ${aT / 10} tens is ${aT}.`;
     } else if (expStep === 'split-a-ones') {
       expStep = 'shatter-a';
-      expFeedback = `${prob.a} = ${aT} + ${aO}. Tap block ${prob.a} to shatter it!`;
+      expFeedback = `Yes! ${prob.a} = ${aT} + ${aO}.`;
     } else if (expStep === 'split-b-tens') {
       expStep = 'split-b-ones';
-      expFeedback = `Yes! ${bT} tens. Now enter the ones in ${prob.b}.`;
+      expFeedback = `Yes! ${bT / 10} tens is ${bT}.`;
     } else if (expStep === 'split-b-ones') {
       expStep = 'shatter-b';
-      expFeedback = `${prob.b} = ${bT} + ${bO}. Tap block ${prob.b} to shatter it!`;
+      expFeedback = `Yes! ${prob.b} = ${bT} + ${bO}.`;
     } else if (expStep === 'sum-tens') {
       tensSumDone = true;
       expStep = 'sum-ones';
-      expFeedback = `${aT} + ${bT} = ${rawTens}. Now add the Ones (${aO} + ${bO}).`;
+      expFeedback = `Yes! ${aT} + ${bT} = ${rawTens}.`;
     } else if (expStep === 'sum-ones') {
       onesSumDone = true;
       expStep = rawOnes >= 10 ? 'bundle' : 'final-sum';
       expFeedback =
         rawOnes >= 10
-          ? `${aO} + ${bO} = ${rawOnes}. Tap Bundle 10 Ones -> 1 Ten!`
-          : `${aO} + ${bO} = ${rawOnes}. Now combine Tens + Ones.`;
+          ? `Yes! ${aO} + ${bO} = ${rawOnes}.`
+          : `Yes! ${aO} + ${bO} = ${rawOnes}.`;
     } else if (expStep === 'final-sum') {
       sfx.playGoldenCrit();
       ctx.awardGems(20, `Expanded Form ${prob.a}+${prob.b}`);
-      expFeedback = `${prob.a} + ${prob.b} = ${finalSum}. Cleanly solved!`;
+      expFeedback = `Yes! ${prob.a} + ${prob.b} = ${finalSum}.`;
       solveWithBeat(() => {
         if (expIdx + 1 >= data.expandedProblems.length) {
           expIdx++;
@@ -823,16 +888,16 @@ export function mountArena3NumberQuarry(
               arena3: { ...s.dailyBoards.arena3, expandedDone: true },
             },
           }));
-          if (!alreadyDone) ctx.awardBlocks(10, 'Block-Shatter Expanded Form');
+          if (!alreadyDone) ctx.awardBlocks(10, 'Tens & Ones');
           const starRes = ctx.completeArena(3);
           if (starRes.newlyAwarded) {
             ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
           } else {
-            ctx.toast('Expanded Form mastered! Number Line unlocked.', 'gold');
+            ctx.toast('Tens & Ones done! Story Problems are open.', 'gold');
           }
         } else {
           initExpandedProblem(expIdx + 1);
-          expFeedback = `Next block ready — take your time.`;
+          expFeedback = `Here comes the next one!`;
           expTone = 'good';
           sfx.playGlideIn();
         }
@@ -852,7 +917,7 @@ export function mountArena3NumberQuarry(
       sfx.playGoldenCrit();
       ctx.awardGems(22, `Number Line: ${st.title}`);
       nlTone = 'good';
-      nlFeedback = `${st.targetAnswer} — you crossed the Snow-Bridge!`;
+      nlFeedback = `Yes! The answer is ${st.targetAnswer}.`;
       solveWithBeat(() => {
         if (storyIdx + 1 >= data.storyProblems.length) {
           storyIdx++;
@@ -864,7 +929,7 @@ export function mountArena3NumberQuarry(
               arena3: { ...s.dailyBoards.arena3, numberLineDone: true },
             },
           }));
-          if (!alreadyDone) ctx.awardBlocks(10, 'Open Number Line Stories');
+          if (!alreadyDone) ctx.awardBlocks(10, 'Story Problems');
           const starRes = ctx.completeArena(3);
           if (starRes.newlyAwarded) {
             ctx.toast('Arena 3 Star & +25 Bonus Blocks earned!', 'gold');
@@ -879,72 +944,55 @@ export function mountArena3NumberQuarry(
     sfx.playRewindShield();
     nlTone = 'warn';
     pip.ladder.recordMiss();
-    nlFeedback = `Rewind Shield: ${st.hint}`;
+    nlFeedback = `Try again! ${st.hint}`;
     slipWithBeat('.nl-workspace');
   };
+
+  /** The live answer shows up in the huge foreground question, so the keypad keeps no 2nd readout. */
+  const mirror = (val: string) => mirrorLiveAnswer(container, val);
 
   const syncKeypads = () => {
     if (activeStage === '1' && factQueue[0]) {
       const item = factQueue[0];
       keypad.sync('[data-mount="fact-keypad"]', `fact-${factTurn}`, () =>
         createTouchKeypad({
-          label: 'Type the Sum',
           placeholder: '?',
           maxDigits: 2,
-          submitLabel: 'Check Sum',
+          submitLabel: 'Check',
+          externalDisplay: true,
+          onChange: mirror,
           onSubmit: (val) => submitFact(item, val),
         }),
       );
-      return;
-    }
-
-    if (activeStage === '2' && data.expandedProblems[expIdx]) {
-      const prob = data.expandedProblems[expIdx];
-      const aT = Math.floor(prob.a / 10) * 10;
-      const aO = prob.a % 10;
-      const bT = Math.floor(prob.b / 10) * 10;
-      const bO = prob.b % 10;
-      const labelMap: Record<ExpandedSubStep, string> = {
-        'split-a-tens': `Tens in ${prob.a}`,
-        'split-a-ones': `Ones in ${prob.a}`,
-        'shatter-a': `Tap block ${prob.a} first`,
-        'split-b-tens': `Tens in ${prob.b}`,
-        'split-b-ones': `Ones in ${prob.b}`,
-        'shatter-b': `Tap block ${prob.b} first`,
-        'sum-tens': `${aT} + ${bT} = ?`,
-        'sum-ones': `${aO} + ${bO} = ?`,
-        bundle: 'Bundle 10 Ones first',
-        'final-sum': `${prob.a} + ${prob.b} = ?`,
-      };
+    } else if (activeStage === '2' && data.expandedProblems[expIdx]) {
       const problemIdx = expIdx;
-      const ctrl = keypad.sync('[data-mount="expanded-keypad"]', `exp-${problemIdx}`, () =>
+      keypad.sync('[data-mount="expanded-keypad"]', `exp-${problemIdx}`, () =>
         createTouchKeypad({
-          label: labelMap[expStep],
           placeholder: '?',
           maxDigits: 3,
           submitLabel: 'Check',
+          externalDisplay: true,
+          onChange: mirror,
           onSubmit: (val) => submitExpanded(problemIdx, val),
         }),
       );
-      ctrl?.setLabel(labelMap[expStep]);
-      return;
-    }
-
-    if (activeStage === '3' && coachUnlocked && data.storyProblems[storyIdx]) {
+    } else if (activeStage === '3' && coachUnlocked && data.storyProblems[storyIdx]) {
       const problemIdx = storyIdx;
       keypad.sync('[data-mount="nl-keypad"]', `nl-${problemIdx}`, () =>
         createTouchKeypad({
-          label: 'Final Answer',
           placeholder: '?',
           maxDigits: 3,
-          submitLabel: 'Submit',
+          submitLabel: 'Check',
+          externalDisplay: true,
+          onChange: mirror,
           onSubmit: (val) => submitNumberLine(problemIdx, val),
         }),
       );
-      return;
+    } else {
+      keypad.sync('', null, () => null as never);
     }
-
-    keypad.sync('', null, () => null as never);
+    // Re-renders rebuild the answer box empty: put the typed digits straight back (same frame, no blink)
+    mirror(keypad.current()?.getValue() ?? '');
   };
 
   const gotoStage = (next: StageKey) => {
@@ -987,8 +1035,8 @@ export function mountArena3NumberQuarry(
     expStep = prob.guidedModel ? 'shatter-b' : 'split-b-tens';
     expTone = 'good';
     expFeedback = prob.guidedModel
-      ? `Shattered ${prob.a} into ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Now tap ${prob.b}!`
-      : `Shattered ${prob.a}! Now enter the Tens inside ${prob.b}.`;
+      ? `${prob.a} = ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Nice!`
+      : `${prob.a} = ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Nice!`;
     kit.beat.run(BEAT_MS.settle, render);
     render();
   });
@@ -1001,7 +1049,7 @@ export function mountArena3NumberQuarry(
     bJustShattered = true;
     expStep = 'sum-tens';
     expTone = 'good';
-    expFeedback = `Both blocks shattered! Add the Ten-Pillars first.`;
+    expFeedback = `${prob.b} = ${Math.floor(prob.b / 10) * 10} + ${prob.b % 10}. Nice!`;
     kit.beat.run(BEAT_MS.settle, render);
     render();
   });
@@ -1012,7 +1060,7 @@ export function mountArena3NumberQuarry(
     bundled = true;
     expStep = 'final-sum';
     expTone = 'good';
-    expFeedback = `10 Ones bundled into 1 new Ten! Now type the final sum.`;
+    expFeedback = `10 ones make 1 ten!`;
     kit.beat.run(BEAT_MS.settle, render);
     render();
   });
@@ -1044,7 +1092,7 @@ export function mountArena3NumberQuarry(
       sfx.playSparkle();
       ppwVerified = true;
       nlTone = 'good';
-      nlFeedback = `Spot-on map! Retell your plan aloud to Coach to unlock the bridge.`;
+      nlFeedback = `Yes! Now tell Coach your plan.`;
       render();
     } else {
       sfx.playRewindShield();
@@ -1053,8 +1101,8 @@ export function mountArena3NumberQuarry(
       pip.ladder.recordMiss();
       nlFeedback =
         st.missingRole === 'whole'
-          ? `Combining two groups to find the total means WHOLE is "?".`
-          : `We already know the starting total (${st.whole}) as WHOLE, so one PART is "?".`;
+          ? `Putting two groups together? Then the whole is "?".`
+          : `We know the whole (${st.whole}), so one part is "?".`;
       kit.beat.run(BEAT_MS.slip);
       render();
       replayClass(container.querySelector('.ppw-gate-box'), 'wobble');
@@ -1066,7 +1114,7 @@ export function mountArena3NumberQuarry(
     sfx.playBeaconIgnite();
     coachUnlocked = true;
     nlTone = 'good';
-    nlFeedback = `Snow-Bridge unlocked! Hop cleanly to the answer, then enter it.`;
+    nlFeedback = `Hop on the number line, then type the answer.`;
     render();
   });
 

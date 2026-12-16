@@ -446,7 +446,7 @@ describe('Pass 5B "Ask Pip" inside the Arenas (DOM, zero penalty, in-place)', ()
     );
     const arena = mountArena1AnvilForge(host, ctx);
     const gems = getState().gems;
-    expect(host.textContent).toContain('Cold Keyboard Boss Forge');
+    expect(host.textContent).toContain('Spell It');
     const strip = host.querySelector('.pip-strip');
     expect(pipLevel(host)).toBe(0);
 

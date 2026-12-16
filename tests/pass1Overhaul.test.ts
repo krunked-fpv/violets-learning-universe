@@ -270,7 +270,7 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     // Verify Focus Bar 3-dot stepper (NO legacy Stage A/B/C tab bar!)
     expect(host.querySelectorAll('[data-focus-step]')).toHaveLength(3);
     expect(host.querySelector('.stage-tabs')).toBeNull();
-    expect(host.textContent).toContain('Cold Keyboard Boss Forge');
+    expect(host.textContent).toContain('Spell It');
 
     // Pass 4: every solved / slipped prompt holds a calm transition beat (input locked) — let it settle
     const typeWord = (word: string) => {
@@ -296,12 +296,12 @@ describe('Pass 1 — Path A Persistence, Chapters, Build Terrace & Focus Studios
     }
     typeWord('cause');
     expect(host.textContent).toContain('Mastered: 1 / 10');
-    expect(host.textContent).toContain('returns 2 turns later');
+    expect(host.textContent).toContain('comes back soon');
 
     // Word 3 ("sauce") & Word 4 ("haunt") pass -> then "cause" returns as Second-Chance Mastery Try!
     typeWord('sauce');
     typeWord('haunt');
-    expect(host.textContent).toContain('Second-Chance Mastery Try');
+    expect(host.textContent).toContain('Try it again');
     typeWord('cause');
     expect(host.textContent).toContain('Mastered: 4 / 10');
 

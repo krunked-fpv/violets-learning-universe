@@ -384,6 +384,34 @@ export function deckTrack(
   `;
 }
 
+/**
+ * Flat 3-Zone Card Grammar — the live answer box inside the huge foreground question
+ * (`56 + 27 = [ ? ]`). The Touch Keypad mirrors every key press into it (`mirrorLiveAnswer`),
+ * and `locked` freezes it (e.g. the solved answer) so typing can never overwrite it.
+ * `chars` reserves a fixed width so typing never nudges the equation sideways (zero shift).
+ */
+export function liveAnswerSlot(
+  value: string,
+  opts: { placeholder?: string; chars?: number; locked?: boolean; extraClass?: string } = {},
+): string {
+  const placeholder = opts.placeholder ?? '?';
+  const chars = opts.chars ?? Math.max(2, placeholder.length);
+  const cls = ['math-hero-answer', value ? '' : 'is-empty', opts.extraClass ?? ''].filter(Boolean).join(' ');
+  return `<span class="${cls}" data-role="live-answer" data-placeholder="${placeholder}"${opts.locked ? ' data-locked="true"' : ''} style="--slot-ch:${chars}" aria-live="polite">${value || placeholder}</span>`;
+}
+
+/** Wraps a short story sentence's numbers in <strong> so the key numbers pop (plain text input only). */
+export function boldNumbers(text: string): string {
+  return text.replace(/\b(\d+(?::\d{2})?)\b/g, '<strong>$1</strong>');
+}
+
+/** Splits a word problem into its story and the final question sentence (`How many …?`). */
+export function splitStoryQuestion(story: string): { body: string; question: string } {
+  const m = /^(.*?[.!])\s+([^.!?]*\?)\s*$/.exec(story.trim());
+  if (!m) return { body: '', question: story.trim() };
+  return { body: m[1].trim(), question: m[2].trim() };
+}
+
 /** v2.5 Wave B: CSS-only celebration particles — they burst while the parent carries `.is-solved`. */
 export function solveBurst(extraClass = ''): string {
   const cls = extraClass ? `solve-burst ${extraClass}` : 'solve-burst';

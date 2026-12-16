@@ -153,7 +153,7 @@ describe('Security & Async Lifecycle Regressions', () => {
     expect(s1.getUserMedia).toHaveBeenCalledTimes(1);
 
     s1.host.querySelector<HTMLButtonElement>('[data-goto-stage="2"]')?.click();
-    expect(s1.host.textContent).toContain('Opinion & Narrative Studio');
+    expect(s1.host.textContent).toContain('Writing Time');
 
     const stopTrack1 = vi.fn();
     s1.resolveMic({ getTracks: () => [{ stop: stopTrack1 }] } as unknown as MediaStream);
@@ -162,7 +162,7 @@ describe('Security & Async Lifecycle Regressions', () => {
 
     expect(stopTrack1).toHaveBeenCalledTimes(1);
     expect(s1.audioCtxCtor).not.toHaveBeenCalled();
-    expect(s1.host.textContent).toContain('Opinion & Narrative Studio');
+    expect(s1.host.textContent).toContain('Writing Time');
     s1.mounted.destroy?.();
 
     // Case 2: Unmount Arena 5 completely while permission is pending

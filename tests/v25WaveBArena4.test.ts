@@ -216,7 +216,7 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
 
     // The finished bug glows, then the animated Snow-Dome Bug Catcher glides in
     settle(800);
-    expect(h.host.textContent).toContain('Snow-Dome Bug Catcher');
+    expect(h.host.textContent).toContain('Bug Catcher');
     expect(h.host.querySelectorAll('[data-bounce-ans]')).toHaveLength(2);
     expect(h.host.querySelector('.creature-stats')).toBeNull();
     mounted.destroy?.();
@@ -305,8 +305,8 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
       // Neutral Catch into Dome / Shoo Impostor verdict buttons
       const btns = Array.from(h.host.querySelectorAll<HTMLButtonElement>('[data-bounce-ans]'));
       expect(new Set(btns.map((b) => b.className)).size).toBe(1);
-      expect(btns[0].textContent).toContain('Catch into Dome');
-      expect(btns[1].textContent).toContain('Shoo Impostor');
+      expect(btns[0].textContent).toContain('Catch it!');
+      expect(btns[1].textContent).toContain('Shoo it!');
       if (i === 0) {
         h.host.querySelector<HTMLButtonElement>(`[data-bounce-ans="${cr.isInsect ? 'out' : 'in'}"]`)!.click();
         expect(h.host.querySelector('.bouncer-creature h4')!.textContent!.trim()).toBe(name);
@@ -323,7 +323,7 @@ describe('v2.5 Wave B — Arena 4 DOM: Tap to Hear, shuffled play order, Build-a
     const kinds = seen.map((id) => A4.creatures.find((c) => c.id === id)!.isInsect);
     expect(kinds.filter(Boolean)).toHaveLength(2);
     expect(h.getState().dailyBoards.arena4.insectDone).toBe(true);
-    expect(h.host.textContent).toContain('Certified Snow-Dome Entomologist');
+    expect(h.host.textContent).toContain('Bug Lab Done!');
     expect(h.host.querySelector('[data-goto-stage="3"]')).not.toBeNull();
     mounted.destroy?.();
   });

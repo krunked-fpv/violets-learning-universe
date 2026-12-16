@@ -175,8 +175,8 @@ export function mountArena5CozyCabin(
   let readingTone: 'neutral' | 'good' | 'warn' = 'neutral';
   let activeQuoteKey: string | null = null;
   let stageReaction: 'idle' | 'quote' | 'celebrate' | 'nudge' = 'idle';
-  let stageBadge = 'SCENE READY';
-  let stageSpeech = 'Tap a glowing quote line in the story to hear Pip act it out — or direct the next beat!';
+  let stageBadge = 'READY';
+  let stageSpeech = 'Tap a yellow quote and I will act it out!';
   let micActive = false;
   let micPending = false;
   let micRequestToken = 0;
@@ -385,13 +385,19 @@ export function mountArena5CozyCabin(
     );
     const quoteCounter = { idx: 0 };
     const takeLetters = ['A', 'B', 'C', 'D'];
+    // The active question is the huge foreground prompt (the beat card below only holds the choices)
+    const heroQuestion = activeBeat
+      ? activeBeat.prompt
+      : unfinishedStoryIdx >= 0
+        ? `${escapeHtml(p.title)} is done!`
+        : `All ${totalBeats} questions done!`;
 
     return `
       <div class="studio-card story-director-card" data-pk="s1-reading">
         <div class="studio-head reading-head">
           <div class="director-title-col">
             <h2>Pip's Story Director <span class="head-count tabular-num">${displayedBeatNum}/${totalBeats}</span></h2>
-            <p>Tap any glowing <span class="quote-highlight">&ldquo;quote cue&rdquo;</span> to act it out, then direct each story beat!</p>
+            <p>Tap a <span class="quote-highlight">yellow quote</span> to hear Pip act it out.</p>
           </div>
 
           <div class="director-head-controls">
@@ -412,7 +418,7 @@ export function mountArena5CozyCabin(
             <div class="reading-pet-bar director-mic-strip" title="${escapeHtml(micStatus)}">
               <button type="button" class="pill-btn ${micActive || micPending ? 'gold' : 'secondary'}" data-action="toggle-mic">
                 ${icon('mic', 14)}
-                <span>${micPending ? 'Cancel Mic' : micActive ? 'Mic Live' : 'Mic Sparkle Bar'}</span>
+                <span>${micPending ? 'Cancel Mic' : micActive ? 'Mic On' : 'Mic'}</span>
               </button>
               <div class="mic-meter" aria-hidden="true"><div class="mic-meter-fill" data-role="mic-bar-fill" style="width:${micActive ? 16 : 0}%"></div></div>
               <small class="muted-note">${escapeHtml(micStatus)}</small>
@@ -435,13 +441,16 @@ export function mountArena5CozyCabin(
           <span class="clapboard-count tabular-num">${answeredQuestions.size}/${totalBeats}</span>
         </div>
 
+        <div class="arena-hero director-hero">
+          <div class="arena-hero-prompt math-hero-question" data-role="director-question">${heroQuestion}</div>
+        </div>
+
         <div class="reading-split director-split">
           <div class="reading-left">
             <article class="passage-box director-script-box glide-in" data-pk="passage-${passageIdx}">
               <div class="script-head-row">
                 <h4>${p.title}</h4>
-                <span class="script-cue-tip">${icon('sparkle', 13)} Tap quotes for stage cues</span>
-              </div>
+                </div>
               ${p.paragraphs.map((_para, pIdx) => renderParagraph(p, pIdx, quoteCounter)).join('')}
             </article>
           </div>
@@ -475,12 +484,7 @@ export function mountArena5CozyCabin(
                   ? `
                 <div class="comp-q-card director-beat-card glide-in ${answeredQuestions.has(activeBeat.id) ? 'done' : ''} ${solvingQuestion === activeBeat.id ? 'is-solved' : ''}" data-pk="q-${activeBeat.id}">
                   <div class="director-beat-kicker tabular-num">
-                    <span>${icon('sparkle', 13)} BEAT ${activeGlobalIdx + 1} OF ${totalBeats}</span>
-                    <span>${escapeHtml(p.title)}</span>
-                  </div>
-                  <div class="comp-q-prompt">
-                    ${answeredQuestions.has(activeBeat.id) ? icon('check', 16, 'icon-mint') : icon('play', 14, 'icon-amethyst')}
-                    <span>${activeBeat.prompt}</span>
+                    <span>${icon('sparkle', 13)} QUESTION ${activeGlobalIdx + 1} OF ${totalBeats}</span>
                   </div>
                   <div class="comp-choices director-action-cards">
                     ${activeBeat.choices
@@ -499,21 +503,19 @@ export function mountArena5CozyCabin(
                   : unfinishedStoryIdx >= 0
                     ? `
                 <div class="comp-q-card director-beat-card director-story-done done" data-pk="story-done-${passageIdx}">
-                  <div class="comp-q-prompt">${icon('check', 16, 'icon-mint')} <span>${escapeHtml(p.title)} beats complete!</span></div>
-                  <p class="muted-note">Tap any quote to replay it, or hop to Story ${unfinishedStoryIdx + 1} to direct the next scene.</p>
+                  <p class="muted-note">Now try Story ${unfinishedStoryIdx + 1}.</p>
                   <button type="button" class="big-btn gold" data-passage="${unfinishedStoryIdx}">
                     ${icon('play', 15)}
-                    <span>Direct Story ${unfinishedStoryIdx + 1}: ${escapeHtml(data.passages[unfinishedStoryIdx].title)}</span>
+                    <span>Go to Story ${unfinishedStoryIdx + 1}</span>
                   </button>
                 </div>
               `
                     : `
                 <div class="comp-q-card director-beat-card director-story-done done" data-pk="all-beats-done">
-                  <div class="comp-q-prompt">${icon('starFilled', 16, 'icon-gold')} <span>All ${totalBeats} Story Director Beats Complete!</span></div>
-                  <p class="muted-note">Bravo, Director! Replay any glowing quote or step into the Writing Studio.</p>
+                  <p class="muted-note">Great job! Tap Next to start writing.</p>
                   <button type="button" class="big-btn gold" data-goto-stage="2">
                     ${icon('chevronRight', 16)}
-                    <span>Continue to Writing Studio</span>
+                    <span>Next: Writing</span>
                   </button>
                 </div>
               `
@@ -524,16 +526,15 @@ export function mountArena5CozyCabin(
 
         <div class="stage-footer reading-footer">
           ${renderPipStrip({
-            message: readingFeedback || `Direct all ${totalBeats} story beats across both stories to unlock Writing Studio.`,
+            message: readingFeedback || 'Pick the best answer.',
             tone: readingTone,
             ladder: pip.ladder,
             hints: pipQuestion() ? readingHints() : null,
             extraClass: 'footer-feedback',
           })}
-          <span class="tabular-num">Beats: <strong>${answeredQuestions.size} / ${totalBeats}</strong></span>
           <button type="button" class="big-btn ${canAdvance ? 'gold' : 'secondary'}" data-goto-stage="2" ${canAdvance ? '' : 'disabled'}>
             ${canAdvance ? icon('chevronRight', 17) : icon('lock', 15)}
-            <span>${canAdvance ? 'Continue to Writing Studio' : `Direct all ${totalBeats} beats to unlock`}</span>
+            <span>${canAdvance ? 'Next: Writing' : `Answer all ${totalBeats} to go on`}</span>
           </button>
         </div>
       </div>
@@ -548,8 +549,11 @@ export function mountArena5CozyCabin(
     return `
       <div class="studio-card" data-pk="s2-writing">
         <div class="studio-head">
-          <h2>Opinion &amp; Narrative Studio</h2>
-          <p>Assemble your 4-part opinion paragraph and polish a short personal narrative.</p>
+          <h2>Writing Time</h2>
+        </div>
+
+        <div class="arena-hero writing-hero">
+          <div class="arena-hero-prompt">Build your opinion!</div>
         </div>
 
         <div class="writing-split">
@@ -580,13 +584,13 @@ export function mountArena5CozyCabin(
           </div>
 
           <div class="assembled-paragraph">
-            <div class="card-tag">ASSEMBLED OPINION PARAGRAPH</div>
+            <div class="card-tag">YOUR PARAGRAPH</div>
             <p>${paragraph}</p>
           </div>
         </div>
 
         <div class="narrative-card writing-col writing-col-narrative">
-          <div class="card-tag">MINI PERSONAL NARRATIVE</div>
+          <div class="card-tag">WRITE ABOUT YOU</div>
           <div class="row-actions">
             ${data.narrativePrompts
               .map(
@@ -595,11 +599,11 @@ export function mountArena5CozyCabin(
               )
               .join('')}
           </div>
-          <p class="muted-note"><strong>Spark:</strong> ${data.narrativePrompts[narrativePromptIdx]}</p>
+          <p class="muted-note"><strong>Idea:</strong> ${data.narrativePrompts[narrativePromptIdx]}</p>
           <textarea class="narrative-input" rows="3" data-role="narrative-text">${escapeHtml(narrativeText)}</textarea>
 
           <div class="self-editor-row">
-            <strong>3-Point Self-Editor:</strong>
+            <strong>Check your writing:</strong>
             ${[
               { id: 'cap', label: 'Capital Letter' },
               { id: 'space', label: 'Finger Spaces' },
@@ -617,10 +621,10 @@ export function mountArena5CozyCabin(
           </div>
 
           <div class="stage-footer">
-            <span>${allSelfChecked ? 'Ready to open the 3D Mosaic Easel.' : 'Check all 3 Self-Editor boxes to continue.'}</span>
+            <span>${allSelfChecked ? 'All checked!' : 'Check all 3 boxes.'}</span>
             <button type="button" class="big-btn ${allSelfChecked ? 'gold' : 'primary'}" data-action="save-writing">
               ${icon('palette', 17)}
-              <span>Lock In &amp; Open 3D Easel</span>
+              <span>Done! Open the Easel</span>
             </button>
           </div>
         </div>
@@ -641,8 +645,11 @@ export function mountArena5CozyCabin(
     return `
       <div class="studio-card" data-pk="s3-easel">
         <div class="studio-head">
-          <h2>Live 16&times;16 Voxel Mosaic Easel</h2>
-          <p>Paint or stamp your artwork, then hang it live on the 3D Cozy Cabin Easel.</p>
+          <h2>Art Easel</h2>
+        </div>
+
+        <div class="arena-hero easel-hero">
+          <div class="arena-hero-prompt">Paint a picture!</div>
         </div>
 
         <div class="mosaic-studio-layout">
@@ -673,12 +680,12 @@ export function mountArena5CozyCabin(
             </div>
 
             <div class="row-actions">
-              <button type="button" class="pill-btn secondary" data-action="clear-mosaic">Clear Canvas</button>
+              <button type="button" class="pill-btn secondary" data-action="clear-mosaic">Clear</button>
             </div>
 
             <button type="button" class="big-btn gold hang-art-btn" data-action="hang-art">
               ${icon('sparkle', 17)}
-              <span>Hang On My 3D Island</span>
+              <span>Hang It in My Cabin</span>
             </button>
           </div>
         </div>
@@ -694,8 +701,8 @@ export function mountArena5CozyCabin(
     const s3 = isStage3Done();
     const steps: FocusStepSpec[] = [
       { id: '1', label: 'Story Director', done: s1, unlocked: true },
-      { id: '2', label: 'Opinion & Narrative', done: s2, unlocked: s1 },
-      { id: '3', label: 'Live 3D Voxel Easel', done: s3, unlocked: s1 && s2 },
+      { id: '2', label: 'Writing', done: s2, unlocked: s1 },
+      { id: '3', label: 'Art Easel', done: s3, unlocked: s1 && s2 },
     ];
 
     kit.patch(`
@@ -748,8 +755,8 @@ export function mountArena5CozyCabin(
     passageIdx = next;
     activeQuoteKey = null;
     stageReaction = 'idle';
-    stageBadge = 'SCENE READY';
-    stageSpeech = `Lights up on "${data.passages[next].title}"! Tap a glowing quote or direct the beat.`;
+    stageBadge = 'READY';
+    stageSpeech = `Here is "${data.passages[next].title}"! Tap a yellow quote.`;
     sfx.playGlideIn();
     render();
   });
@@ -785,10 +792,10 @@ export function mountArena5CozyCabin(
       answeredQuestions.add(q.id);
       ctx.awardGems(10, 'Story Director Beat', q.id);
       readingTone = 'good';
-      readingFeedback = 'Action! Spot-on Story Director beat!';
+      readingFeedback = 'Yes! Great answer!';
       stageReaction = 'celebrate';
-      stageBadge = 'GREAT TAKE!';
-      stageSpeech = 'Bravo, Director! That beat brought the whole scene to life!';
+      stageBadge = 'YES!';
+      stageSpeech = 'Great answer! You really read that story.';
       solvingQuestion = q.id;
       const totalQuestions = data.passages.reduce((acc, item) => acc + item.questions.length, 0);
       kit.beat.run(BEAT_MS.advance, () => {
@@ -805,8 +812,8 @@ export function mountArena5CozyCabin(
           if (!alreadyDone) ctx.awardBlocks(10, "Pip's Story Director");
           const starRes = ctx.completeArena(5);
           if (starRes.newlyAwarded) ctx.toast('Arena 5 Star & +25 Bonus Blocks earned!', 'gold');
-          stageBadge = 'WRAP PARTY!';
-          stageSpeech = 'All 4 story beats directed! Writing Studio is unlocked!';
+          stageBadge = 'ALL DONE!';
+          stageSpeech = 'You answered every question! Writing is open.';
         } else {
           // Smoothly cue Story 2 (or whichever story still has beats) when current story finishes
           const currentDone = pas.questions.every((item) => answeredQuestions.has(item.id));
@@ -819,13 +826,13 @@ export function mountArena5CozyCabin(
               activeQuoteKey = null;
               stageReaction = 'idle';
               stageBadge = 'NEXT STORY';
-              stageSpeech = `Scene change! Now directing "${data.passages[nextStoryIdx].title}"!`;
+              stageSpeech = `On to "${data.passages[nextStoryIdx].title}"!`;
               sfx.playGlideIn();
             }
           } else {
             stageReaction = 'idle';
-            stageBadge = 'NEXT BEAT';
-            stageSpeech = 'Nice take! Ready for the next beat in this story?';
+            stageBadge = 'NEXT';
+            stageSpeech = 'Nice! Ready for the next question?';
           }
         }
         render();
@@ -835,10 +842,10 @@ export function mountArena5CozyCabin(
     } else {
       sfx.playSoftBoing();
       readingTone = 'warn';
-      readingFeedback = `Rewind Shield: ${q.hint}`;
+      readingFeedback = `Try again! ${q.hint}`;
       stageReaction = 'nudge';
-      stageBadge = 'RETAKE';
-      stageSpeech = 'Let us check the script together and try another take!';
+      stageBadge = 'TRY AGAIN';
+      stageSpeech = 'Let us read the story again and try one more time!';
       pip.ladder.recordMiss();
       kit.beat.run(BEAT_MS.slip);
       render();

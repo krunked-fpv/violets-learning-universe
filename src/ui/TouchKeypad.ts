@@ -11,7 +11,23 @@ export interface TouchKeypadOptions {
   allowColon?: boolean;
   /** Automatically inserts `:` as digits are entered (`930` -> `9:30`, `1215` -> `12:15`). */
   autoColon?: boolean;
+  /**
+   * The live answer is shown by the arena's huge foreground question (its `[data-role="live-answer"]`
+   * slot), so the keypad's own small display row is hidden — one answer readout, never two.
+   */
+  externalDisplay?: boolean;
+  /** Fires after every change to the typed value (digits, backspace, clear, setValue). */
+  onChange?: (value: string) => void;
   onSubmit: (value: string) => void;
+}
+
+/** Writes `value` into the foreground question's live answer slot (or its placeholder when empty). */
+export function mirrorLiveAnswer(root: ParentNode, value: string): void {
+  const slot = root.querySelector<HTMLElement>('[data-role="live-answer"]');
+  if (!slot || slot.dataset.locked === 'true') return;
+  const next = value || slot.dataset.placeholder || '?';
+  if (slot.textContent !== next) slot.textContent = next;
+  slot.classList.toggle('is-empty', !value);
 }
 
 /**
@@ -92,10 +108,10 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
   let current = '';
 
   const root = document.createElement('div');
-  root.className = 'touch-keypad';
+  root.className = opts.externalDisplay ? 'touch-keypad has-external-display' : 'touch-keypad';
 
   root.innerHTML = `
-    ${opts.label ? `<div class="keypad-label">${opts.label}</div>` : ''}
+    ${opts.label && !opts.externalDisplay ? `<div class="keypad-label">${opts.label}</div>` : ''}
     <div class="keypad-display-row">
       <div class="keypad-display" data-role="display" aria-live="polite">
         <span class="keypad-placeholder">${opts.placeholder ?? '?'}</span>
@@ -131,6 +147,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     } else {
       displayEl.textContent = current;
     }
+    opts.onChange?.(current);
   };
 
   const handleKey = (key: string) => {
@@ -149,7 +166,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     if (key === 'submit') {
       if (!current.trim()) {
         sfx.playRewindShield();
-        setFeedback('Tap the numbers on the keypad first!', 'warn');
+        setFeedback('Type the answer', 'warn');
         return;
       }
       opts.onSubmit(current.trim());

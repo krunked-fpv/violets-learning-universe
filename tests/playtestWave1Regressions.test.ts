@@ -418,7 +418,7 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
     submitNumber(String(sum - 2));
 
     const title = host.querySelector('.make-ten-title')?.textContent ?? '';
-    expect(title).toContain(`Make-10 Bridge: Move ${need} to make 10`);
+    expect(title).toContain(`Make 10: move ${need}`);
     expect(title).toContain(`10 + ${rem} = ?`);
     expect(title).not.toContain(`= ${sum}`);
     mounted.destroy?.();
