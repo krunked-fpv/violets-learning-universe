@@ -1,4 +1,5 @@
-import { GATE_ALL, WalkMap, Walker, gateBit, type PlayZone } from './violetWalk';
+import { GATE_ALL, WalkMap, Walker, gateBit, walkCellCenter, walkCellIndex, type PlayZone } from './violetWalk';
+import type { InteriorZone } from './livingWorld';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
@@ -16,6 +17,7 @@ import {
   type ArchipelagoAnchors,
   type ArchipelagoBridgeAnchor,
   type ArchipelagoIslandAnchor,
+  type ChoppableSpec,
   type ChunkedMeshController,
   type ClockHandsSpec,
   type DistanceCullProp,
@@ -426,6 +428,124 @@ const WATERFALLS = [
   { x: B_FOREST.cx - 8.0, z: B_FOREST.cz + 16.0, dx: -0.5, dz: 0.866 },
 ] as const;
 
+// ---------------------------------------------------------------------------
+// v5.2 WALK-IN BIOME INTERIORS — six real rooms (single source of truth for the sculpt, the
+// WalkMap blockers and the engine's interior camera zones)
+// ---------------------------------------------------------------------------
+type DoorSide = 'n' | 's' | 'e' | 'w';
+/** 0.5u macro courses: 5.5u walls and a 4.0u-tall x 3.0u-wide always-open doorway. */
+const ROOM_WALL_COURSES = 11;
+const ROOM_DOOR_COURSES = 8;
+const ROOM_DOOR_HALF = 1.5;
+
+interface RoomDef {
+  readonly id: string;
+  readonly name: string;
+  /** 1..5 = homework biome, 6 = Crown Citadel (5/5). */
+  readonly biome: number;
+  readonly body: IslandBodySpec;
+  /** Inside faces of the walls (world units on the 0.5u lattice). */
+  readonly x0: number;
+  readonly x1: number;
+  readonly z0: number;
+  readonly z1: number;
+  /** Wall the doorway is cut into (n = -z, s = +z, w = -x, e = +x) and its centre along that wall. */
+  readonly door: DoorSide;
+  readonly doorAt: number;
+  readonly prop: { readonly id: string; readonly label: string; readonly x: number; readonly z: number; readonly colors: readonly number[] };
+}
+
+const ROOMS: readonly RoomDef[] = [
+  {
+    id: 'poke-center', name: 'Poké-Peak Center', biome: 1, body: B_SPARK,
+    x0: 60, x1: 69, z0: -52, z1: -45, door: 's', doorAt: 64.5,
+    prop: { id: 'healing-station', label: 'Crystal Healing Station', x: 64.5, z: -51.0, colors: [0x63e6be, 0xffffff, 0xff8787, 0xffd43b] },
+  },
+  {
+    id: 'sky-cottage', name: 'Cloudsdale Sky Cottage', biome: 2, body: B_CLOUD,
+    x0: -80, x1: -71, z0: -36, z1: -29, door: 'n', doorAt: -75.5,
+    prop: { id: 'prism-loom', label: 'Rainbow Prism Loom', x: -75.5, z: -29.75, colors: [0xb197fc, 0x74c0fc, 0x7be495, 0xffe066, 0xffa94d, 0xff6b81] },
+  },
+  {
+    id: 'banana-lab', name: 'Minion Banana Lab', biome: 3, body: B_BANANA,
+    x0: 74, x1: 83, z0: 22, z1: 29, door: 'n', doorAt: 78.5,
+    prop: { id: 'silly-button', label: 'Silly Lab Button', x: 78.5, z: 28.0, colors: [0xffe066, 0xff6b9d, 0x69db7c, 0xb197fc] },
+  },
+  {
+    id: 'spirit-hollow', name: 'Spirit Tree Hollow', biome: 4, body: B_FOREST,
+    x0: SPIRIT_TREE.x - 3.5, x1: SPIRIT_TREE.x + 3.5, z0: SPIRIT_TREE.z - 3.5, z1: SPIRIT_TREE.z + 3.5, door: 'e', doorAt: SPIRIT_TREE.z,
+    prop: { id: 'lantern-bell', label: 'Spirit Lantern Bell', x: SPIRIT_TREE.x - 2.5, z: SPIRIT_TREE.z, colors: [0xffd966, 0x5eead4, 0xfff3bf, 0x9ef01a] },
+  },
+  {
+    id: 'candy-bakery', name: 'Candy-Cat Frosted Café', biome: 5, body: B_CANDY,
+    x0: -4.5, x1: 4.5, z0: B_CANDY.cz - 11, z1: B_CANDY.cz - 4, door: 's', doorAt: 0,
+    prop: { id: 'service-bell', label: 'Bakery Service Bell', x: 0, z: B_CANDY.cz - 10.0, colors: [0xffd43b, 0xff8fb1, 0xffffff, 0x96f2d7] },
+  },
+  {
+    id: 'throne-hall', name: 'Aurora Throne Hall', biome: 6, body: B_CROWN,
+    x0: 5, x1: 14, z0: B_CROWN.cz + 12.5, z1: B_CROWN.cz + 19.5, door: 'w', doorAt: B_CROWN.cz + 16,
+    prop: { id: 'crown-showcase', label: 'Frostcrystal Crown Showcase', x: 13.0, z: B_CROWN.cz + 16, colors: [0xc084fc, 0xfbbf24, 0x63e6be, 0xf472b6] },
+  },
+];
+const roomById = (id: string): RoomDef => ROOMS.find((r) => r.id === id)!;
+/** Banana Lab bay: a flat y = 0 notch cut into the north quarry terraces for the lab to stand in. */
+const LAB_BAY = { x0: 72, x1: 85.5, z0: 20, z1: 31.5 };
+
+function roomZone(r: RoomDef): InteriorZone {
+  const alongX = r.door === 'n' || r.door === 's';
+  const floorY = r.body.y + U;
+  return {
+    id: r.id,
+    name: r.name,
+    biome: r.biome,
+    minX: r.x0,
+    maxX: r.x1,
+    minZ: r.z0,
+    maxZ: r.z1,
+    floorY,
+    ceilY: r.body.y + ROOM_WALL_COURSES * 0.5,
+    door: {
+      x: alongX ? r.doorAt : r.door === 'w' ? r.x0 : r.x1,
+      z: alongX ? (r.door === 'n' ? r.z0 : r.z1) : r.doorAt,
+      nx: r.door === 'w' ? -1 : r.door === 'e' ? 1 : 0,
+      nz: r.door === 'n' ? -1 : r.door === 's' ? 1 : 0,
+      width: ROOM_DOOR_HALF * 2,
+      height: ROOM_DOOR_COURSES * 0.5 - U,
+    },
+    prop: { id: r.prop.id, label: r.prop.label, x: r.prop.x, y: floorY + 1.1, z: r.prop.z, colors: r.prop.colors },
+  };
+}
+
+/**
+ * v5.2: the six walk-in biome interiors (NE Poké-Peak Center, NW Sky Cottage, SE Banana Lab,
+ * SW Spirit Tree Hollow, S Candy-Cat Café, N Aurora Throne Hall). Each sits behind its biome's
+ * Bridge Gate; the engine pulls the 3rd-person chase camera inside these boxes.
+ */
+export const INTERIOR_ZONES: readonly InteriorZone[] = ROOMS.map(roomZone);
+
+/** True inside a room's wall band (the doorway slot stays open). Feeds the WalkMap sampler. */
+function roomBlocks(r: RoomDef, x: number, z: number): boolean {
+  if (x <= r.x0 - 0.5 || x >= r.x1 + 0.5 || z <= r.z0 - 0.5 || z >= r.z1 + 0.5) return false;
+  if (x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1) return false;
+  const along = r.door === 'n' || r.door === 's' ? x : z;
+  if (Math.abs(along - r.doorAt) < ROOM_DOOR_HALF) {
+    if (r.door === 'n' ? z <= r.z0 : r.door === 's' ? z >= r.z1 : r.door === 'w' ? x <= r.x0 : x >= r.x1) return false;
+  }
+  return true;
+}
+
+/** Keep-out for pines, boulders, bushes and ground scatter: a room, its eaves and its doorstep apron. */
+function nearRoom(x: number, z: number, margin: number): boolean {
+  for (const r of ROOMS) {
+    if (x > r.x0 - 0.5 - margin && x < r.x1 + 0.5 + margin && z > r.z0 - 0.5 - margin && z < r.z1 + 0.5 + margin) return true;
+    const zone = roomZone(r).door;
+    const ax = zone.x + zone.nx * 3.0;
+    const az = zone.z + zone.nz * 3.0;
+    if (Math.abs(x - ax) < 2.6 + margin * 0.5 && Math.abs(z - az) < 2.6 + margin * 0.5) return true;
+  }
+  return false;
+}
+
 export interface GlideLedgeSpec {
   readonly id: string;
   readonly bridgeId: string;
@@ -561,9 +681,16 @@ const PATHS: Poly[] = [
   [[BR[3].bx, BR[3].bz], [DOME.x + 9.0, DOME.z - 2.0], [DOME.x + 4.5, DOME.z + 1.0]],
   [[DOME.x + 4.5, DOME.z + 1.0], [B_FOREST.cx + 2.0, B_FOREST.cz + 2.0], [RINK.x - 6.0, RINK.z - 5.0]],
   // Candy-Cat Bakery walk: bridge -> round the dollhouse cafe -> strawberry forecourt
-  [[BR[4].bx, BR[4].bz], [B_CANDY.cx - 6.0, B_CANDY.cz - 14.0], [B_CANDY.cx - 6.5, B_CANDY.cz - 2.0], [FORECOURT.x - 3.0, FORECOURT.z + 1.0]],
+  [[BR[4].bx, BR[4].bz], [B_CANDY.cx - 7.5, B_CANDY.cz - 14.0], [B_CANDY.cx - 8.0, B_CANDY.cz - 2.0], [FORECOURT.x - 3.0, FORECOURT.z + 1.0]],
   // Crown Citadel royal walk: Rainbow Bridge landing -> Vault dais
   [[B_CROWN.cx, B_CROWN.cz + BIOME_RADIUS], [B_CROWN.cx, B_CROWN.cz + 4.0]],
+  // v5.2 doorstep spurs: a paved walk from each biome's main path to its walk-in interior
+  [[FORGE.x - 9.0, FORGE.z + 12.0], [64.5, -41.0], [64.5, -44.0]],
+  [[TOWER.x + 9.0, TOWER.z + 8.0], [-75.5, -39.5], [-75.5, -37.0]],
+  [[RING_LINKS[1].bx, RING_LINKS[1].bz + 1.0], [78.5, 21.0]],
+  [[B_FOREST.cx + 2.0, B_FOREST.cz + 2.0], [SPIRIT_TREE.x + 5.0, SPIRIT_TREE.z]],
+  [[0, B_CANDY.cz - 3.0], [FORECOURT.x, FORECOURT.z - 1.5]],
+  [[B_CROWN.cx, B_CROWN.cz + 16.0], [4.0, B_CROWN.cz + 16.0]],
 ];
 
 /**
@@ -691,6 +818,8 @@ function surfaceAt(x: number, z: number): Surf {
       // Banana-yellow terraced quarry: y = 0 pit floor + open west mouth, stepping 2 -> 4 -> 2 back to the meadow
       const qr = Math.hypot(x - QUARRY.x, z - QUARRY.z);
       const inMouth = x < QUARRY.x - 4.0 && z > QUARRY.z - 4.5 && z < QUARRY.z + 4.5;
+      // v5.2: the Banana Lab bay, a flat notch cut into the north terraces for the walk-in lab
+      if (inRect(x, z, LAB_BAY.x0, LAB_BAY.x1, LAB_BAY.z0, LAB_BAY.z1)) break;
       if (qr < 9.5 || inMouth) kind = qr < 7.5 ? K_QUARRY : ground;
       else if (qr < 13.5) h = 2;
       else if (qr < 17.5) h = 4;
@@ -1216,10 +1345,58 @@ interface SculptCtx {
   blockers: ((x: number, z: number) => boolean)[];
   /** Macro boxes appended straight into the instanced buckets (0.5u-2.0u lattices, yawed ring-link slabs). */
   macro: MergedVoxelBox[];
+  /** v5.2 choppable decor: each tree / boulder cluster / snow-bush is sculpted into its own builder. */
+  chops: ChopDraft[];
+}
+
+interface ChopDraft {
+  kind: 'tree' | 'rock' | 'bush';
+  /** World-space foot of the prop (trunk centre). */
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  height: number;
+  colors: number[];
+  pb: VoxelBuilder;
 }
 
 function makeCtx(vb: VoxelBuilder, ultra: boolean): SculptCtx {
-  return { vb, ultra, inlay: new Set<number>(), blockers: [], macro: [] };
+  return { vb, ultra, inlay: new Set<number>(), blockers: [], macro: [], chops: [] };
+}
+
+/**
+ * Sculpts one choppable prop into a private builder. Its voxels are later tagged and appended to the
+ * shared instanced buckets, and its trunk cells become a live WalkMap obstacle instead of baked walls.
+ */
+function chopProp(
+  ctx: SculptCtx,
+  kind: ChopDraft['kind'],
+  x: number,
+  y: number,
+  z: number,
+  radius: number,
+  height: number,
+  colors: number[],
+  sculpt: (sub: SculptCtx) => void,
+): void {
+  const pb = new VoxelBuilder();
+  sculpt({ ...ctx, vb: pb });
+  ctx.chops.push({ kind, x, y, z, radius, height, colors, pb });
+}
+
+/** Low snow-capped holly bush (1u tall): a small choppable tuft between the pines. */
+function snowBush(ctx: SculptCtx, x: number, y: number, z: number): void {
+  const { vb } = ctx;
+  vb.fillGrid(x - 1, y, z - 1, x + 2, y + 2, z + 2, PAL.pineDeep, MI);
+  vb.fillGrid(x - 2, y, z, x + 3, y + 1, z + 1, PAL.pineDeep, MI);
+  vb.fillGrid(x, y, z - 2, x + 1, y + 1, z + 3, PAL.pineDeep, MI);
+  vb.fillGrid(x - 1, y + 2, z - 1, x + 2, y + 3, z + 2, PAL.pine, MI);
+  vb.fillGrid(x, y + 3, z, x + 1, y + 4, z + 1, PAL.snow, MI);
+  vb.setCell(x - 1, y + 3, z, PAL.snow, MI);
+  vb.setCell(x + 1, y + 3, z + 1, PAL.snow, MI);
+  vb.setCell(x + 1, y + 1, z - 2, PAL.rose, MI); // winter berries
+  vb.setCell(x - 2, y + 1, z + 1, PAL.rose, MI);
 }
 
 /** One flat walk-over decal cell resting on the terrain top (`gy` = first cell above the ground). */
@@ -1384,7 +1561,9 @@ function pine(ctx: SculptCtx, x: number, y: number, z: number, size: number): vo
   const { vb, ultra } = ctx;
   const cedar = hash3(x, 101, z) > 0.62;
   const tw = size >= 3 ? 2 : 1;
-  const th = (cedar ? 4 : 5) + size;
+  // v5.2: a tall bare bole. The lowest bough (and its drooping spray one cell below) starts >= 2.25u
+  // above the ground, so pine branches never snag Violet's head or the camera in 1P or 3P.
+  const th = Math.max(10, (cedar ? 9 : 10) + size);
   const tiers = (cedar ? 3 : 4) + size;
   const rBase = (cedar ? 3.2 : 2.3) + size * (cedar ? 1.55 : 1.4);
   const cx = x + tw / 2;
@@ -2033,227 +2212,416 @@ function sculptDome(ctx: SculptCtx): void {
 }
 
 // ---------------------------------------------------------------------------
-// LANDMARK 5 — COZY CABIN (static shell + dollhouse interior) & SLIDING ROOF
+// v5.2 WALK-IN BIOME INTERIORS — shells on the 0.5u macro lattice (shared instanced pools, zero
+// extra draw batches), a walk-over floor inlay, and fine-voxel furniture Violet walks around.
 // ---------------------------------------------------------------------------
-// Candy-Cat Bakery dollhouse cafe: 5.5u x 4.5u shell centred 4u north of the biome anchor, porch facing South (+z)
-const CABIN = {
-  x0: G(B_CANDY.cx) - 11,
-  x1: G(B_CANDY.cx) + 11,
-  z0: G(B_CANDY.cz - 4.0) - 9,
-  z1: G(B_CANDY.cz - 4.0) + 9,
-  wallTop: 13,
-};
-
-function sculptCabin(ctx: SculptCtx): void {
-  const { vb } = ctx;
-  const { x0, x1, z0, z1, wallTop } = CABIN;
-  const X = (n: number): number => x0 + n;
-
-  // Stone footing + plank floor
-  vb.fillGrid(x0 - 1, 0, z0 - 1, x1 + 1, 1, z1 + 1, PAL.cobbleDark, MS);
-  for (let gz = z0 + 1; gz < z1 - 1; gz++) {
-    vb.fillGrid(x0 + 1, 0, gz, x1 - 1, 1, gz + 1, (gz >> 1) % 2 === 0 ? PAL.plank : PAL.timberLight, MI);
-  }
-  // Log walls: alternating courses, dark corner posts, a dark sill log and wall plate
-  for (let gx = x0; gx < x1; gx++) {
-    for (let gz = z0; gz < z1; gz++) {
-      const ex = gx === x0 || gx === x1 - 1;
-      const ez = gz === z0 || gz === z1 - 1;
-      if (!ex && !ez) continue;
-      for (let gy = 1; gy < wallTop; gy++) {
-        const corner = ex && ez;
-        const col = corner || gy === wallTop - 1 || gy === 1 ? PAL.timberDark : gy % 2 === 0 ? PAL.timber : PAL.timberLight;
-        vb.setCell(gx, gy, gz, col, MI);
-      }
-    }
-  }
-  // Protruding log ends at the four corners (crisp notched-timber silhouette)
-  for (const [px, pz, dx, dz] of [[x0, z1 - 1, -1, 0], [x1 - 1, z1 - 1, 1, 0], [x0, z0, -1, 0], [x1 - 1, z0, 1, 0]] as [number, number, number, number][]) {
-    for (let gy = 2; gy < wallTop; gy += 2) vb.setCell(px + dx, gy, pz + dz, PAL.timberLight, MI);
-  }
-  // Front door (tall generous storybook doorway relative to Chibi Violet!) + cased windows
-  vb.fillGrid(X(8), 1, z1 - 1, X(13), 11, z1, PAL.timberDark, MI);
-  vb.fillGrid(X(9), 1, z1 - 1, X(12), 10, z1, 0x8f5a3a, MI);
-  vb.fillGrid(X(10), 6, z1 - 1, X(11), 8, z1, PAL.warmGlow, EM);
-  vb.fillGrid(X(7), 1, z1, X(8), 11, z1 + 1, PAL.timberDark, MI); // proud door jambs + lintel
-  vb.fillGrid(X(13), 1, z1, X(14), 11, z1 + 1, PAL.timberDark, MI);
-  vb.fillGrid(X(7), 11, z1, X(14), 12, z1 + 1, PAL.timberDark, MI);
-  vb.setCell(X(11), 5, z1, PAL.gold, GDM);
-  casedWindow(vb, 'z', z1 - 1, 1, X(1), 4, 5, 5);
-  casedWindow(vb, 'z', z1 - 1, 1, X(15), 4, 5, 5);
-  casedWindow(vb, 'x', x1 - 1, 1, z0 + 6, 4, 5, 5);
-  casedWindow(vb, 'x', x0, -1, z0 + 6, 4, 5, 5);
-
-  // --- Dollhouse interior (revealed by the roof cutaway) ---
-  // Stone fireplace with crackling amber coals
-  vb.fillGrid(X(7), 1, z0 + 1, X(15), 7, z0 + 3, PAL.creamDark, MS);
-  vb.fillGrid(X(7), 6, z0 + 1, X(15), 7, z0 + 3, PAL.cream, MS);
-  vb.fillGrid(X(9), 1, z0 + 1, X(13), 4, z0 + 3, PAL.indigoDark, MI);
-  for (let gx = X(9); gx < X(13); gx++) {
-    vb.setCell(gx, 1, z0 + 1, (gx & 1) === 0 ? PAL.emberHot : PAL.ember, EM);
-    vb.setCell(gx, 1, z0 + 2, (gx & 1) === 0 ? PAL.ember : PAL.emberDeep, EM);
-  }
-  vb.setCell(X(10), 2, z0 + 1, PAL.emberHot, EM);
-  vb.setCell(X(11), 2, z0 + 1, PAL.ember, EM);
-  vb.fillGrid(X(6), 7, z0 + 1, X(16), 8, z0 + 4, PAL.timberDark, MI); // mantle
-  vb.setCell(X(7), 6, z0 + 3, PAL.rose, MI); // tiny stockings
-  vb.setCell(X(14), 6, z0 + 3, PAL.crystalPale, MI);
-  vb.fillGrid(X(10), 8, z0 + 1, X(12), 9, z0 + 2, PAL.gold, GDM); // mantle clock
-  // Purple-and-pink woven rug
-  for (let gx = X(5); gx < X(17); gx++) {
-    for (let gz = z0 + 5; gz < z0 + 12; gz++) {
-      const border = gx === X(5) || gx === X(16) || gz === z0 + 5 || gz === z0 + 11;
-      const stripe = [PAL.crystalPale, PAL.roseLight, PAL.crystal, PAL.roseLight][(gz - z0) % 4];
-      vb.setCell(gx, 1, gz, border ? PAL.rose : stripe, MI);
-    }
-  }
-  // Miniature bookshelf with colourful books
-  const books = [PAL.rose, PAL.crystal, PAL.iceCrystal, PAL.gold, PAL.mint, PAL.berry];
-  vb.fillGrid(x0 + 1, 1, z0 + 2, x0 + 3, 9, z0 + 9, PAL.timberDark, MI);
-  for (let gz = z0 + 3; gz < z0 + 8; gz++) {
-    vb.fillGrid(x0 + 2, 2, gz, x0 + 3, 4, gz + 1, books[(gz - z0) % 6], MI);
-    vb.fillGrid(x0 + 2, 5, gz, x0 + 3, 7, gz + 1, books[(gz - z0 + 3) % 6], MI);
-  }
-  vb.fillGrid(x0 + 2, 4, z0 + 3, x0 + 3, 5, z0 + 8, PAL.timber, MI);
-  vb.fillGrid(x0 + 2, 7, z0 + 3, x0 + 3, 8, z0 + 8, PAL.timber, MI);
-  // Tiny cocoa table with two mugs (by the front-west window)
-  vb.fillGrid(X(3), 1, z0 + 13, X(4), 3, z0 + 14, PAL.timberDark, MI);
-  vb.fillGrid(X(2), 3, z0 + 12, X(5), 4, z0 + 15, PAL.plank, MI);
-  vb.setCell(X(2), 4, z0 + 12, 0xf9a8d4, MI);
-  vb.setCell(X(4), 4, z0 + 14, 0xf9a8d4, MI);
-  // Plush pet bed under the east window
-  vb.fillGrid(X(16), 1, z0 + 7, X(21), 2, z0 + 11, PAL.rose, MI);
-  vb.fillGrid(X(17), 1, z0 + 8, X(20), 2, z0 + 10, PAL.crystalPale, MI);
-  vb.fillGrid(X(16), 2, z0 + 7, X(21), 3, z0 + 8, PAL.roseLight, MI);
-
-  // --- Chapter Trophy Shelf beside the hearth: a stepped display (open to the dollhouse cutaway)
-  //     with one keepsake per finished chapter and empty stands waiting for the rest of the year ---
-  const sx = X(16);
-  vb.fillGrid(sx, 1, z0 + 1, sx + 5, 10, z0 + 2, PAL.plank, MI); // pale backboard
-  vb.fillGrid(sx, 1, z0 + 2, sx + 5, 4, z0 + 5, PAL.timberDark, MI); // lower cabinet
-  vb.fillGrid(sx, 4, z0 + 2, sx + 5, 5, z0 + 5, PAL.timberLight, MI);
-  vb.fillGrid(sx, 3, z0 + 4, sx + 5, 4, z0 + 5, PAL.gold, GDM); // brass trim line
-  vb.fillGrid(sx, 7, z0 + 2, sx + 5, 8, z0 + 3, PAL.timber, MI); // upper shelf
-  vb.setCell(sx, 6, z0 + 2, PAL.timberDark, MI); // shelf brackets
-  vb.setCell(sx + 4, 6, z0 + 2, PAL.timberDark, MI);
-  // Lower display: Chapter 1 golden star cup, an amethyst gem trophy and a rose ribbon medal
-  vb.fillGrid(sx, 5, z0 + 3, sx + 1, 7, z0 + 4, PAL.gold, GDM);
-  vb.setCell(sx, 7, z0 + 3, 0xfff1b8, EM);
-  vb.setCell(sx + 2, 5, z0 + 3, PAL.creamDark, MI);
-  vb.setCell(sx + 2, 6, z0 + 3, PAL.crystal, CRM);
-  vb.setCell(sx + 2, 7, z0 + 3, PAL.crystalPale, EM);
-  vb.setCell(sx + 4, 5, z0 + 3, PAL.rose, MI);
-  vb.setCell(sx + 4, 6, z0 + 3, PAL.goldPale, EM);
-  // Upper shelf: a frost-blue crystal cup, plus two empty stands for future chapters
-  vb.setCell(sx + 1, 8, z0 + 2, PAL.iceCrystal, CRM);
-  vb.setCell(sx + 1, 9, z0 + 2, 0xcfefff, EM);
-  vb.setCell(sx + 3, 8, z0 + 2, PAL.creamDark, MI);
-  vb.setCell(sx + 4, 5, z0 + 4, PAL.creamDark, MI);
-
-  // --- Curling stone chimney up the back gable ---
-  for (let gy = 0; gy < 30; gy++) {
-    const jog = gy >= 20 ? 1 : 0;
-    for (let gx = X(9) + jog; gx < X(13) + jog; gx++) {
-      for (let gz = z0 - 3; gz < z0; gz++) {
-        const h = ctx.ultra ? hash3((gx + (gy & 1)) >> 1, gy, gz) : 0;
-        vb.setCell(gx, gy, gz, tone3(PAL.cobble, PAL.cream, PAL.cobbleDark, h), MS);
-      }
-    }
-  }
-  vb.fillGrid(X(9), 30, z0 - 4, X(15), 31, z0 + 1, PAL.creamDark, MS);
-  vb.fillGrid(X(10), 31, z0 - 4, X(12), 32, z0 - 2, PAL.snow, MI);
-  vb.fillGrid(X(11), 31, z0 - 2, X(13), 32, z0 - 1, PAL.indigoDark, MI);
-
-  // --- Front porch: deck, posts, rails, firewood under the eaves, a warm bracket lantern ---
-  for (let gx = x0; gx < x1; gx++) {
-    vb.fillGrid(gx, 0, z1, gx + 1, 1, z1 + 4, ((gx - x0) >> 1) % 2 === 0 ? PAL.plank : PAL.timberLight, MI);
-  }
-  for (const px of [x0, x1 - 1]) {
-    vb.fillGrid(px, 1, z1 + 3, px + 1, 14, z1 + 4, PAL.timberDark, MI);
-    vb.fillGrid(px, 3, z1, px + 1, 4, z1 + 3, PAL.timber, MI); // side rail
-    vb.fillGrid(px, 1, z1 + 1, px + 1, 3, z1 + 2, PAL.timber, MI);
-  }
-  for (let gx = x0 + 1; gx < x0 + 5; gx++) {
-    for (let gy = 1; gy < 3; gy++) {
-      const end = (gx + gy) % 2 === 0;
-      vb.fillGrid(gx, gy, z1 + 2, gx + 1, gy + 1, z1 + 4, end ? PAL.timberLight : PAL.timber, MI);
-      vb.setCell(gx, gy, z1 + 3, end ? PAL.plank : PAL.timberLight, MI);
-    }
-  }
-  vb.setCell(X(14), 10, z1 + 1, PAL.timberDark, MI); // bracket lantern beside the door
-  vb.setCell(X(14), 9, z1 + 1, PAL.warmGlow, EM);
-  planter(ctx, x0 + 1, 0, z1 + 5, 6, true, [PAL.rose, PAL.roseLight, PAL.crystalPale]);
-  planter(ctx, x1 - 7, 0, z1 + 5, 6, true, [PAL.crystalPale, PAL.rose, PAL.goldPale]);
-
-  // --- Firewood nook: lean-to on the west wall ---
-  const nx = x0 - 5;
-  for (let gz = z0 + 6; gz < z0 + 11; gz++) {
-    for (let gy = 0; gy < 4; gy++) {
-      vb.fillGrid(nx + 1, gy, gz, nx + 5, gy + 1, gz + 1, (gy + gz) % 2 === 0 ? PAL.timberLight : PAL.timber, MI);
-      vb.setCell(nx + 1, gy, gz, (gy + gz) % 2 === 0 ? PAL.plank : PAL.timberLight, MI);
-    }
-  }
-  vb.fillGrid(nx, 0, z0 + 5, nx + 1, 5, z0 + 6, PAL.timberDark, MI);
-  vb.fillGrid(nx, 0, z0 + 11, nx + 1, 5, z0 + 12, PAL.timberDark, MI);
-  vb.fillGrid(nx - 1, 5, z0 + 4, nx + 2, 6, z0 + 13, PAL.shingleDark, MI);
-  vb.fillGrid(nx + 2, 6, z0 + 4, nx + 5, 7, z0 + 13, PAL.shingle, MI);
-  vb.fillGrid(nx - 1, 6, z0 + 4, nx + 2, 7, z0 + 13, PAL.snow, MI);
-  vb.fillGrid(nx + 2, 7, z0 + 4, nx + 4, 8, z0 + 13, PAL.snow, MI);
+interface RoomTheme {
+  wall: (course: number, along: number, side: number) => number;
+  /** Corner posts, wall plate and the doorway arch. */
+  trim: (course: number, along: number) => number;
+  trimOpts?: VoxelAddOptions;
+  /** Glowing window panes (course 4..6, every other bay). */
+  window: (along: number) => number;
+  /** Ceiling slab first (one course of eave), then one colour per stepped roof tier. */
+  roof: readonly number[];
+  /** Two-tone striped awning over the doorway + the doormat. */
+  awning: readonly [number, number];
+  mat: number;
+  chimney?: boolean;
 }
 
-/** Steep lavender-shingle gable roof, built in its own builder so it can slide as one mesh. */
-function sculptCabinRoof(vb: VoxelBuilder, ultra: boolean): void {
-  const { x0, x1, z0, z1, wallTop } = CABIN;
-  const rx0 = x0 - 2;
-  const rx1 = x1 + 2;
-  const rz0 = z0 - 1;
-  const rz1 = z1 + 5;
-  const dOf = (gx: number): number => Math.min(gx - rx0, rx1 - 1 - gx);
-  const maxD = Math.floor((rx1 - rx0 - 1) / 2);
-  for (let gx = rx0; gx < rx1; gx++) {
-    const d = dOf(gx);
-    const ry = wallTop - 1 + d;
-    const west = gx < (rx0 + rx1) / 2;
-    for (let gz = rz0; gz < rz1; gz++) {
-      // Layered shingles: alternating courses with a staggered run of pale tiles in each one
-      const course = d % 2 === 0 ? PAL.shingle : PAL.shingleDark;
-      const pale = ultra && ((gz + (d & 1) * 2) >> 1) % 3 === 0 && d % 2 === 0;
-      const fascia = gz === rz1 - 1 || gz === rz0;
-      vb.setCell(gx, ry, gz, fascia ? PAL.timberDark : d % 2 === 0 ? PAL.shingleDark : 0x6a5ab4, MI);
-      vb.setCell(gx, ry + 1, gz, fascia ? PAL.timber : pale ? PAL.shingleLight : course, MI);
-      // Sculpted snow: a deep ridge blanket, long drifts banked along the eaves, bare shingle between
-      const drift = vnoise2(gz * 0.21 + (west ? 3.5 : 23.5), 4.5);
-      const patch = vnoise2(gz * 0.33 + 9.5, d * 0.7 + (west ? 0 : 20)) > 0.6;
-      if (d >= 8 || (d <= 2 && drift > 0.36 + d * 0.1) || (d > 2 && d < 8 && patch && d >= 6)) {
-        vb.setCell(gx, ry + 2, gz, PAL.snow, MI);
-      }
-      if (d <= 1 && drift > 0.6) vb.setCell(gx, ry + 3, gz, PAL.snow, MI);
-      if (d === maxD) vb.setCell(gx, ry + 3, gz, PAL.snow, MI);
-    }
-    // Icicle fringe along the eaves
-    if (d === 0) {
-      for (let gz = rz0 + 1; gz < rz1; gz += 3) {
-        vb.setCell(gx, ry - 1, gz, PAL.ice, MI);
-        if ((gz / 3) % 2 < 1) vb.setCell(gx, ry - 2, gz, PAL.iceDeep, MI);
+function sculptRoomShell(ctx: SculptCtx, r: RoomDef, th: RoomTheme): void {
+  const W = Math.round((r.x1 - r.x0) * 2);
+  const D = Math.round((r.z1 - r.z0) * 2);
+  const alongX = r.door === 'n' || r.door === 's';
+  // Macro cell (0, 0, 0) is the outer north-west corner post standing on the biome ground
+  const ms = new MacroSculpt(2, G(r.x0) - 2, G(r.body.y), G(r.z0) - 2);
+  const d0 = Math.round((r.doorAt - ROOM_DOOR_HALF - (alongX ? r.x0 : r.z0)) * 2) + 1;
+  const d1 = d0 + ROOM_DOOR_HALF * 4;
+  for (let mx = 0; mx <= W + 1; mx++) {
+    for (let mz = 0; mz <= D + 1; mz++) {
+      const n = mz === 0;
+      const s = mz === D + 1;
+      const w = mx === 0;
+      const e = mx === W + 1;
+      if (!n && !s && !w && !e) continue;
+      const corner = (n || s) && (w || e);
+      const side: DoorSide = n ? 'n' : s ? 's' : w ? 'w' : 'e';
+      const along = side === 'n' || side === 's' ? mx : mz;
+      const span = side === 'n' || side === 's' ? W : D;
+      const doorWall = !corner && side === r.door;
+      for (let my = 0; my < ROOM_WALL_COURSES; my++) {
+        if (doorWall && along >= d0 && along < d1 && my < ROOM_DOOR_COURSES) continue; // the open doorway
+        const frame = doorWall && along >= d0 - 1 && along <= d1 && my <= ROOM_DOOR_COURSES;
+        const pane = !corner && !frame && my >= 4 && my <= 6 && along > 1 && along < span && along % 4 === 2;
+        if (pane) ms.set(mx, my, mz, th.window(along), EM);
+        else if (corner || frame || my === ROOM_WALL_COURSES - 1) ms.set(mx, my, mz, th.trim(my, along), th.trimOpts ?? MI);
+        else ms.set(mx, my, mz, th.wall(my, along, 'nsew'.indexOf(side)), MI);
       }
     }
   }
-  // Plaster gables with crisp timber framing (front gable sits back under the porch eave)
-  for (const gz of [z1 - 1, z0]) {
-    for (let gx = x0; gx < x1; gx++) {
-      const top = wallTop - 1 + dOf(gx);
-      for (let gy = wallTop; gy < top; gy++) {
-        const king = gx === x0 + 10 || gx === x0 + 11;
-        const brace = gy - wallTop === Math.abs(gx - x0 - 10.5) - 6.5 + 4; // rising struts either side of the king post
-        const frame = gy === wallTop || king || gy === top - 1 || brace;
-        vb.setCell(gx, gy, gz, frame ? PAL.timberDark : PAL.plaster, MI);
-      }
+  th.roof.forEach((color, k) => {
+    const inset = k === 0 ? -1 : k - 1;
+    for (let mx = inset; mx <= W + 1 - inset; mx++) {
+      for (let mz = inset; mz <= D + 1 - inset; mz++) ms.set(mx, ROOM_WALL_COURSES + k, mz, color, MI);
+    }
+  });
+  // Striped awning arching out over the doorway (4.0u up: clear of a full jump)
+  for (let a = d0 - 1; a <= d1; a++) {
+    for (let out = 1; out <= 2; out++) {
+      const mx = alongX ? a : r.door === 'w' ? -out : W + 1 + out;
+      const mz = alongX ? (r.door === 'n' ? -out : D + 1 + out) : a;
+      ms.set(mx, ROOM_DOOR_COURSES, mz, th.awning[(a - d0 + 64) & 1], MI);
     }
   }
-  // Round attic window glowing in the front gable
-  vb.fillGrid(x0 + 9, wallTop + 3, z1 - 1, x0 + 13, wallTop + 7, z1, PAL.timberDark, MI);
-  vb.fillGrid(x0 + 10, wallTop + 4, z1 - 1, x0 + 12, wallTop + 6, z1, PAL.warmGlow, EM);
-  vb.fillGrid(x0 + 9, wallTop + 3, z1, x0 + 13, wallTop + 4, z1 + 1, PAL.plank, MI); // attic sill
+  if (th.chimney) {
+    for (let my = ROOM_WALL_COURSES + 1; my < ROOM_WALL_COURSES + 7; my++) {
+      for (const mx of [2, 3]) for (const mz of [1, 2]) ms.set(mx, my, mz, my === ROOM_WALL_COURSES + 6 ? BIO.choc : BIO.vanilla, MI);
+    }
+  }
+  ms.flush(ctx);
+  ctx.blockers.push((x, z) => roomBlocks(r, x, z));
+
+  // Doorstep: the floor runs out through the 0.5u wall and a striped mat lies just outside
+  const base = G(r.body.y);
+  for (let a = G(r.doorAt - ROOM_DOOR_HALF); a < G(r.doorAt + ROOM_DOOR_HALF); a++) {
+    for (let o = 0; o < 5; o++) {
+      const gx = alongX ? a : r.door === 'w' ? G(r.x0) - 1 - o : G(r.x1) + o;
+      const gz = alongX ? (r.door === 'n' ? G(r.z0) - 1 - o : G(r.z1) + o) : a;
+      inlayCell(ctx, gx, base, gz, o < 2 ? th.mat : th.awning[((a >> 1) + 64) & 1], MH);
+    }
+  }
+}
+
+/**
+ * Room-local pen. `u` runs along the back wall (the wall facing the doorway), `v` is the distance
+ * from the back wall towards the door, `y` = 1 is the first 0.25u cell above the floor inlay.
+ */
+function roomPen(ctx: SculptCtx, r: RoomDef) {
+  const X0 = G(r.x0);
+  const X1 = G(r.x1);
+  const Z0 = G(r.z0);
+  const Z1 = G(r.z1);
+  const base = G(r.body.y);
+  const alongX = r.door === 'n' || r.door === 's';
+  const Wu = alongX ? X1 - X0 : Z1 - Z0;
+  const Dv = alongX ? Z1 - Z0 : X1 - X0;
+  const cell = (u: number, v: number): [number, number] =>
+    r.door === 's' ? [X0 + u, Z0 + v] : r.door === 'n' ? [X0 + u, Z1 - 1 - v] : r.door === 'e' ? [X0 + v, Z0 + u] : [X1 - 1 - v, Z0 + u];
+  const set = (u: number, y: number, v: number, color: number, opts: VoxelAddOptions = MI): void => {
+    const [gx, gz] = cell(u, v);
+    ctx.vb.setCell(gx, base + y, gz, color, opts);
+  };
+  const fill = (u0: number, y0: number, v0: number, u1: number, y1: number, v1: number, color: number, opts: VoxelAddOptions = MI): void => {
+    for (let u = u0; u < u1; u++) for (let y = y0; y < y1; y++) for (let v = v0; v < v1; v++) set(u, y, v, color, opts);
+  };
+  const floor = (color: (u: number, v: number) => number, opts: VoxelAddOptions = MH): void => {
+    for (let u = 0; u < Wu; u++) {
+      for (let v = 0; v < Dv; v++) {
+        const [gx, gz] = cell(u, v);
+        inlayCell(ctx, gx, base, gz, color(u, v), opts);
+      }
+    }
+  };
+  const tile = (u: number, v: number, color: number, opts: VoxelAddOptions = MH): void => {
+    const [gx, gz] = cell(u, v);
+    inlayCell(ctx, gx, base, gz, color, opts);
+  };
+  return { Wu, Dv, set, fill, floor, tile };
+}
+
+/** NE · Poké-Peak Center: red/white lobby, capture-orb floor inlay, Evolution-Stone pedestals, Crystal Healing Station. */
+function sculptPokeCenter(ctx: SculptCtx): void {
+  const r = roomById('poke-center');
+  sculptRoomShell(ctx, r, {
+    wall: (my) => (my < 4 ? BIO.stadiumRed : my === 4 ? PAL.indigoDark : BIO.stadiumWhite),
+    trim: (my) => (my === ROOM_WALL_COURSES - 1 ? BIO.stadiumRedDeep : BIO.stadiumWhite),
+    window: () => 0x9ff3ff,
+    roof: [BIO.stadiumWhite, BIO.stadiumRed, BIO.stadiumRed, BIO.stadiumWhite],
+    awning: [BIO.stadiumRed, BIO.stadiumWhite],
+    mat: BIO.stadiumRed,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu, Dv } = p;
+  p.floor((u, v) => (u < 2 || v < 2 || u >= Wu - 2 || v >= Dv - 2 ? BIO.stadiumRed : (((u - 2) >> 2) + ((v - 2) >> 2)) & 1 ? 0xe9ecef : BIO.stadiumWhite));
+  // Capture-orb floor inlay in the middle of the lobby (an original roundel: two halves, a band, a glowing core)
+  for (let du = -6; du < 6; du++) {
+    for (let dv = -6; dv < 6; dv++) {
+      const rr = Math.hypot(du + 0.5, dv + 0.5);
+      if (rr >= 6) continue;
+      const core = rr < 1.5;
+      const band = rr < 2.5 || Math.abs(dv + 0.5) < 1;
+      p.tile(Wu / 2 + du, 15 + dv, core ? 0xffffff : band ? PAL.indigoDark : dv < 0 ? BIO.stadiumRed : BIO.stadiumWhite, core ? EMH : MH);
+    }
+  }
+  // Crystal Healing Station against the back wall: counter, glowing mint tray, three orbs, a soft mint cross
+  p.fill(11, 1, 0, 25, 4, 3, BIO.stadiumRed);
+  p.fill(11, 4, 0, 25, 5, 3, BIO.stadiumWhite);
+  p.fill(15, 5, 0, 21, 6, 2, PAL.mint, EM);
+  [0x74c0fc, 0xff8787, 0xffd43b].forEach((orb, i) => {
+    p.fill(15 + i * 2, 6, 0, 17 + i * 2, 8, 2, orb, CR);
+    p.set(15 + i * 2, 8, 0, 0xffffff, EM);
+  });
+  p.fill(17, 11, 0, 19, 18, 1, PAL.mint, EM);
+  p.fill(15, 13, 0, 21, 16, 1, PAL.mint, EM);
+  // Evolution-Stone pedestals along both side walls
+  const stones = [0x7ee787, 0xffd43b, 0x74c0fc, 0xff8787];
+  ([[2, 8], [2, 19], [Wu - 4, 8], [Wu - 4, 19]] as [number, number][]).forEach(([u, v], i) => {
+    p.fill(u, 1, v, u + 2, 4, v + 2, PAL.cream);
+    p.fill(u, 4, v, u + 2, 6, v + 2, stones[i], CR);
+    p.set(u, 6, v, 0xffffff, EM);
+  });
+  p.fill(Wu / 2 - 1, 20, 13, Wu / 2 + 1, 22, 15, 0xfff3b0, EM); // ceiling lamp
+}
+
+/** NW · Cloudsdale Sky Cottage: pastel cloud parlor, rainbow-glass windows, cushions, Rainbow Prism Loom. */
+function sculptSkyCottage(ctx: SculptCtx): void {
+  const r = roomById('sky-cottage');
+  sculptRoomShell(ctx, r, {
+    wall: (my) => (my < 3 ? BIO.cloudPink : my < 8 ? BIO.cloud : BIO.cloudLilac),
+    trim: () => 0xffffff,
+    window: (along) => RAINBOW_HUES[(along >> 2) % RAINBOW_HUES.length],
+    roof: [0xffffff, 0xff9fcf, 0xffb8dc, 0xffffff],
+    awning: [BIO.cloudPink, 0xffffff],
+    mat: BIO.cloudLilac,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu, Dv } = p;
+  p.floor((u, v) => (u < 1 || v < 1 || u >= Wu - 1 || v >= Dv - 1 ? BIO.cloudLilac : ((u >> 2) + (v >> 2)) & 1 ? BIO.cloudPink : 0xffffff));
+  // Rainbow Prism Loom: pastel frame, glowing rainbow warp threads, a crystal prism on the top beam
+  p.fill(12, 1, 0, 13, 13, 2, 0xbcd7ff);
+  p.fill(23, 1, 0, 24, 13, 2, 0xbcd7ff);
+  p.fill(12, 1, 0, 24, 2, 2, 0x8fb2ee);
+  p.fill(12, 12, 0, 24, 13, 2, 0x8fb2ee);
+  for (let u = 13; u < 23; u++) p.fill(u, 2, 1, u + 1, 12, 2, RAINBOW_HUES[(u - 13) % RAINBOW_HUES.length], EM);
+  p.fill(17, 13, 0, 19, 15, 2, PAL.iceCrystal, CR);
+  p.set(17, 15, 0, 0xffffff, EM);
+  // Cozy cushions + a low cloud tea table
+  const cushions: [number, number, number][] = [[3, 4, 0xff9fcf], [3, 11, 0xb197fc], [8, 3, 0xfff3bf], [Wu - 6, 4, 0x99e9f2], [Wu - 6, 11, 0xff9fcf]];
+  for (const [u, v, col] of cushions) {
+    p.fill(u, 1, v, u + 3, 2, v + 3, col);
+    p.fill(u + 1, 2, v + 1, u + 2, 3, v + 2, 0xffffff);
+  }
+  p.fill(Wu - 12, 1, 6, Wu - 8, 3, 9, 0xffffff);
+  p.set(Wu - 11, 3, 7, 0xff9fcf);
+  p.set(Wu - 10, 3, 8, PAL.goldPale, GDM);
+  p.fill(Wu / 2 - 2, 20, 12, Wu / 2 + 2, 22, 15, 0xffffff, EM); // glowing cloud lamp
+}
+
+/** SE · Minion Banana Lab: hazard-striped bay, glowing jelly vats, blueprint desk, the big Silly Lab Button. */
+function sculptBananaLabBay(ctx: SculptCtx): void {
+  const r = roomById('banana-lab');
+  const dark = 0x343a40;
+  sculptRoomShell(ctx, r, {
+    wall: (my, along) => (my < 2 ? ((along + my) & 1 ? dark : BIO.banana) : my === 7 ? BIO.bananaPeel : BIO.banana),
+    trim: (my, along) => ((my + along) & 1 ? dark : BIO.bananaLight),
+    window: () => BIO.jellyGreen,
+    roof: [BIO.bananaDeep, 0x868e96, 0xadb5bd],
+    awning: [BIO.banana, dark],
+    mat: dark,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu, Dv } = p;
+  p.floor((u, v) => {
+    if (u < 2 || v < 2 || u >= Wu - 2 || v >= Dv - 2) return ((u + v) >> 1) & 1 ? dark : BIO.banana;
+    return ((u >> 2) + (v >> 2)) & 1 ? 0xced4da : 0xdee2e6;
+  });
+  // Glowing jelly / potion vats bubbling along the left wall
+  [BIO.jellyPink, BIO.jellyGreen, BIO.jellyPurple].forEach((jelly, i) => {
+    const v = 4 + i * 7;
+    p.fill(1, 1, v, 5, 2, v + 4, PAL.iron);
+    p.fill(1, 2, v, 5, 6, v + 4, jelly, EM);
+    p.fill(1, 6, v, 5, 7, v + 4, PAL.iron);
+    p.set(2, 7, v + 1, jelly, EM);
+    p.set(3, 8, v + 2, 0xffffff, EM);
+  });
+  // Blueprint desk along the right wall
+  p.fill(Wu - 5, 1, 6, Wu - 1, 4, 18, BIO.bananaDeep);
+  p.fill(Wu - 5, 4, 6, Wu - 1, 5, 18, 0x4dabf7);
+  for (const v of [8, 11, 14]) p.fill(Wu - 4, 4, v, Wu - 2, 5, v + 1, 0xffffff);
+  p.fill(Wu - 3, 5, 15, Wu - 2, 7, 16, BIO.banana); // a banana left on the desk
+  // The Silly Lab Button: hazard pedestal with one enormous glowing red button
+  p.fill(16, 1, 2, 20, 4, 6, BIO.banana);
+  p.fill(16, 2, 2, 20, 3, 6, dark);
+  p.fill(17, 4, 3, 19, 6, 5, 0xff4d4f, EM);
+  // Pipework + gauges on the back wall, lamp overhead
+  p.fill(4, 12, 0, Wu - 4, 13, 1, PAL.iron);
+  for (const u of [8, 18, 28]) p.set(u, 13, 0, BIO.jellyGreen, EM);
+  p.fill(Wu / 2 - 1, 20, 13, Wu / 2 + 1, 22, 15, 0xfff3b0, EM);
+}
+
+/** SW · Spirit Tree Hollow: the carved room inside the Camphor Spirit Tree (paper lanterns, mushroom stools, tea kettle, Spirit Lantern Bell). */
+function sculptSpiritHollow(ctx: SculptCtx): void {
+  const r = roomById('spirit-hollow');
+  sculptRoomShell(ctx, r, {
+    wall: (my, along, side) => (hash3(along + side * 31, my, 7) > (my < 3 ? 0.5 : 0.8) ? BIO.mossDeep : (my & 1) === 0 ? BIO.bark : BIO.barkDeep),
+    trim: (my, along) => ((my + along) % 3 === 0 ? BIO.mossDeep : BIO.barkDeep),
+    window: () => PAL.warmGlow,
+    roof: [BIO.mossDeep],
+    awning: [BIO.mossDeep, BIO.bark],
+    mat: BIO.mossDeep,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu, Dv } = p;
+  // Tree-ring floor
+  p.floor((u, v) => {
+    const rr = Math.hypot(u + 0.5 - Wu / 2, v + 0.5 - Dv / 2);
+    return rr > 17 ? BIO.mossDeep : rr < 2 ? 0x8f6a3f : Math.floor(rr / 3) & 1 ? 0xc9a06b : 0xb98a55;
+  });
+  // Spirit Lantern Bell hanging in a little timber frame at the back of the hollow
+  p.fill(10, 1, 0, 12, 13, 2, BIO.barkDeep);
+  p.fill(16, 1, 0, 18, 13, 2, BIO.barkDeep);
+  p.fill(10, 13, 0, 18, 14, 2, BIO.bark);
+  p.fill(13, 11, 0, 15, 13, 2, PAL.warmGlow, EM);
+  p.fill(13, 8, 0, 15, 11, 2, PAL.gold, GD);
+  p.fill(12, 7, 0, 16, 8, 2, PAL.goldWarm, GD);
+  p.set(13, 6, 1, PAL.goldPale, GD);
+  // Stump tea table with a kettle and two cups, ringed by mushroom stools
+  p.fill(3, 1, 6, 7, 3, 10, 0xb98a55);
+  p.fill(3, 3, 6, 7, 4, 10, 0xe6c79a);
+  p.fill(4, 4, 7, 6, 6, 9, PAL.iron);
+  p.set(6, 5, 8, PAL.iron);
+  p.set(4, 6, 7, PAL.goldPale, GDM);
+  p.set(3, 4, 6, 0xffffff);
+  p.set(6, 4, 9, 0xffffff);
+  for (const [u, v] of [[4, 13], [4, 2], [9, 7]] as [number, number][]) {
+    p.fill(u, 1, v, u + 1, 3, v + 1, BIO.vanilla);
+    p.fill(u - 1, 3, v - 1, u + 2, 4, v + 2, 0xe03131);
+    p.set(u, 4, v, 0xffffff);
+  }
+  // Moss bed with glow-cap mushrooms in the far corner
+  p.fill(Wu - 6, 1, 3, Wu - 2, 2, 9, BIO.mossDeep);
+  p.set(Wu - 5, 2, 4, PAL.mint, EM);
+  p.set(Wu - 3, 2, 7, PAL.roseLight, EM);
+  // Paper lanterns strung from the ceiling
+  for (const [u, v] of [[6, 6], [Wu - 8, 6], [6, Dv - 8], [Wu - 8, Dv - 8]] as [number, number][]) {
+    p.fill(u, 20, v, u + 1, 22, v + 1, BIO.barkDeep);
+    p.fill(u, 16, v, u + 2, 20, v + 2, 0xfff1c9, EM);
+    p.fill(u, 19, v, u + 2, 20, v + 2, 0xe03131);
+  }
+}
+
+/** S · Candy-Cat Frosted Café: the walk-in bakery (cupcake counter, crackling hearth, Weekly Trophy Shelf, Bakery Service Bell). */
+function sculptCandyCafe(ctx: SculptCtx): void {
+  const r = roomById('candy-bakery');
+  sculptRoomShell(ctx, r, {
+    wall: (my) => (my < 3 ? 0xffc4dc : BIO.vanilla),
+    trim: () => BIO.strawberry,
+    window: () => PAL.warmGlow,
+    roof: [BIO.vanilla, BIO.mintDeep, BIO.mintFrost, BIO.mintDeep, 0xffffff],
+    awning: [BIO.strawberry, 0xffffff],
+    mat: BIO.strawberry,
+    chimney: true,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu, Dv } = p;
+  p.floor((u, v) => (u < 1 || v < 1 || u >= Wu - 1 || v >= Dv - 1 ? BIO.wafer : ((u >> 2) + (v >> 2)) & 1 ? 0xffc4dc : BIO.vanilla));
+  // Cupcake counter along the back wall with the gold Bakery Service Bell in the middle
+  p.fill(8, 1, 2, 28, 4, 5, BIO.wafer);
+  p.fill(8, 4, 2, 28, 5, 5, 0xffc4dc);
+  const frosting = [BIO.strawberry, 0xffffff, 0xb197fc, 0xffe066];
+  [10, 13, 22, 25].forEach((u, i) => {
+    p.fill(u, 5, 3, u + 2, 6, 5, i % 2 === 0 ? BIO.mintDeep : BIO.cookie);
+    p.fill(u, 6, 3, u + 2, 7, 5, frosting[i]);
+    p.set(u, 7, 3, 0xe03131);
+  });
+  p.fill(17, 5, 3, 19, 7, 5, PAL.gold, GD);
+  p.set(17, 7, 3, PAL.goldPale, GD);
+  // Jar shelf on the back wall
+  p.fill(6, 9, 0, 30, 10, 2, BIO.wafer);
+  for (let u = 7; u < 29; u += 3) p.fill(u, 10, 0, u + 2, 12, 1, [BIO.jellyPink, BIO.mintDeep, 0xffe066, 0xb197fc][(u / 3) & 3], CRM);
+  // Crackling hearth on the left wall
+  p.fill(0, 1, 10, 3, 8, 20, PAL.creamDark, MS);
+  p.fill(1, 1, 12, 3, 5, 18, PAL.indigoDark);
+  for (let v = 12; v < 18; v++) {
+    p.set(2, 1, v, (v & 1) === 0 ? PAL.emberHot : PAL.ember, EM);
+    p.set(1, 1, v, PAL.emberDeep, EM);
+  }
+  p.set(2, 2, 14, PAL.emberHot, EM);
+  p.set(2, 2, 15, PAL.ember, EM);
+  p.set(2, 3, 14, 0xffd43b, EM);
+  p.fill(0, 8, 9, 4, 9, 21, BIO.choc);
+  // Weekly Trophy Shelf on the right wall: one keepsake per finished chapter, empty stands for the rest
+  p.fill(Wu - 1, 1, 8, Wu, 12, 20, BIO.wafer);
+  p.fill(Wu - 3, 1, 8, Wu - 1, 4, 20, BIO.strawberryDeep);
+  p.fill(Wu - 3, 4, 8, Wu - 1, 5, 20, 0xffc4dc);
+  p.fill(Wu - 2, 8, 8, Wu - 1, 9, 20, BIO.choc);
+  p.fill(Wu - 3, 5, 10, Wu - 2, 7, 11, PAL.gold, GDM);
+  p.set(Wu - 3, 7, 10, 0xfff1b8, EM);
+  p.set(Wu - 3, 5, 13, PAL.creamDark);
+  p.set(Wu - 3, 6, 13, PAL.crystal, CRM);
+  p.set(Wu - 3, 7, 13, PAL.crystalPale, EM);
+  p.set(Wu - 3, 5, 16, PAL.rose);
+  p.set(Wu - 3, 6, 16, PAL.goldPale, EM);
+  p.set(Wu - 2, 9, 11, PAL.iceCrystal, CRM);
+  p.set(Wu - 2, 10, 11, 0xcfefff, EM);
+  p.set(Wu - 2, 9, 14, PAL.creamDark);
+  p.set(Wu - 2, 9, 17, PAL.creamDark);
+  // A little café table by the window + the warm lamp overhead
+  p.fill(Wu - 9, 1, Dv - 7, Wu - 8, 3, Dv - 6, 0xffffff);
+  p.fill(Wu - 10, 3, Dv - 8, Wu - 7, 4, Dv - 5, 0xffc4dc);
+  p.fill(Wu / 2 - 1, 19, 13, Wu / 2 + 1, 21, 15, PAL.warmGlow, EM);
+}
+
+/** N · Aurora Throne Hall (5/5): vaulted amethyst-and-gold hall, crystal pillars, throne and the Frostcrystal Crown showcase alcove. */
+function sculptThroneHall(ctx: SculptCtx): void {
+  const r = roomById('throne-hall');
+  sculptRoomShell(ctx, r, {
+    wall: (my, along) => (my >= 8 ? PAL.amethLight : (along + my) % 2 === 0 ? PAL.ameth : PAL.amethDark),
+    trim: () => PAL.gold,
+    trimOpts: GDM,
+    window: () => PAL.crystalPale,
+    roof: [PAL.amethLight, PAL.ameth, PAL.crystalDeep, PAL.ameth, PAL.gold],
+    awning: [PAL.gold, PAL.ameth],
+    mat: PAL.gold,
+  });
+  const p = roomPen(ctx, r);
+  const { Wu } = p;
+  // Amethyst tiles with a rose-and-gold carpet runner from the doorway to the showcase
+  p.floor((u, v) => {
+    if (v >= 4 && (u === Wu / 2 - 3 || u === Wu / 2 + 2)) return PAL.gold;
+    if (v >= 4 && u > Wu / 2 - 3 && u < Wu / 2 + 2) return PAL.rose;
+    return ((u >> 2) + (v >> 2)) & 1 ? 0x7048e8 : 0x5f3dc4;
+  });
+  // Four floor-to-vault crystal pillars flanking the aisle
+  for (const u of [4, Wu - 6]) {
+    for (const v of [10, 24]) {
+      p.fill(u, 1, v, u + 2, 2, v + 2, PAL.gold, GDM);
+      for (let y = 2; y < 21; y++) p.fill(u, y, v, u + 2, y + 1, v + 2, (y >> 1) & 1 ? PAL.crystal : PAL.crystalPale, CR);
+      p.fill(u, 21, v, u + 2, 22, v + 2, PAL.gold, GDM);
+    }
+  }
+  // Frostcrystal Crown showcase alcove: gold dais, plinth, a small crown replica between aurora crystals
+  p.fill(Wu / 2 - 5, 1, 0, Wu / 2 + 5, 2, 5, PAL.gold, GDM);
+  p.fill(Wu / 2 - 4, 2, 0, Wu / 2 + 4, 3, 4, PAL.amethLight);
+  p.fill(Wu / 2 - 1, 3, 1, Wu / 2 + 1, 5, 3, PAL.cream);
+  p.fill(Wu / 2 - 1, 5, 1, Wu / 2 + 1, 6, 3, PAL.gold, GD);
+  p.set(Wu / 2 - 1, 6, 1, PAL.gold, GD);
+  p.set(Wu / 2, 6, 2, PAL.gold, GD);
+  p.set(Wu / 2 - 1, 7, 1, PAL.iceCrystal, EM);
+  p.set(Wu / 2, 7, 2, PAL.rose, EM);
+  p.fill(Wu / 2 - 4, 3, 1, Wu / 2 - 3, 8, 2, PAL.mint, CR);
+  p.set(Wu / 2 - 4, 8, 1, 0xffffff, EM);
+  p.fill(Wu / 2 + 3, 3, 1, Wu / 2 + 4, 8, 2, PAL.crystalPale, CR);
+  p.set(Wu / 2 + 3, 8, 1, 0xffffff, EM);
+  // The Aurora Throne beside the alcove
+  p.fill(2, 1, 0, 7, 3, 4, PAL.ameth);
+  p.fill(2, 3, 0, 7, 10, 1, PAL.crystalDeep);
+  p.fill(2, 3, 1, 3, 5, 4, PAL.amethLight);
+  p.fill(6, 3, 1, 7, 5, 4, PAL.amethLight);
+  p.fill(2, 10, 0, 7, 11, 1, PAL.gold, GDM);
+  p.set(4, 11, 0, PAL.mint, EM);
+  p.fill(Wu / 2 - 1, 18, 17, Wu / 2 + 1, 20, 19, PAL.goldPale, EM); // chandelier
+}
+
+/** All six walk-in interiors (authored before the terrain so scatter and AO respect their floors). */
+function sculptInteriors(ctx: SculptCtx): void {
+  sculptPokeCenter(ctx);
+  sculptSkyCottage(ctx);
+  sculptBananaLabBay(ctx);
+  sculptSpiritHollow(ctx);
+  sculptCandyCafe(ctx);
+  sculptThroneHall(ctx);
 }
 
 // ---------------------------------------------------------------------------
@@ -2534,19 +2902,6 @@ const BANANA_SKIN: ReadonlyMap<number, number> = new Map([
   [PAL.slate, BIO.bananaDeep],
   [PAL.slateLight, BIO.banana],
 ]);
-const CANDY_SKIN: ReadonlyMap<number, number> = new Map([
-  [PAL.timberDark, BIO.strawberryDeep],
-  [PAL.timber, BIO.strawberry],
-  [PAL.timberLight, 0xffc4dc],
-  [PAL.plank, BIO.wafer],
-  [PAL.plaster, BIO.vanilla],
-  [PAL.shingle, BIO.mintDeep],
-  [PAL.shingleDark, 0x6fd1b0],
-  [PAL.shingleLight, BIO.mintFrost],
-  [PAL.cobbleDark, 0xe9c9a0],
-  [0x8f5a3a, BIO.choc],
-]);
-
 /** Station hue of each Bridge Gate (pedestal gem, glow ring, sealed-bridge ghost). */
 const GATE_HUES: readonly number[] = [BIO.stadiumRed, 0xffa8dc, BIO.banana, PAL.mint, BIO.strawberry];
 
@@ -2797,28 +3152,31 @@ function sculptBananaLab(ctx: SculptCtx): void {
 function sculptFireflyForest(ctx: SculptCtx): void {
   const { vb, ultra } = ctx;
   const ms = new MacroSculpt(4, G(SPIRIT_TREE.x), 0, G(SPIRIT_TREE.z));
-  // Flared, mossy trunk (1.0u macro lattice)
-  for (let my = 0; my < 15; my++) {
-    const flare = my < 2 ? 3.7 - my * 0.6 : 2.5 - Math.min(0.5, (my - 2) * 0.04);
-    for (let mx = -4; mx < 4; mx++) {
-      for (let mz = -4; mz < 4; mz++) {
+  // Mossy trunk (1.0u macro lattice). v5.2: its lowest 6u are the walk-in Spirit Tree Hollow
+  // (`sculptSpiritHollow`), so the bole starts on the hollow's roof and tapers up into the canopy.
+  for (let my = 6; my < 15; my++) {
+    const flare = my < 9 ? 4.7 - (my - 6) * 0.7 : 2.5 - Math.min(0.5, (my - 9) * 0.04);
+    for (let mx = -6; mx < 6; mx++) {
+      for (let mz = -6; mz < 6; mz++) {
         const r = Math.hypot(mx + 0.5, mz + 0.5) + (hash3(mx, my >> 1, mz) - 0.5) * 0.5;
         if (r > flare) continue;
-        const mossy = hash3(mx + 31, my, mz + 17) > (my < 3 ? 0.45 : 0.74);
+        const mossy = hash3(mx + 31, my, mz + 17) > (my < 8 ? 0.45 : 0.74);
         ms.set(mx, my, mz, mossy ? BIO.mossDeep : (my & 1) === 0 ? BIO.bark : BIO.barkDeep, MI);
       }
     }
   }
-  // Six great roots snaking out across the moss
+  // Six great roots snaking out from the hollow's walls (two of them frame the east root-arch doorway)
   const roots: [number, number][] = [];
   for (let k = 0; k < 6; k++) {
-    const a = (k / 6) * Math.PI * 2 + 0.45;
+    const a = (k / 6) * Math.PI * 2 + Math.PI / 6;
     roots.push([Math.cos(a), Math.sin(a)]);
-    for (let i = 3; i < 7; i++) {
+    for (let i = 4; i < 9; i++) {
       const mx = Math.round(Math.cos(a) * i - 0.5);
       const mz = Math.round(Math.sin(a) * i - 0.5);
-      ms.set(mx, 0, mz, i === 6 ? BIO.mossDeep : BIO.bark, MI);
-      if (i < 5) ms.set(mx, 1, mz, BIO.barkDeep, MI);
+      if (Math.abs(mx + 0.5) < 4 && Math.abs(mz + 0.5) < 4) continue; // inside the hollow's walls
+      ms.set(mx, 0, mz, i === 8 ? BIO.mossDeep : BIO.bark, MI);
+      if (i < 7) ms.set(mx, 1, mz, BIO.barkDeep, MI);
+      if (i < 6) ms.set(mx, 2, mz, BIO.bark, MI);
     }
   }
   // Four overlapping leaf clouds make the broad camphor canopy
@@ -2845,13 +3203,13 @@ function sculptFireflyForest(ctx: SculptCtx): void {
     const dx = x - SPIRIT_TREE.x;
     const dz = z - SPIRIT_TREE.z;
     const r = Math.hypot(dx, dz);
-    if (r < 3.9) return true;
-    if (r > 7.6) return false;
-    return roots.some(([rx, rz]) => segDist(dx, dz, rx * 3, rz * 3, rx * 7, rz * 7) < 0.85);
+    // (the hollow's own walls + open doorway are blocked by its room shell)
+    if (r < 4.4 || r > 9.6) return false;
+    return roots.some(([rx, rz]) => segDist(dx, dz, rx * 5.0, rz * 5.0, rx * 9.0, rz * 9.0) < 0.85);
   });
   // Glowing lantern roots: a warm lantern at every root tip
   for (const [rx, rz] of roots) {
-    crystalLantern(vb, G(SPIRIT_TREE.x + rx * 8.0), 0, G(SPIRIT_TREE.z + rz * 8.0), 3, PAL.warmGlow);
+    crystalLantern(vb, G(SPIRIT_TREE.x + rx * 10.0), 0, G(SPIRIT_TREE.z + rz * 10.0), 3, PAL.warmGlow);
   }
   // Turquoise lanterns ringing the Frozen Pond skating rink
   for (let k = 0; k < (ultra ? 8 : 4); k++) {
@@ -3205,7 +3563,8 @@ function treeAllowed(x: number, z: number): boolean {
   if (Math.hypot(x + 11.0, z + 7.0) < 3.6) return false; // Snowman Trio glade
   if (Math.hypot(x - FORGE.x, z - FORGE.z) < STADIUM_R + 3.2) return false;
   if (Math.hypot(x - DOME.x, z - DOME.z) < 5.5) return false;
-  if (Math.hypot(x - SPIRIT_TREE.x, z - SPIRIT_TREE.z) < 10.5) return false;
+  if (Math.hypot(x - SPIRIT_TREE.x, z - SPIRIT_TREE.z) < 12.5) return false;
+  if (nearRoom(x, z, 3.0)) return false; // v5.2 walk-in interiors + their doorstep aprons
   if (Math.hypot(x - SPARK_GEYSER.x, z - SPARK_GEYSER.z) < 3.2) return false;
   for (const pad of SPARK_PADS) if (Math.hypot(x - pad.x, z - pad.z) < 3.0) return false;
   for (const [fx, fz] of FIREFLY_SWARMS) if (Math.hypot(x - fx, z - fz) < 2.6) return false;
@@ -3253,13 +3612,28 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
         const z = iz * cell + (jz - 0.5) * 2.2;
         if (!treeAllowed(x, z) || !isCalmSnow(x, z, 0.9)) continue;
         const pick = hash3(ix, 17, iz);
-        if (pick > density) continue;
+        if (pick > density) {
+          // v5.2: a few choppable snow-bushes fill the gaps between the pines
+          if (hash3(ix, 23, iz) > 0.2 || planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 2.4)) continue;
+          const bushTop = terrainTopAt(t, x, z);
+          if (bushTop < -100) continue;
+          const bx = G(x) | 1;
+          const bz = G(z) | 1;
+          chopProp(ctx, 'bush', (bx + 0.5) * U, bushTop, (bz + 0.5) * U, 0.6, 1.0, [PAL.pineDeep, PAL.pine, PAL.snow, PAL.rose], (sub) =>
+            snowBush(sub, bx, G(bushTop), bz));
+          planted.push([x, z]);
+          continue;
+        }
         if (!ultra && pick > density * 0.48) continue;
         if (planted.some(([px, pz]) => Math.hypot(px - x, pz - z) < 2.6)) continue;
         const size = 1 + Math.floor(hash3(ix, 19, iz) * (body.id === 'sanctuary' ? 2.2 : 2.8));
         const top = terrainTopAt(t, x, z);
         if (top < -100) continue;
-        pine(ctx, G(x), G(top), G(z), size);
+        const px = G(x);
+        const pz = G(z);
+        const half = (size >= 3 ? 2 : 1) / 2;
+        chopProp(ctx, 'tree', (px + half) * U, top, (pz + half) * U, 0.55, 3.4, [PAL.timberDark, PAL.timber, PAL.pine, PAL.pineDeep, PAL.snow], (sub) =>
+          pine(sub, px, G(top), pz, size));
         planted.push([x, z]);
       }
     }
@@ -3321,8 +3695,10 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
         if (top < -100) continue;
         const base = body.y >= 4 ? PAL.cream : PAL.slateLight;
         const dark = body.y >= 4 ? PAL.creamDark : PAL.slate;
-        boulder(ctx, G(bx), G(top), G(bz), 3, base, dark);
-        boulder(ctx, G(bx) + 3, G(top), G(bz) + 2, 2, base, dark);
+        chopProp(ctx, 'rock', bx + 0.4, top, bz + 0.3, 1.15, 0.95, [base, dark, PAL.snow], (sub) => {
+          boulder(sub, G(bx), G(top), G(bz), 3, base, dark);
+          boulder(sub, G(bx) + 3, G(top), G(bz) + 2, 2, base, dark);
+        });
       }
     }
   }
@@ -3414,6 +3790,8 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
     for (let ci = t.minI; ci < t.minI + t.w; ci++) {
       const idx = terrainIndex(t, ci, cj);
       if (idx < 0 || !t.exists[idx]) continue;
+      // v5.2: nothing sprouts through a walk-in interior's walls or doorstep
+      if (nearRoom((ci + 0.5) * t.s * U, (cj + 0.5) * t.s * U, 1.4)) continue;
       const kind = t.kind[idx];
       // Ultra hero jewels: crisp bevelled 0.25u gem sprouts that give each biome its own treasure
       // (Evolution-Stone shards, star crystals, jelly geode nubs, lantern buds, wrapped sweets, royal gems)
@@ -4626,8 +5004,7 @@ export function buildFrostcrystalIsland(
   // SW · Firefly Spirit Forest: Insect Snow-Dome, Camphor Spirit Tree & skating rink
   sculptDome(ctx);
   sculptFireflyForest(ctx);
-  // S · Candy-Cat Bakery: strawberry-and-mint dollhouse cafe (Peek Inside cutaway preserved)
-  withPalette(vb, CANDY_SKIN, () => sculptCabin(ctx));
+  // S · Candy-Cat Bakery: cookie garden, lollipops & toys (the walk-in Frosted Café is one of the interiors below)
   sculptCandyBakery(ctx);
   sculptGrandStairs(ctx);
   // Five Bridge Gates at the Sanctuary rim + the six outer-ring traversal links
@@ -4639,6 +5016,8 @@ export function buildFrostcrystalIsland(
   // N · Crown Citadel: Vault dais inside the amethyst-and-gold curtain wall + Aurora Glide Spire
   sculptCrownVault(ctx);
   sculptCrownCitadel(ctx);
+  // v5.2 · six real walk-in interiors, one per outer biome (open doorways, no roof cutaway)
+  sculptInteriors(ctx);
 
   // ===== 2) Hollow-shell 2.0u macro terrain across the whole hex-star =====
   const terrain = generateTerrain(lod, (gx, gy, gz) => vb.isOpaqueAt(gx, gy, gz));
@@ -4649,10 +5028,7 @@ export function buildFrostcrystalIsland(
   vb.removeCellsWhere(solidExt);
 
   // ===== 4) Walkable surfaces, Bridge Gates + verified pet patrol graph =====
-  const { x0: cx0, x1: cx1, z1: cz1 } = CABIN;
-  const walkPatches: WalkPatch[] = [
-    { x0: cx0 * U, x1: cx1 * U, z0: cz1 * U, z1: (cz1 + 4) * U, height: () => U },
-  ];
+  const walkPatches: WalkPatch[] = [];
   const walkHeightAt = (x: number, z: number): number => {
     const stairH = grandStairsHeightAt(x, z);
     if (stairH > -100) return stairH;
@@ -4746,6 +5122,59 @@ export function buildFrostcrystalIsland(
     for (const [dx, dz] of NB4) if (vb.hasCell(gx + dx, base + 5, gz + dz)) return -999;
     return y + lift * U;
   }, gateAt);
+
+  // ===== 4a) v5.2 choppable decor: every pine, boulder cluster and snow-bush becomes a tagged prop.
+  //       The sampler above never saw their voxels, so the baked floor is the "chopped" ground; each
+  //       prop's trunk cells are stood on top as a live obstacle the engine clears and restores. =====
+  const choppables: ChoppableSpec[] = [];
+  for (const draft of ctx.chops) {
+    const { pb } = draft;
+    pb.removeCellsWhere(solidExt);
+    if (!pb.getRawVoxelCount()) continue;
+    const cells: number[] = [];
+    const col = Math.floor(draft.x / 0.5);
+    const row = Math.floor(draft.z / 0.5);
+    for (let dc = -5; dc <= 5; dc++) {
+      for (let dr = -5; dr <= 5; dr++) {
+        const wx = (col + dc + 0.5) * 0.5;
+        const wz = (row + dr + 0.5) * 0.5;
+        const index = walkCellIndex(wx, wz);
+        const h = walkHeightAt(wx, wz);
+        if (index < 0 || h < -100) continue;
+        const gx = Math.floor(wx / U);
+        const gz = Math.floor(wz / U);
+        const base = G(h);
+        // Same shoulder rule the sampler applies to fixed props
+        let solid = false;
+        for (let dy = 0; dy < 8 && !solid; dy++) solid = pb.hasCell(gx, base + dy, gz);
+        for (const [dx, dz] of NB4) solid = solid || pb.hasCell(gx + dx, base + 5, gz + dz);
+        if (solid) cells.push(index);
+      }
+    }
+    if (ultra) pb.finishDetail({ ao: true, cull: true, isSolidExternal: solidExt });
+    else pb.finishDetail({ cull: true, isSolidExternal: solidExt });
+    const boxes = pb.computeMergedBoxes();
+    pb.reset();
+    if (!boxes.length) continue;
+    const id = choppables.length + 1;
+    for (const box of boxes) box.tag = id;
+    ctx.macro.push(...boxes);
+    walkMap.setObstacle(cells, true);
+    choppables.push({
+      id,
+      kind: draft.kind,
+      x: draft.x,
+      y: draft.y,
+      z: draft.z,
+      radius: draft.radius,
+      height: draft.height,
+      cells,
+      footprint: cells.map((cell) => walkCellCenter(cell)),
+      colors: draft.colors,
+      // World-space copies (the instanced group sits half a cell off the lattice)
+      boxes: boxes.map((box) => ({ ...box, cx: box.cx + U / 2, cy: box.cy + U / 2, cz: box.cz + U / 2 })),
+    });
+  }
 
   // ===== 4b) v5.0 playground toys (walk-through zones; every visual is a decal, statue or pooled voxel) =====
   const zones: PlayZone[] = [];
@@ -4869,19 +5298,12 @@ export function buildFrostcrystalIsland(
   built.group.position.setScalar(U / 2); // cell g spans [g, g + 1] * U
   rootGroup.add(built.group);
 
-  // ===== 6) Sliding dollhouse roof =====
+  // ===== 6) Station 5 landmark anchor: the walk-in Candy-Cat Frosted Café (its roof is static now) =====
   const pb = new VoxelBuilder();
-  withPalette(pb, CANDY_SKIN, () => sculptCabinRoof(pb, ultra));
-  const roofGroup = new THREE.Group();
-  roofGroup.name = 'cabin-roof';
-  roofGroup.add(propFrom(pb, { name: 'cabin-roof-mesh' }));
-  const cabinX = ((CABIN.x0 + CABIN.x1) / 2) * U;
-  const cabinZ = ((CABIN.z0 + CABIN.z1) / 2) * U;
-  const roofCollider = invisibleBox(6.6, 3.8, 6.1);
-  roofCollider.position.set(cabinX, 5.0, cabinZ + 0.5);
-  roofCollider.userData = { cabinRoof: true };
-  roofGroup.add(roofCollider);
-  rootGroup.add(roofGroup);
+  const cafe = roomById('candy-bakery');
+  const cabinX = (cafe.x0 + cafe.x1) / 2;
+  const cabinZ = (cafe.z0 + cafe.z1) / 2;
+  const cafeRoofY = ROOM_WALL_COURSES * 0.5;
 
   // ===== 7) Live clock hands on the glowing south dial =====
   const tcx = G(TOWER.x);
@@ -5131,7 +5553,7 @@ export function buildFrostcrystalIsland(
   makeIslet('stepping-arch', [-27, 4.0, 50.0], sculptIsletSteppingArch, 0.38, 0.68, 4.6);
 
   // ===== 12) Purposeful point lights (9 here + the engine's beacon light = 10) =====
-  addLight(rootGroup, cabinX, 2.8, CABIN.z1 * U + 1.4, 0xffb060, 6, 32, 16, 0.2, true); // cabin hearth & windows
+  addLight(rootGroup, cabinX, 3.0, cabinZ + 0.5, 0xffb060, 6, 32, 16, 0.2, true); // café hearth & lamp (lights the walk-in room)
   addLight(rootGroup, FORGE.x + 0.3, T_FORGE + 2.2, FORGE.z + 0.4, 0xff6a2a, 10, 70, 16, 0.35, true); // forge ember coals
   addLight(rootGroup, dialCenter.x, dialCenter.y, dialCenter.z + 1.4, 0xffe2a8, 0, 26, 12, 0, false); // backlit clockface
   addLight(rootGroup, TOWER.x + 4.6, T_TOWER + 2.0, TOWER.z + 3.4, 0xffb48f, 4, 45, 13, 0.12, true); // market lantern
@@ -5242,11 +5664,13 @@ export function buildFrostcrystalIsland(
       icon: '🎨',
       color: '#f472b6',
       hex: PAL.rose,
-      pos: [cabinX, 8.5, cabinZ - 0.3],
-      box: [cabinX, 1.5, cabinZ + 0.7, 6, 3.0, 5.6],
-      look: [cabinX + 1.6, 1.8, cabinZ + 0.6],
+      // The station gem hovers over the café roof. The tap box wraps the roof only, so a click
+      // inside the walk-in room never lands on the station by accident.
+      pos: [cabinX, cafeRoofY + 5.0, cabinZ - 0.3],
+      box: [cabinX, cafeRoofY + 1.5, cabinZ, 10.5, 3.0, 8.5],
+      look: [cabinX + 1.6, 2.6, cabinZ + 0.6],
       az: 0.12,
-      dist: 19,
+      dist: 22,
     },
   ];
 
@@ -5363,14 +5787,13 @@ export function buildFrostcrystalIsland(
       { arenaIndex: 2, base: [TOWER.x + 4.6, T_TOWER + 5.6, TOWER.z + 2.8], extent: [0.85, 1.25, 0.85] },
       { arenaIndex: 3, base: [QUARRY.x, 5.7, QUARRY.z - 0.6], extent: [0.85, 1.25, 0.85] },
       { arenaIndex: 4, base: [DOME.x, 6.9, DOME.z], extent: [0.85, 1.25, 0.85] },
-      { arenaIndex: 5, base: [cabinX, 8.5, cabinZ - 0.3], extent: [0.85, 1.25, 0.85] },
+      { arenaIndex: 5, base: [cabinX, cafeRoofY + 5.0, cabinZ - 0.3], extent: [0.85, 1.25, 0.85] },
     ],
     disposables,
   });
 
   // Non-chunked distant prop meshes culled cleanly alongside spatial chunks during Explore Mode
   const distanceCullProps: DistanceCullProp[] = [
-    { object: roofGroup, x: cabinX, z: cabinZ, radius: 7.0 },
     { object: clockGroup, x: dialCenter.x, z: dialCenter.z, radius: 4.0 },
     { object: easelGroup, x: EASEL_POS.x, z: EASEL_POS.z, radius: 4.0 },
     { object: crownGroup, x: CV_VAULT_X * U, z: CV_VAULT_Z * U, radius: 6.0 },
@@ -5396,9 +5819,6 @@ export function buildFrostcrystalIsland(
     const mat = m.material as THREE.Material;
     if (mat && mat.visible !== false) propBatches++;
   });
-
-  const roofOpen = new THREE.Vector3(-6.0, 2.2, -1.5);
-  const cutTarget = new THREE.Vector3(cabinX + 0.3, 1.0, cabinZ + 0.1);
 
   return {
     group: rootGroup,
@@ -5431,15 +5851,9 @@ export function buildFrostcrystalIsland(
     },
     lod,
     satellites,
-    cabinCutaway: {
-      roofGroup,
-      closedPos: new THREE.Vector3(0, 0, 0),
-      openPos: roofOpen,
-      hitCollider: roofCollider,
-      pillAnchor: new THREE.Vector3(cabinX, 7.7, CABIN.z1 * U + 0.1),
-      cameraPos: new THREE.Vector3(cutTarget.x + 2.4, cutTarget.y + 14.5, cutTarget.z + 9.5),
-      cameraTarget: cutTarget,
-    },
+    interiors: INTERIOR_ZONES,
+    choppables,
+    setChoppableHidden: (id: number, hidden: boolean) => built.chunkController!.setTagHidden(id, hidden),
     toys,
     patrolGraph,
     walkMap,
@@ -5447,7 +5861,7 @@ export function buildFrostcrystalIsland(
     walkHeightAt,
     cascades,
     fx: {
-      chimneySmoke: new THREE.Vector3((CABIN.x0 + 12) * U, 8.2, (CABIN.z0 - 1.5) * U),
+      chimneySmoke: new THREE.Vector3(cafe.x0 + 1.0, cafeRoofY + 3.7, cafe.z0 + 0.5),
       forgeSparks: new THREE.Vector3(FORGE.x - 0.1, T_FORGE + 8.15, FORGE.z - 1.6),
       forgeHearth: new THREE.Vector3(FORGE.x + 0.3, T_FORGE + 1.9, FORGE.z + 0.4),
       cocoaSteam,

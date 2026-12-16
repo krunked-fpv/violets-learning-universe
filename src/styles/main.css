@@ -369,35 +369,55 @@ code {
   text-overflow: ellipsis;
 }
 
-/* Subtle glass Cabin Cutaway pill */
-.peek-cabin-pill {
+/* v5.2 — 1st-person pointer lock: a centre crosshair dot while the canvas holds the mouse, and a
+   small desktop-only pill while it does not. Both are plain DOM (0 extra 3D draw batches) and
+   never take a click away from the world or the HUD. */
+.fpv-reticle {
   position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 8;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: var(--hit);
-  padding: 0 16px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(18, 16, 36, 0.74);
-  backdrop-filter: blur(20px) saturate(160%);
-  -webkit-backdrop-filter: blur(20px) saturate(160%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 8px 22px rgba(6, 4, 20, 0.35);
-  color: var(--text-primary);
-  font-size: 0.8rem;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: background 0.16s ease, border-color 0.16s ease;
+  left: 50%;
+  top: 50%;
+  z-index: 9;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 0 1.5px rgba(12, 10, 30, 0.55), 0 0 8px rgba(255, 255, 255, 0.35);
+  pointer-events: none;
 }
 
-.peek-cabin-pill:hover {
-  background: rgba(30, 26, 58, 0.82);
-  border-color: rgba(255, 255, 255, 0.34);
+.fpv-look-hint {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 34px);
+  z-index: 9;
+  transform: translateX(-50%);
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(18, 16, 36, 0.62);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.fpv-reticle[hidden],
+.fpv-look-hint[hidden],
+.overlay-open .fpv-reticle,
+.overlay-open .fpv-look-hint,
+.flying .fpv-reticle,
+.flying .fpv-look-hint {
+  display: none;
+}
+
+/* Touch screens keep touch-drag look: there is no cursor to lock, so no hint */
+@media (hover: none), (pointer: coarse) {
+  .fpv-look-hint {
+    display: none;
+  }
 }
 
 /* Floating 3D Station Pins (Pass 5A): compact Liquid Glass labels projected over the five homework
@@ -5522,7 +5542,6 @@ code {
   .overlay-backdrop {
     background: rgba(8, 6, 22, 0.72);
   }
-  .peek-cabin-pill,
   .station-pin-body,
   .crown-glass-pill,
   .toast-item {
@@ -5952,7 +5971,7 @@ mark.pip-clue-sentence {
 
 /* =========================================================================
    Pass 5B — 1-line Pip Bridge-Span nudge above the Hub dock
-   (hidden in Build Mode, Focus Arenas, Drawers and the Cabin Cutaway; pins step around it)
+   (hidden in Build Mode, Focus Arenas, Drawers and 1st person; pins step around it)
    ========================================================================= */
 .pip-bridge-nudge {
   position: absolute;

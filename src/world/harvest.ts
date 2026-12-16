@@ -16,6 +16,66 @@ const rewards: Record<Resource, Harvest> = {
   log: { blocks: ['snow_pine', 'snow_pine', 'fairy_lantern'], gems: 0 },
 };
 
+/** v5.2: decorative props Violet can chop down with her Crystal Pickaxe. */
+export type ChopKind = 'tree' | 'rock' | 'bush';
+/** Seconds before a chopped tree / rock / snow-bush gently grows back. */
+export const CHOP_REGROW_SECONDS = 60;
+/** How long a struck-but-standing prop stays "awake" (drawn live so it can wobble) after the last hit. */
+export const CHOP_SETTLE_SECONDS = 3.5;
+
+/** Building blocks a prop drops. Never Gems: chopping must not inflate the Phase 2 economy. */
+const chopLoot: Record<ChopKind, readonly BuildBlockType[]> = {
+  tree: ['snow_pine', 'snow_pine', 'fairy_lantern', 'snow_pine'],
+  rock: ['amethyst', 'crystal_glass', 'amethyst', 'rose_glow'],
+  bush: ['snow_pine', 'rose_glow', 'snow_pine', 'pink_heart'],
+};
+
+export interface ChopSite {
+  /** Instance tag shared with the island's static voxels. */
+  readonly id: number;
+  readonly kind: ChopKind;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** Half-width and height of the tap / reticle target. */
+  readonly radius: number;
+  readonly height: number;
+  /** WalkMap raw cells the prop stands on (cleared the moment it breaks). */
+  readonly cells: readonly number[];
+  /** World-space centres of `cells` (regrow waits until Violet has stepped off them). */
+  readonly footprint: readonly { x: number; z: number }[];
+  /** Splinter colours (bark + needles, or stone + snow). */
+  readonly colors: readonly number[];
+}
+
+export interface ChopProp extends ChopSite {
+  readonly base: Vector3;
+  /** 2 or 3 swings fell it. */
+  readonly hitsToBreak: number;
+  /** +2..+4 building blocks. */
+  readonly loot: Harvest;
+  hits: number;
+  /** 1 right after a swing, easing to 0: drives the wobble and the hit-flash. */
+  flash: number;
+  /** Which way the last swing rocked it (-1 / +1). */
+  lean: number;
+  /** Seconds since the last swing. */
+  idle: number;
+  /** Seconds left until it regrows (0 = standing). */
+  cooldown: number;
+  /** 0..1 regrow ease. */
+  growth: number;
+  /** True while the engine draws it through the shared Meadow pool instead of the static island batch. */
+  live: boolean;
+}
+
+export interface ChopResult {
+  hits: number;
+  broke: boolean;
+  /** Blocks dropped on the breaking swing (0 otherwise). */
+  blocks: number;
+}
+
 export interface ResourceNode {
   kind: Resource;
   base: Vector3;
@@ -68,6 +128,103 @@ export class HarvestField {
   readonly drops: Drop[] = [];
   readonly ripples: { origin: Vector3; age: number; star: boolean }[] = [];
   swing = 0;
+  /** v5.2 choppable decorative trees, rocks and snow-bushes. */
+  readonly props: ChopProp[] = [];
+  /** Props that finished their rest this tick: the engine re-blocks their WalkMap cells. */
+  readonly regrown: ChopProp[] = [];
+  /** Props that settled back into the static batch this tick (wobble over, or fully regrown). */
+  readonly settled: ChopProp[] = [];
+
+  setProps(sites: readonly ChopSite[]): void {
+    this.props.length = this.regrown.length = this.settled.length = 0;
+    for (const site of sites) {
+      const pool = chopLoot[site.kind];
+      const count = 2 + (site.id % 3);
+      this.props.push({
+        ...site,
+        base: new Vector3(site.x, site.y, site.z),
+        hitsToBreak: site.kind === 'tree' ? 3 : 2,
+        loot: { blocks: Array.from({ length: count }, (_, i) => pool[(i + site.id) % pool.length]), gems: 0 },
+        hits: 0, flash: 0, lean: 1, idle: 0, cooldown: 0, growth: 1, live: false,
+      });
+    }
+  }
+
+  /** Nearest standing prop under the ray (tap in 3P, centre reticle in 1P). */
+  pickProp(ray: Ray, maxDistance: number): ChopProp | undefined {
+    const box = new Box3(), p = new Vector3();
+    let closest: ChopProp | undefined;
+    for (const prop of this.props) {
+      if (prop.cooldown || prop.growth < 0.6) continue;
+      const { x, y, z } = prop.base;
+      if (Math.abs(x - ray.origin.x) > maxDistance + 2 || Math.abs(z - ray.origin.z) > maxDistance + 2) continue;
+      box.min.set(x - prop.radius, y, z - prop.radius);
+      box.max.set(x + prop.radius, y + prop.height, z + prop.radius);
+      if (!ray.intersectBox(box, p)) continue;
+      const d = p.distanceTo(ray.origin);
+      if (d < maxDistance) {
+        maxDistance = d;
+        closest = prop;
+      }
+    }
+    return closest;
+  }
+
+  /** One Crystal-Pickaxe swing. The last one fells the prop and showers its blocks into her pack. */
+  strikeProp(prop: ChopProp): ChopResult {
+    if (prop.cooldown || prop.growth < 0.6) return { hits: 0, broke: false, blocks: 0 };
+    this.swing = 1;
+    prop.flash = 1;
+    prop.idle = 0;
+    prop.live = true;
+    prop.lean = -prop.lean;
+    const hits = ++prop.hits;
+    const broke = hits >= prop.hitsToBreak;
+    const origin = prop.base.clone();
+    origin.y += Math.min(1.1, prop.height * 0.5);
+    this.burst(origin, [...prop.colors], broke);
+    if (!broke) return { hits, broke, blocks: 0 };
+    prop.cooldown = CHOP_REGROW_SECONDS;
+    prop.growth = 0;
+    this.ripples.push({ origin: prop.base.clone(), age: 0, star: false });
+    this.drops.push({
+      origin, age: 0, loot: prop.loot,
+      pieces: prop.loot.blocks.map(b => ({ position: origin.clone(), color: BLOCK_HEX_MAP[b], gem: false })),
+    });
+    return { hits, broke, blocks: prop.loot.blocks.length };
+  }
+
+  private advanceProps(dt: number, feet?: { x: number; z: number }): void {
+    this.regrown.length = this.settled.length = 0;
+    for (const prop of this.props) {
+      prop.flash = Math.max(0, prop.flash - dt * 2.6);
+      if (prop.cooldown > 0) {
+        prop.cooldown = Math.max(0, prop.cooldown - dt);
+        if (prop.cooldown) continue;
+        // Never grow a trunk back around her ankles: wait until she has stepped off its cells
+        if (feet && prop.footprint.some(c => Math.abs(c.x - feet.x) < 1.05 && Math.abs(c.z - feet.z) < 1.05)) {
+          prop.cooldown = 0.5;
+          continue;
+        }
+        prop.hits = 0;
+        prop.idle = 0;
+        prop.live = true;
+        this.regrown.push(prop);
+        continue;
+      }
+      if (prop.growth < 1) {
+        prop.growth = Math.min(1, prop.growth + dt * 1.1);
+        continue;
+      }
+      if (!prop.live) continue;
+      prop.idle += dt;
+      if (prop.idle >= CHOP_SETTLE_SECONDS || (!prop.hits && !prop.flash)) {
+        prop.hits = 0;
+        prop.live = false;
+        this.settled.push(prop);
+      }
+    }
+  }
 
   /** Find the nearest dry ledge at each archipelago site, driven by IslandSpec anchors. */
   seat(
@@ -193,10 +350,13 @@ export class HarvestField {
         node.flash = 1;
       }
     }
+    // Chopped props come back on the next tick (still waiting for Violet to step off them)
+    for (const prop of this.props) if (prop.cooldown) prop.cooldown = 0.001;
   }
 
-  advance(dt: number, pack: Vector3, collect: (loot: Harvest) => void): void {
+  advance(dt: number, pack: Vector3, collect: (loot: Harvest) => void, feet?: { x: number; z: number }): void {
     this.swing = Math.max(0,this.swing - dt / 0.34);
+    this.advanceProps(dt, feet);
     for (const n of this.nodes) {
       n.flash = Math.max(0,n.flash - dt*3.6);
       if (n.cooldown > 0) {

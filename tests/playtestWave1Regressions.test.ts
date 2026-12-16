@@ -9,13 +9,16 @@ import { applyHubChromeState } from '../src/ui/focusChrome';
 import { MAX_VISIBLE_TOASTS, createToastManager } from '../src/ui/toastManager';
 import { TopHudController } from '../src/ui/TopHud';
 import { CARTRIDGE_2026_12_14 } from '../src/weeks/2026-12-14';
+import { Vector3 } from 'three';
+import { INTERIOR_ZONES } from '../src/world/frostcrystalIsland';
+import { clampCameraToInterior, insideInterior } from '../src/world/livingWorld';
 import {
   compute2DSafeLayout,
-  computePeekPillPosition,
   type Rect2D,
 } from '../src/world/voxelEngine';
 
 const CSS: string = fs.readFileSync('src/styles/main.css', 'utf8');
+const ENGINE_SRC: string = fs.readFileSync('src/world/voxelEngine.ts', 'utf8');
 const VOICE_SRC: string = fs.readFileSync('src/audio/voiceEngine.ts', 'utf8');
 
 function rectsOverlap(a: Rect2D, b: Rect2D): boolean {
@@ -257,61 +260,45 @@ describe('Playtest Wave 1 Regressions — Zero Console Errors, Bounded Toasts, V
     expect(CSS).toMatch(/#app\.sheet-open \.toast-host\s*\{[^}]*top:\s*auto;[^}]*right:\s*auto;[^}]*left:\s*16px;/s);
   });
 
-  it('computePeekPillPosition clamps Peek Inside inside safe bounds on 600x1024 portrait, 1024x600 & 1440x900', () => {
-    const viewports: Array<[number, number, number]> = [
-      [600, 1024, 74],
-      [1024, 600, 74],
-      [1440, 900, 82],
-    ];
+  it('v5.2 walk-in interiors replace Peek Inside: the 3P camera clamps inside every room, and no Peek pill is left to clip', () => {
+    // The old floating pill had to be clamped into the viewport; the rooms instead clamp the chase
+    // camera into the room box, for every boom direction and every zoom distance
+    expect(INTERIOR_ZONES).toHaveLength(6);
     const probes: Array<[number, number]> = [
-      [-0.92, 0.05], // Far-left portrait cabin projection (previously clipped at left < 0)
-      [-0.84, 0.92], // Top-left corner
-      [0.94, -0.92], // Bottom-right corner
-      [0.0, 0.0], // Center
+      [-0.92, 0.05], // boom swung hard left, almost level
+      [-0.84, 0.92], // left and steeply above
+      [0.94, -0.2], // right and slightly below the head
+      [0.0, 0.0], // dead level, straight behind
     ];
-
-    for (const [w, h, topSafe] of viewports) {
-      for (const [ndcX, ndcY] of probes) {
-        const pos = computePeekPillPosition({
-          ndcX,
-          ndcY,
-          ndcZ: 0.5,
-          viewportWidth: w,
-          viewportHeight: h,
-          pillWidth: 136,
-          pillHeight: 48,
-        });
-        expect(pos.visible, `${w}x${h} (${ndcX},${ndcY})`).toBe(true);
-        expect(pos.left, `${w}x${h} left`).toBeGreaterThanOrEqual(12);
-        expect(pos.right, `${w}x${h} right`).toBeLessThanOrEqual(w - 12);
-        expect(pos.top, `${w}x${h} top`).toBeGreaterThanOrEqual(topSafe);
-        expect(pos.bottom, `${w}x${h} bottom`).toBeLessThanOrEqual(h - 96);
+    for (const zone of INTERIOR_ZONES) {
+      // Violet standing just inside the doorway: the tightest spot for a chase camera
+      const head = new Vector3(zone.door.x - zone.door.nx * 0.6, zone.floorY + 1.6, zone.door.z - zone.door.nz * 0.6);
+      for (const [swing, pitch] of probes) {
+        for (const dist of [2.5, 7, 13.2]) {
+          const yaw = swing * Math.PI;
+          const free = new Vector3(
+            head.x + Math.sin(yaw) * Math.cos(pitch) * dist,
+            head.y + Math.sin(pitch) * dist,
+            head.z + Math.cos(yaw) * Math.cos(pitch) * dist,
+          );
+          const cam = clampCameraToInterior(zone, head, free);
+          expect(insideInterior(zone, cam), `${zone.id} (${swing},${pitch}) @${dist}`).toBe(true);
+          expect(cam.x, `${zone.id} left wall`).toBeGreaterThanOrEqual(zone.minX + 0.4 - 1e-9);
+          expect(cam.x, `${zone.id} right wall`).toBeLessThanOrEqual(zone.maxX - 0.4 + 1e-9);
+          expect(cam.z, `${zone.id} back wall`).toBeGreaterThanOrEqual(zone.minZ + 0.4 - 1e-9);
+          expect(cam.z, `${zone.id} front wall`).toBeLessThanOrEqual(zone.maxZ - 0.4 + 1e-9);
+          expect(cam.y, `${zone.id} roof`).toBeLessThanOrEqual(zone.ceilY - 0.3 + 1e-9);
+          expect(cam.y, `${zone.id} floor`).toBeGreaterThanOrEqual(zone.floorY + 0.45 - 1e-9);
+        }
       }
     }
 
-    // Off-screen or behind camera hides the pill cleanly
-    expect(
-      computePeekPillPosition({
-        ndcX: -1.1,
-        ndcY: 0,
-        ndcZ: 0.5,
-        viewportWidth: 600,
-        viewportHeight: 1024,
-        pillWidth: 136,
-        pillHeight: 48,
-      }).visible,
-    ).toBe(false);
-    expect(
-      computePeekPillPosition({
-        ndcX: 0,
-        ndcY: 0,
-        ndcZ: 1.2,
-        viewportWidth: 1440,
-        viewportHeight: 900,
-        pillWidth: 136,
-        pillHeight: 48,
-      }).visible,
-    ).toBe(false);
+    // The Peek Inside / Close Roof pill, its CSS and its clamp helper are gone for good
+    expect(CSS).not.toMatch(/peek-cabin-pill/);
+    expect(ENGINE_SRC).not.toMatch(/Peek Inside|Close Roof|computePeekPillPosition|toggleCabinCutaway|peek-cabin/);
+    // The 1st-person reticle and look hint that replace it can never swallow a tap
+    expect(CSS).toMatch(/\.fpv-reticle\s*\{[^}]*pointer-events:\s*none/);
+    expect(CSS).toMatch(/\.fpv-look-hint\s*\{[^}]*pointer-events:\s*none/);
   });
 
   it('compute2DSafeLayout guarantees zero overlaps between landmarks, labels, easel, all 6 pets and crown', () => {

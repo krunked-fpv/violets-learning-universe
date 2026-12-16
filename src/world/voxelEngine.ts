@@ -1,4 +1,4 @@
-import { HarvestField, REACH, type Harvest, type ResourceNode } from './harvest';
+import { HarvestField, REACH, type ChopKind, type ChopProp, type Harvest, type ResourceNode } from './harvest';
 import { MeadowBatch } from './meadowBatch';
 import { CharacterBatch } from './characterBatch';
 import { Walker, companionTravel, companionTarget, type PlayZone, type PlayZoneKind } from './violetWalk';
@@ -23,8 +23,12 @@ import {
   CLOCK_GOLD_PALE,
   FIREFLY_GOLD,
   FIREFLY_TEAL,
+  INTERIOR_PROP_REACH,
+  clampCameraToInterior,
   clockAngles,
   domeFirefly,
+  interiorAt,
+  type InteriorZone,
   forgeBreath,
   pendulumAngle,
   wallClockSeconds,
@@ -56,7 +60,24 @@ import {
 } from './voxelPets';
 
 export type CameraGear = 'gods-eye' | 'swoop-to-station' | 'swoop-to-violet' | 'explore-3p' |
-  'explore-1p' | 'build' | 'cutaway' | 'bridge-cinematic';
+  'explore-1p' | 'build' | 'bridge-cinematic';
+
+/** v5.2 first-person look: one raw mouse event may never turn the view further than this (pixels). */
+export const POINTER_LOCK_SPIKE = 250;
+/** Radians of yaw / pitch per pixel of raw pointer-locked mouse movement. */
+export const POINTER_LOCK_YAW = 0.0026;
+export const POINTER_LOCK_PITCH = 0.0022;
+
+/**
+ * Pure 1st-person mouse-look step. A locked `mousemove` with no buttons held steers yaw / pitch;
+ * a single-event spike (browser warp on lock / focus change) is ignored outright.
+ */
+export function pointerLookDelta(dx: number, dy: number): { yaw: number; pitch: number } | null {
+  if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
+  if (Math.abs(dx) > POINTER_LOCK_SPIKE || Math.abs(dy) > POINTER_LOCK_SPIKE) return null;
+  if (!dx && !dy) return null;
+  return { yaw: -dx * POINTER_LOCK_YAW, pitch: dy * POINTER_LOCK_PITCH };
+}
 
 interface WorldRewards {
   vaultClaimed?: boolean;
@@ -137,8 +158,12 @@ export interface VoxelEngineCallbacks {
   onBuildMine?: (pos: { x: number; y: number; z: number }) => void;
   onBuildSelectSlot?: (slotIndex: number) => void;
   onBuildUndo?: () => void;
-  /** Cabin Roof Cutaway slid open (true) or closed (false) — drives the wooden-slide / hearth SFX */
-  onCabinCutaway?: (open: boolean) => void;
+  /** v5.2: a Crystal-Pickaxe swing landed on a decorative tree / rock / snow-bush (`broke` = it fell). */
+  onChop?: (kind: ChopKind, hit: number, broke: boolean, blocks: number) => void;
+  /** v5.2: Violet walked into (zone) or back out of (null) a walk-in biome interior. */
+  onInterior?: (zone: { id: string; name: string } | null) => void;
+  /** v5.2: Violet used a room's interactive prop (Healing Station, Prism Loom, Lab Button, Bells...). */
+  onInteriorProp?: (propId: string, zoneId: string, label: string) => void;
   /** An island toy was played (fountain, snowmen hat-tip, cocoa cart, mailbox) */
   onPlayToy?: (kind: IslandToySpec['kind'], toyId: string) => void;
   /** A Star Shard landed and snapped a bridge span solid (drives the rising chime cue) */
@@ -216,7 +241,10 @@ export interface VoxelEngineTelemetry {
   batchCount: number;
   pointLightCount: number;
   patrolVerified: boolean;
-  cutawayOpen: boolean;
+  /** v5.2: true while the canvas holds the mouse (Minecraft-style 1st-person look). */
+  pointerLocked: boolean;
+  /** v5.2: id of the walk-in interior Violet is standing in, else null. */
+  interior: string | null;
   /** True while the live render loop is paused behind a glass overlay */
   renderPaused: boolean;
   /** Auto-quality FPS guard step (0 = none, 1 = smooth shadows/DPR, 2 = Tablet Cozy fallback) */
@@ -246,7 +274,17 @@ export interface VoxelEngineQaSceneSnapshot {
     readonly unlocked: boolean;
     readonly active: boolean;
   })[];
-  readonly cabinRoof: QaProjectedPoint & { readonly cutawayOpen: boolean; readonly cutawayT: number };
+  /** v5.2 exploration feel: pointer lock, walk-in interiors and choppable decor (read-only). */
+  readonly exploration: {
+    readonly pointerLocked: boolean;
+    readonly reticle: boolean;
+    readonly lookHint: boolean;
+    readonly interior: string | null;
+    readonly interiorBlend: number;
+    readonly interiors: readonly string[];
+    readonly choppables: number;
+    readonly chopped: number;
+  };
   readonly terracePadCells: readonly (QaProjectedPoint & { readonly gx: number; readonly gz: number })[];
   readonly terraceBlocks: readonly (QaProjectedPoint & {
     readonly gx: number;
@@ -542,7 +580,6 @@ const MIST_Y = [-31, -39];
 const HERO_HALF_WIDTH = 132;
 const MIN_CAM_DISTANCE = 11;
 const MAX_CAM_DISTANCE = 420;
-const ROOF_SLIDE_SECONDS = 0.95;
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -610,60 +647,6 @@ function isTypingTarget(target: EventTarget | null): boolean {
   if (!el || typeof el.tagName !== 'string') return false;
   const tag = el.tagName.toUpperCase();
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable === true;
-}
-
-export interface PeekPillPlacement {
-  readonly visible: boolean;
-  readonly x: number;
-  readonly y: number;
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly bottom: number;
-}
-
-/**
- * Projects and clamps the Cabin Cutaway "Peek Inside" pill into the visible viewport safe zone,
- * accounting for its `translate(-50%, -100%)` anchor so it never clips off the left/right edges
- * on portrait viewports (600x1024) or collides with the Top HUD / Bottom Dock.
- */
-export function computePeekPillPosition(params: {
-  ndcX: number;
-  ndcY: number;
-  ndcZ: number;
-  viewportWidth: number;
-  viewportHeight: number;
-  pillWidth: number;
-  pillHeight: number;
-}): PeekPillPlacement {
-  const { ndcX, ndcY, ndcZ, viewportWidth: w, viewportHeight: h, pillWidth, pillHeight } = params;
-  const onScreen = ndcZ >= -1 && ndcZ <= 1 && Math.abs(ndcX) < 0.98 && Math.abs(ndcY) < 0.98;
-  if (!onScreen || w <= 0 || h <= 0) {
-    return { visible: false, x: 0, y: 0, left: 0, right: 0, top: 0, bottom: 0 };
-  }
-  const marginX = 12;
-  const topSafe = w <= 1040 ? 74 : 82;
-  const bottomSafe = 96;
-  const halfW = pillWidth / 2;
-  const minX = halfW + marginX;
-  const maxX = Math.max(minX, w - halfW - marginX);
-  const rawX = (ndcX * 0.5 + 0.5) * w;
-  const x = Math.max(minX, Math.min(maxX, rawX));
-
-  const minY = topSafe + pillHeight;
-  const maxY = Math.max(minY, h - bottomSafe);
-  const rawY = (-ndcY * 0.5 + 0.5) * h;
-  const y = Math.max(minY, Math.min(maxY, rawY));
-
-  return {
-    visible: true,
-    x,
-    y,
-    left: x - halfW,
-    right: x + halfW,
-    top: y - pillHeight,
-    bottom: y,
-  };
 }
 
 export interface Rect2D {
@@ -747,7 +730,7 @@ export function computeProgressionState(
 }
 
 /**
- * Station Pins belong to the calm Hub only: never over Build Mode, Focus Arenas, Drawers, the Cabin Cutaway,
+ * Station Pins belong to the calm Hub only: never over Build Mode, Focus Arenas, Drawers,
  * a Star lock-in, or (v2.5 Wave B) the "Mystery Vault unlocked!" reveal card.
  */
 export function shouldShowStationPins(s: {
@@ -755,7 +738,6 @@ export function shouldShowStationPins(s: {
   focusMode: boolean;
   buildMode: boolean;
   overlayOpen: boolean;
-  cutawayOpen: boolean;
   celebrating: boolean;
   revealOpen?: boolean;
 }): boolean {
@@ -764,7 +746,6 @@ export function shouldShowStationPins(s: {
     !s.focusMode &&
     !s.buildMode &&
     !s.overlayOpen &&
-    !s.cutawayOpen &&
     !s.celebrating &&
     !s.revealOpen
   );
@@ -802,9 +783,9 @@ const PIN_LIFT = 10;
 const PIN_GAP = 4;
 
 /**
- * Floats each Station Pin just above its projected landmark, clamps it inside the same safe zone as
- * the "Peek Inside" pill (clear of the Top HUD and Bottom Dock), then relaxes every overlapping pair
- * apart — and away from fixed obstacles such as the Peek pill — so no pin ever touches another pin.
+ * Floats each Station Pin just above its projected landmark, clamps it inside the safe zone (clear
+ * of the Top HUD and Bottom Dock), then relaxes every overlapping pair apart — and away from any
+ * fixed obstacle rectangles — so no pin ever touches another pin.
  * Deterministic: pins are ordered by their landmark, never by iteration luck.
  */
 export function computeStationPinLayout(params: {
@@ -1768,6 +1749,10 @@ export class VoxelEngine {
       this.pitch = THREE.MathUtils.clamp(this.pitch, -0.85, 1.32);
     }
     if (this.controls) this.controls.enabled = !this.exploring && !gear.startsWith('swoop') && gear !== 'bridge-cinematic';
+    // v5.2: the mouse belongs to the canvas in 1st person only. 3rd person, Sky-Map, Build
+    // overview, swoops and cinematics always hand the cursor straight back.
+    if (gear !== 'explore-1p') this.releasePointerLock();
+    this.refreshLookUi();
     this.updateChunkCulling();
     this.applyExploreFog();
     this.refreshPinVisibility();
@@ -1817,12 +1802,27 @@ export class VoxelEngine {
   /** v2.5 Wave B: the "Mystery Vault unlocked!" reveal card is on screen (Station Pins step aside). */
   private vaultRevealOpen = false;
 
-  // Dollhouse cabin cutaway
-  private cutawayOpen = false;
-  private cutawayT = 0;
-  private peekPill: HTMLButtonElement | null = null;
-  private peekPillSize = { w: 136, h: 48 };
-  private peekPillRect: Rect2D | null = null;
+  // v5.2 — Minecraft-style pointer lock in 1st person (reticle + "click world to look" hint are plain DOM)
+  private pointerLocked = false;
+  /** Last pointer that touched the canvas: touch never asks for pointer lock. */
+  private lastPointerType = 'mouse';
+  /** The click that (re)acquired pointer lock is swallowed: it must not also swing the pickaxe. */
+  private swallowClick = false;
+  private reticle: HTMLDivElement | null = null;
+  private lookHint: HTMLDivElement | null = null;
+  /** When the last walk-mode wheel notch arrived: only a fresh scroll-in at closest zoom steps into 1st person. */
+  private lastExploreWheel = -Infinity;
+  /** Consecutive refused lock requests (sandboxed iframe, headless): after three, clicks fall back to drag-look. */
+  private lockRefusals = 0;
+  private lockRefusedAt = -Infinity;
+
+  // v5.2 — walk-in biome interiors: which room Violet is in and how far the 3P camera is pulled inside
+  private interiorZone: InteriorZone | null = null;
+  private interiorCamZone: InteriorZone | null = null;
+  private interiorBlend = 0;
+  private interiorPropCooldown = 0;
+  private readonly interiorCam = new THREE.Vector3();
+  private readonly interiorHead = new THREE.Vector3();
   /** Top HUD crown banner (shown at 5/5), measured sparingly so Station Pins never slide under it. */
   private crownBannerRect: Rect2D | null = null;
   private crownBannerCheckedAt = -Infinity;
@@ -1927,6 +1927,7 @@ export class VoxelEngine {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.clearInput);
+    window.addEventListener('pointerdown', this.onAnyPointerDown, true);
   }
 
   public getTelemetry(): VoxelEngineTelemetry {
@@ -1966,7 +1967,8 @@ export class VoxelEngine {
       batchCount,
       pointLightCount: t?.pointLightCount ?? 0,
       patrolVerified: this.island?.patrolGraph.verified ?? false,
-      cutawayOpen: this.cutawayOpen,
+      pointerLocked: this.pointerLocked,
+      interior: this.interiorZone?.id ?? null,
       renderPaused: this.loop.isPaused(),
       autoSmoothStep: this.fpsGuard.getStep(),
     };
@@ -1983,6 +1985,8 @@ export class VoxelEngine {
     // entrance animation on a laptop iGPU: land it instantly, render ONE clean frame, then freeze.
     if (paused) {
       this.clearInput();
+      // v5.2: any Arena, Sanctuary, Chapters, Settings or modal overlay gets the cursor back at once
+      this.releasePointerLock();
       if (this.prompt) this.prompt.hidden = true;
       this.finishCelebrationsNow(true); // an overlay opening over a lock-in cinematic lands it instantly
       this.landCameraNow();
@@ -1990,6 +1994,7 @@ export class VoxelEngine {
     // Re-pausing while already paused (overlay -> overlay hand-off) still refreshes the backdrop once
     this.loop.setPaused(paused);
     this.refreshPinVisibility();
+    this.refreshLookUi();
     // Star celebrations never play behind glass: they wait here until the Hub is live again
     if (!paused) this.startNextCelebration();
   }
@@ -2014,7 +2019,6 @@ export class VoxelEngine {
       this.camera.position.copy(this.controls.target).addScaledVector(offset.normalize(), this.zoomGoal);
       this.zoomGoal = null;
     }
-    // (A roof slide keeps its short, bounded settle: the roof mesh only moves while cutawayT animates.)
     if (this.controls.enabled) this.controls.update();
     else this.camera.lookAt(this.controls.target);
     landed?.();
@@ -2056,15 +2060,23 @@ export class VoxelEngine {
     return renderer ? classifyGpu(renderer, vendor) : null;
   }
 
-  /** True while a camera glide / wheel zoom / roof slide is still landing (paused loop keeps ticking until done). */
+  /** True while a camera glide / wheel zoom is still landing (paused loop keeps ticking until done). */
   private isCameraSettling(): boolean {
     if (this.activeTier === '2d-safe') return false;
-    return (
-      this.camLerpPos !== null ||
-      this.zoomGoal !== null ||
-      this.zoomTargetGoal !== null ||
-      this.cutawayT !== (this.cutawayOpen ? 1 : 0)
-    );
+    return this.camLerpPos !== null || this.zoomGoal !== null || this.zoomTargetGoal !== null;
+  }
+
+  private explorationQa(): VoxelEngineQaSceneSnapshot['exploration'] {
+    return {
+      pointerLocked: this.pointerLocked,
+      reticle: !!this.reticle && !this.reticle.hidden,
+      lookHint: !!this.lookHint && !this.lookHint.hidden,
+      interior: this.interiorZone?.id ?? null,
+      interiorBlend: Math.round(this.interiorBlend * 1000) / 1000,
+      interiors: this.island?.interiors.map((z) => z.id) ?? [],
+      choppables: this.harvest.props.length,
+      chopped: this.harvest.props.reduce((n, p) => n + (p.cooldown > 0 ? 1 : 0), 0),
+    };
   }
 
   private renderQaState(): VoxelEngineQaSceneSnapshot['render'] {
@@ -2080,7 +2092,6 @@ export class VoxelEngine {
   public getQaSceneSnapshot(): VoxelEngineQaSceneSnapshot {
     const emptyCam = { x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 0, fov: 44 };
     const chunkInfo = { total: this.totalChunks, visible: this.visibleChunks, renderDistance: this.renderDistance };
-    const offScreen: QaProjectedPoint = { x: -1, y: -1, onScreen: false };
 
     if (this.activeTier === '2d-safe' && this.fallbackCanvas) {
       const rect = this.fallbackCanvas.getBoundingClientRect();
@@ -2097,7 +2108,7 @@ export class VoxelEngine {
         landmarks,
         pets: [],
         toys: [],
-        cabinRoof: { ...offScreen, cutawayOpen: false, cutawayT: 0 },
+        exploration: this.explorationQa(),
         terracePadCells: [],
         terraceBlocks: [],
         emotes: { hearts: 0, stars: 0, particles: this.fallbackFireworks.length },
@@ -2117,7 +2128,7 @@ export class VoxelEngine {
         landmarks: [],
         pets: [],
         toys: [],
-        cabinRoof: { ...offScreen, cutawayOpen: this.cutawayOpen, cutawayT: this.cutawayT },
+        exploration: this.explorationQa(),
         terracePadCells: [],
         terraceBlocks: [],
         emotes: { hearts: this.hearts.length, stars: this.stars.length, particles: this.particles.length },
@@ -2172,14 +2183,6 @@ export class VoxelEngine {
       return { id: t.id, kind: t.kind, unlocked, active, ...projectWorld(worldCenter) };
     });
 
-    this.island.cabinCutaway.hitCollider.updateWorldMatrix(true, false);
-    this.island.cabinCutaway.hitCollider.getWorldPosition(worldCenter);
-    const cabinRoof = {
-      ...projectWorld(worldCenter),
-      cutawayOpen: this.cutawayOpen,
-      cutawayT: Math.round(this.cutawayT * 100) / 100,
-    };
-
     const sampleCoords: [number, number][] = [
       [2, 2], [4, 4], [5, 5], [6, 5], [7, 5], [5, 6], [6, 6], [7, 6], [8, 7], [9, 8],
     ];
@@ -2203,7 +2206,7 @@ export class VoxelEngine {
       landmarks,
       pets,
       toys,
-      cabinRoof,
+      exploration: this.explorationQa(),
       terracePadCells,
       terraceBlocks,
       emotes: {
@@ -2560,7 +2563,6 @@ export class VoxelEngine {
     this.buildTerrace?.setBuildMode(active);
     if (active) {
       this.finishCelebrationsNow();
-      this.toggleCabinCutaway(false);
       if (!wasActive || !this.exploring) {
         if (this.gear !== 'build') this.preBuildGear = this.gear === 'gods-eye' ? 'gods-eye' : 'explore-3p';
         this.overview();
@@ -2568,7 +2570,6 @@ export class VoxelEngine {
     } else if (!this.exploring) {
       if (this.preBuildGear === 'gods-eye') this.resetCameraView();
       else if (this.loop.isPaused() && this.walker) {
-        this.toggleCabinCutaway(false);
         this.setGear('explore-3p');
         const { pos, target } = this.walkPose(false);
         this.glideCamera(pos, target, 0);
@@ -2589,11 +2590,9 @@ export class VoxelEngine {
 
   public setFocusMode(active: boolean): void {
     this.focusModeHidden = active;
-    if (this.peekPill && active) {
-      this.peekPill.style.display = 'none';
-      this.peekPillRect = null;
-    }
+    if (active) this.releasePointerLock(); // an Arena Focus Studio always gets the cursor back
     this.refreshPinVisibility();
+    this.refreshLookUi();
   }
 
   public isBuildMode(): boolean {
@@ -2610,14 +2609,12 @@ export class VoxelEngine {
     const lm = this.island?.landmarks.find(l => l.arenaIndex === arenaIndex);
     if (!lm || !this.camera || !this.controls) { done?.(); return; }
     this.finishCelebrationsNow();
-    this.toggleCabinCutaway(false);
     this.setGear('swoop-to-station');
     this.glideCamera(lm.cameraPos, lm.cameraTarget, 550, done);
   }
 
   /** Smoothly glides back to the Hero Overlook (fitted to the current aspect ratio). */
   public resetCameraView(): void {
-    if (this.cutawayOpen) { this.toggleCabinCutaway(false); return; }
     this.setGear('gods-eye');
     const pose = this.computeHeroPose();
     if (!pose) return;
@@ -2626,19 +2623,126 @@ export class VoxelEngine {
     this.targetIsHero = true;
   }
 
-  /** Slides the cabin roof open/closed in one pure-translation motion (the Dollhouse Cutaway). */
-  public toggleCabinCutaway(open = !this.cutawayOpen): void {
-    if (!this.island || this.activeTier === '2d-safe') return;
-    const changed = this.cutawayOpen !== open;
-    this.cutawayOpen = open;
-    if (changed) this.callbacks.onCabinCutaway?.(open);
-    if (open) {
-      this.setGear('cutaway');
-      const cut = this.island.cabinCutaway;
-      this.glideCamera(cut.cameraPos, cut.cameraTarget);
-    } else if (changed) this.resetCameraView();
-    this.refreshPeekPill();
-    this.refreshPinVisibility();
+  // ---------------------------------------------------------------------------
+  // v5.2 — Minecraft-style pointer lock (1st person only, mouse only, always from a user gesture)
+  // ---------------------------------------------------------------------------
+
+  /** Read-only: true while the canvas holds the mouse. */
+  public isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  /**
+   * Asks the browser for pointer lock on the 3D canvas. Only ever called from a user gesture
+   * (`V`, a zoom-in, the HUD view toggle, or a click on the world) while in `explore-1p`, and never
+   * for a touch pointer: touch-drag look stays exactly as it was. Unsupported / headless browsers
+   * and rejected promises are ignored.
+   */
+  private acquirePointerLock(): boolean {
+    const canvas = this.renderer?.domElement;
+    if (!canvas || this.gear !== 'explore-1p' || this.pointerLocked) return false;
+    if (this.lastPointerType === 'touch' || this.loop.isPaused() || this.focusModeHidden) return false;
+    const overlay = document.getElementById('overlay-backdrop');
+    if (overlay && !overlay.hidden) return false;
+    const request = (canvas as HTMLCanvasElement & { requestPointerLock?: () => unknown }).requestPointerLock;
+    if (typeof request !== 'function') return false;
+    try {
+      const pending = request.call(canvas) as Promise<void> | undefined;
+      if (pending && typeof pending.catch === 'function') pending.catch(() => this.onPointerLockError());
+      return true;
+    } catch {
+      // Headless / sandboxed iframe / user denied: 1st person simply keeps click-drag look
+      this.onPointerLockError();
+      return false;
+    }
+  }
+
+  /** Hands the cursor back (3rd person, Sky-Map, Build overview, any overlay or Arena). Safe to call anytime. */
+  private releasePointerLock(): void {
+    this.swallowClick = false;
+    const canvas = this.renderer?.domElement;
+    const doc = document as Document & { exitPointerLock?: () => void };
+    if (!this.pointerLocked && (!canvas || doc.pointerLockElement !== canvas)) return;
+    this.pointerLocked = false;
+    try {
+      doc.exitPointerLock?.();
+    } catch {
+      // Nothing to release
+    }
+    this.refreshLookUi();
+  }
+
+  private onPointerLockChange = (): void => {
+    const canvas = this.renderer?.domElement;
+    const locked = !!canvas && document.pointerLockElement === canvas;
+    if (locked && this.gear !== 'explore-1p') {
+      // The lock landed after she already left 1st person: give it straight back
+      this.pointerLocked = true;
+      this.releasePointerLock();
+      return;
+    }
+    this.pointerLocked = locked;
+    this.drag = undefined;
+    if (locked) {
+      this.lockRefusals = 0;
+      this.aim.set(0, 0);
+    } else this.clearInput();
+    this.refreshLookUi();
+  };
+
+  private onPointerLockError = (): void => {
+    if (this.pointerLocked) return;
+    // The rejected promise and the `pointerlockerror` event describe the same refusal: count it once
+    const now = performance.now();
+    if (now - this.lockRefusedAt > 300) this.lockRefusals++;
+    this.lockRefusedAt = now;
+    this.swallowClick = false;
+    this.refreshLookUi();
+  };
+
+  /**
+   * Three refusals in a row (sandboxed iframe, headless): world clicks stop asking and the hint pill
+   * goes away; 1st person is plain click-drag look. `V` / the view toggle still try, and one success resets it.
+   */
+  private lockUnavailable(): boolean {
+    return this.lockRefusals >= 3;
+  }
+
+  /** Raw mouse look while locked: no click-hold, spikes ignored, pitch clamped like the drag look. */
+  private onLockedMouseMove = (e: MouseEvent): void => {
+    if (!this.pointerLocked || this.gear !== 'explore-1p' || e.buttons !== 0) return;
+    if (this.loop.isPaused() || this.focusModeHidden) return;
+    const look = pointerLookDelta(e.movementX, e.movementY);
+    if (!look) return;
+    this.yaw += look.yaw;
+    this.pitch = THREE.MathUtils.clamp(this.pitch + look.pitch, -0.85, 1.32);
+    this.aim.set(0, 0);
+    this.loop.requestFrame();
+  };
+
+  /** Centre crosshair dot (locked) and the desktop-only "Click world to look" pill (unlocked 1st person). */
+  private refreshLookUi(): void {
+    const first = this.gear === 'explore-1p' && !this.loop.isPaused() && !this.focusModeHidden && this.activeTier !== '2d-safe';
+    if (this.reticle) this.reticle.hidden = !(first && this.pointerLocked);
+    const canLock = this.lastPointerType !== 'touch' && !this.lockUnavailable() &&
+      typeof (this.renderer?.domElement as { requestPointerLock?: unknown } | undefined)?.requestPointerLock === 'function';
+    if (this.lookHint) this.lookHint.hidden = !(first && !this.pointerLocked && canLock);
+    this.container.closest('.universe-stage')?.classList.toggle('pointer-locked', first && this.pointerLocked);
+  }
+
+  private buildLookUi(): void {
+    const reticle = document.createElement('div');
+    reticle.className = 'fpv-reticle';
+    reticle.setAttribute('aria-hidden', 'true');
+    reticle.hidden = true;
+    const hint = document.createElement('div');
+    hint.className = 'fpv-look-hint';
+    hint.setAttribute('role', 'status');
+    hint.textContent = 'Click world to look · Esc for cursor';
+    hint.hidden = true;
+    this.container.append(reticle, hint);
+    this.reticle = reticle;
+    this.lookHint = hint;
   }
 
   public triggerFireworks(origin?: THREE.Vector3): void {
@@ -2780,11 +2884,15 @@ export class VoxelEngine {
     this.dirLight = null;
     this.rimLight = null;
     this.beaconLight = null;
-    this.cutawayOpen = false;
-    this.cutawayT = 0;
-    this.peekPill = null;
-    this.peekPillSize = { w: 136, h: 48 };
-    this.peekPillRect = null;
+    this.releasePointerLock();
+    this.pointerLocked = false;
+    this.reticle = null;
+    this.lookHint = null;
+    this.interiorZone = this.interiorCamZone = null;
+    this.interiorBlend = 0;
+    document.removeEventListener('pointerlockchange', this.onPointerLockChange);
+    document.removeEventListener('pointerlockerror', this.onPointerLockError);
+    document.removeEventListener('mousemove', this.onLockedMouseMove);
     this.pinLayer?.dispose();
     this.pinLayer = null;
     this.celebration = null;
@@ -2821,7 +2929,6 @@ export class VoxelEngine {
   private bootTier(tier: ResolvedQualityTier): void {
     const reboot = !!this.scene || !!this.fallbackCanvas;
     const pending = this.gear === 'swoop-to-station' ? this.onLanded : this.ignition?.finish;
-    const wasCutaway = this.cutawayOpen;
     this.teardownRenderer();
     this.activeTier = tier;
 
@@ -2837,7 +2944,7 @@ export class VoxelEngine {
     if (this.buildMode && this.island) this.glideCamera(BUILD_CAMERA_POS, BUILD_CAMERA_TARGET);
     this.loop.start();
     if (reboot) this.callbacks.onGear?.(this.gear);
-    if (wasCutaway) this.callbacks.onCabinCutaway?.(false);
+    this.refreshLookUi();
     pending?.();
   }
 
@@ -2959,6 +3066,8 @@ export class VoxelEngine {
 
     // Seat on the gate-free floor: geodes and veins on a still-sealed biome wait there in plain view
     this.harvest.seat((x, z) => island.walkMap.baseHeight(x, z), island.anchors.harvestSites);
+    // v5.2: every decorative pine, boulder cluster and snow-bush is a choppable prop (fresh on each boot / reload)
+    this.harvest.setProps(island.choppables);
     this.seatPlayground(island);
     this.meadow = new MeadowBatch(scene);
     const terrace = new BuildTerrace3D(ultra);
@@ -3045,7 +3154,10 @@ export class VoxelEngine {
     this.buildSnowSparkles(scene, ultra);
     this.buildWaterFx(scene, island, ultra);
     this.buildParticleSystems(scene, island, ultra);
-    this.buildPeekPill();
+    this.buildLookUi();
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
+    document.addEventListener('pointerlockerror', this.onPointerLockError);
+    document.addEventListener('mousemove', this.onLockedMouseMove);
     this.buildStationPins();
 
     // Grounded boot directly onto Violet's feet in 3rd-Person Explore right beside Pip (never floating-cake orbit!)
@@ -3909,46 +4021,6 @@ export class VoxelEngine {
     push(this.stars, stars);
   }
 
-  private buildPeekPill(): void {
-    const pill = document.createElement('button');
-    pill.type = 'button';
-    pill.className = 'peek-cabin-pill';
-    pill.dataset.action = 'peek-cabin';
-    pill.setAttribute('aria-label', 'Peek inside the Cozy Cabin');
-    pill.style.display = 'none';
-    pill.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggleCabinCutaway();
-    });
-    this.container.appendChild(pill);
-    this.peekPill = pill;
-    this.refreshPeekPill();
-    if (typeof document !== 'undefined' && document.fonts?.ready) {
-      void document.fonts.ready.then(() => {
-        if (!this.disposed) this.measurePeekPill();
-      });
-    }
-  }
-
-  private measurePeekPill(): void {
-    const pill = this.peekPill;
-    if (!pill || pill.style.display === 'none') return;
-    const w = pill.offsetWidth;
-    const h = pill.offsetHeight;
-    if (w > 0 && h > 0) {
-      this.peekPillSize = { w, h };
-    }
-  }
-
-  private refreshPeekPill(): void {
-    if (!this.peekPill) return;
-    this.peekPill.innerHTML = this.cutawayOpen
-      ? `${icon('home', 14)}<span>Close Roof</span>`
-      : `${icon('eye', 14)}<span>Peek Inside</span>`;
-    this.peekPill.setAttribute('aria-pressed', this.cutawayOpen ? 'true' : 'false');
-    this.measurePeekPill();
-  }
-
   // =========================================================================
   // PASS 5A — BRIDGE TO COMPLETION, CROWN VAULT, DORMANT/AWAKENED STATIONS, STATION PINS
   // =========================================================================
@@ -3974,7 +4046,6 @@ export class VoxelEngine {
       focusMode: this.focusModeHidden,
       buildMode: this.buildMode,
       overlayOpen: this.loop.isPaused(),
-      cutawayOpen: this.cutawayOpen,
       celebrating: this.isCelebrating(),
       revealOpen: this.vaultRevealOpen,
     });
@@ -4005,8 +4076,8 @@ export class VoxelEngine {
         onScreen: v.z >= -1 && v.z <= 1 && Math.abs(v.x) < 1.04 && Math.abs(v.y) < 1.04,
       };
     });
-    // Pins also keep clear of the Peek pill and of the Crown Vault itself (it is the prize: never label over it)
-    const obstacles: StationPinObstacle[] = this.peekPillRect ? [this.peekPillRect] : [];
+    // Pins also keep clear of the Crown Vault itself (it is the prize: never label over it)
+    const obstacles: StationPinObstacle[] = [];
     // The Golden Sky-Beacon rises out of the NEXT pin only: every other pin steps off its column
     const nextIdx = this.progression.nextArenaIndex;
     const nextStation = nextIdx === null ? undefined : island.progression.stations.find((st) => st.arenaIndex === nextIdx);
@@ -4135,9 +4206,7 @@ export class VoxelEngine {
       P.uniforms.spanPop.value[i] = this.spanShown[i];
       const ghost = 1 - Math.min(1, this.spanShown[i] * 1.5);
       parts[P.parts.ghost[i]].w = (day ? 0.92 : 0.62) * ghost * (0.86 + 0.14 * Math.sin(elapsed * 1.7 + i * 0.9));
-      // The Cabin Cutaway looks straight down through its veil: let it melt while the roof is open
-      const peek = P.stations[i].arenaIndex === 5 ? 1 - this.cutawayT : 1;
-      parts[P.parts.veil[i]].w = (day ? 0.8 : 0.4) * this.veilShown[i] * peek;
+      parts[P.parts.veil[i]].w = (day ? 0.8 : 0.4) * this.veilShown[i];
       parts[P.parts.halo[i]].w = (day ? 0.5 : 0.42) * (1 - this.veilShown[i]) * (0.82 + 0.18 * Math.sin(elapsed * 2.1 + i));
       parts[P.parts.beacon[i]].w = (day ? 1 : 0.82) * this.beaconShown[i] * (0.86 + 0.14 * Math.sin(elapsed * 1.6));
     }
@@ -4639,16 +4708,26 @@ export class VoxelEngine {
       this.walker.heading = Math.PI + this.yaw;
       this.pitch = 0.22;
     }
-    this.toggleCabinCutaway(false);
     this.setGear('swoop-to-violet');
     const { pos, target } = this.walkPose(false);
     this.glideCamera(pos, target, 750, () => this.setGear('explore-3p'));
   }
 
+  /**
+   * `V`, the HUD view toggle and a held zoom-in all land here (each one is a user gesture).
+   * Entering 1st person asks for pointer lock; leaving it always releases the mouse (see `setGear`).
+   */
   public togglePerspective(): void {
     if (!this.exploring || this.loop.isPaused()) return;
-    this.setGear(this.gear === 'explore-3p' ? 'explore-1p' : 'explore-3p');
+    const first = this.gear === 'explore-3p';
+    this.setGear(first ? 'explore-1p' : 'explore-3p');
+    if (first) this.acquirePointerLock();
   }
+
+  /** Records which kind of pointer the player is using (HUD taps included): touch never locks the mouse. */
+  private onAnyPointerDown = (e: PointerEvent): void => {
+    if (e.pointerType) this.lastPointerType = e.pointerType;
+  };
 
   private clipCamera(camera: THREE.PerspectiveCamera): boolean {
     const first = this.gear === 'explore-1p';
@@ -4812,6 +4891,7 @@ export class VoxelEngine {
     const first = this.gear === 'explore-1p';
     const {pos,target} = this.walkPose(first);
     const k = first ? 1 : 1 - Math.exp(-14*dt);
+    this.updateInterior(dt, w, first, pos, target);
     if (this.harvest.swing) {
       const shake = this.harvest.swing ** 2 * Math.sin(17*this.harvest.swing);
       pos.x += 0.022*shake;
@@ -4822,12 +4902,66 @@ export class VoxelEngine {
     this.updateChunkCulling();
   }
 
-  private updatePrompt(island: FrostcrystalIslandSpec, pos: THREE.Vector3): void {
-    if (!this.prompt) return;
+  /**
+   * v5.2 walk-in interiors. Tracks which room Violet is standing in and, in 3rd person, eases the
+   * chase camera inside the room box (never behind an exterior wall or above the roof), then eases
+   * it back out once she steps through the doorway. 1st person is untouched: she simply walks in.
+   */
+  private updateInterior(dt: number, w: Walker, first: boolean, pos: THREE.Vector3, head: THREE.Vector3): void {
+    const zones = this.island?.interiors;
+    if (!zones) return;
+    const zone = interiorAt(zones, w.position.x, w.position.z) ?? null;
+    if (zone !== this.interiorZone) {
+      this.interiorZone = zone;
+      this.callbacks.onInterior?.(zone ? { id: zone.id, name: zone.name } : null);
+    }
+    if (zone) this.interiorCamZone = zone;
+    this.interiorPropCooldown = Math.max(0, this.interiorPropCooldown - dt);
+    this.interiorBlend = zone ? Math.min(1, this.interiorBlend + dt * 5.5) : Math.max(0, this.interiorBlend - dt * 4.0);
+    if (first || !this.interiorCamZone || this.interiorBlend <= 0) return;
+    const e = this.interiorBlend * this.interiorBlend * (3 - 2 * this.interiorBlend);
+    this.interiorHead.copy(head);
+    clampCameraToInterior(this.interiorCamZone, this.interiorHead, pos, this.interiorCam);
+    pos.lerp(this.interiorCam, e);
+  }
+
+  /** `E` / click on a room's interactive prop: a sparkle burst in its colours + its own chime. */
+  private useInteriorProp(zone: InteriorZone): void {
+    if (this.interiorPropCooldown > 0) return;
+    this.interiorPropCooldown = 0.45;
+    const { prop } = zone;
+    const origin = this.tmpVec.set(prop.x, prop.y, prop.z);
+    const swirl = zone.id === 'spirit-hollow';
+    for (let i = 0; i < 26; i++) {
+      const a = (i / 26) * Math.PI * 2 + this.elapsed;
+      const r = swirl ? 0.9 + (i % 5) * 0.22 : 0.18;
+      const spd = swirl ? 0.5 : 1.1 + (i % 4) * 0.35;
+      this.spawnParticle(
+        origin.x + Math.cos(a) * r, origin.y + (swirl ? (i % 7) * 0.22 - 0.4 : 0.1), origin.z + Math.sin(a) * r,
+        (swirl ? -Math.sin(a) : Math.cos(a)) * spd, swirl ? 0.35 + (i % 3) * 0.2 : 1.3 + (i % 5) * 0.3, (swirl ? Math.cos(a) : Math.sin(a)) * spd,
+        swirl ? 1.5 : 0.9, swirl ? 0.09 : 0.11, prop.colors[i % prop.colors.length],
+        swirl ? 0.2 : 1.6, 0.6, swirl ? -0.1 : 0.5,
+      );
+    }
+    this.spawnEmotes(origin, zone.id === 'candy-bakery' || zone.id === 'poke-center' ? 2 : 0, 3, 0.5);
+    this.harvest.ripples.push({ origin: new THREE.Vector3(prop.x, zone.floorY + 0.05, prop.z), age: 0, star: true });
+    this.callbacks.onInteriorProp?.(prop.id, zone.id, prop.label);
+  }
+
+  /** The interior prop within reach of Violet (same room only), if any. */
+  private interiorPropInReach(pos: THREE.Vector3): InteriorZone | null {
+    const zone = this.interiorZone;
+    if (!zone) return null;
+    return Math.hypot(pos.x - zone.prop.x, pos.z - zone.prop.z) < INTERIOR_PROP_REACH ? zone : null;
+  }
+
+  /** Returns true when the prompt names a place (room prop, vault, gate, yard, station) rather than a pet. */
+  private updatePrompt(island: FrostcrystalIslandSpec, pos: THREE.Vector3): boolean {
+    if (!this.prompt) return false;
     if (this.buildMode || this.walker?.gliding || this.harvest.drops.length) {
       this.prompt.hidden = true;
       this.interact = undefined;
-      return;
+      return this.buildMode || !!this.walker?.gliding;
     }
     const near = (v: THREE.Vector3, radius: number) => Math.hypot(pos.x-v.x,pos.z-v.z) < radius;
     const lm = island.landmarks.find(l => near(l.hitCollider.position,l.arenaIndex === 0 ? 3 : 5));
@@ -4835,7 +4969,12 @@ export class VoxelEngine {
     const gate = island.playground.pedestals.find(p => near(p.position,2.6));
     let label = '';
     this.interact = undefined;
-    if (this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
+    const room = this.interiorPropInReach(pos);
+    if (room) {
+      // v5.2: the interactive prop of the walk-in interior she is standing in
+      label = room.prop.label;
+      this.interact = () => this.useInteriorProp(room);
+    } else if (this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
       label = 'Frostcrystal Mystery Chest';
       this.interact = () => this.tapVault();
     } else if (gate) {
@@ -4863,6 +5002,7 @@ export class VoxelEngine {
     this.prompt.hidden = !label;
     const text = 'E  ·  ' + label;
     if (this.prompt.textContent !== text) this.prompt.textContent = text;
+    return !!label && !(pet && !room && !gate && !lm && label.startsWith('Pet '));
   }
 
   private updateCompanions(dt: number): void {
@@ -4958,7 +5098,8 @@ export class VoxelEngine {
     if (this.camera) {
       const pack = this.characters!.root.position.clone();
       pack.y += 0.88;
-      this.harvest.advance(dt, pack, loot => this.callbacks.onCollect?.(loot));
+      this.harvest.advance(dt, pack, loot => this.callbacks.onCollect?.(loot), w.position);
+      this.syncChoppables();
       this.updatePlaygroundLife(dt);
       this.meadow?.draw(this.harvest, yardBlocks, this.hover, nap, t, this.camera, this.drawLivingWorld);
     }
@@ -5028,6 +5169,7 @@ export class VoxelEngine {
     pen.glow(0xff7a2e,hearth.x,hearth.y+0.2,hearth.z,2.4+2.2*breath,camera);
     pen.glow(0xffc04d,hearth.x,hearth.y,hearth.z,1+1.1*breath,camera);
     for (const crate of this.crates.crates) drawSkyCrate(pen,crate,t,camera);
+    this.drawChoppables(pen,island,camera);
     if (this.rewards.wonders?.includes('sky_lanterns')) {
       const p = island.anchors.plaza;
       for (let i = 0; i < 7; i++) {
@@ -5464,8 +5606,18 @@ export class VoxelEngine {
   private onPointerDown = (e: PointerEvent): void => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
     this.pointerButton = e.button;
+    if (e.pointerType) this.lastPointerType = e.pointerType;
+    this.swallowClick = false;
     if (this.inFlight) return;
     if (this.exploring) {
+      if (this.gear === 'explore-1p' && this.lastPointerType !== 'touch') {
+        // Locked: the click acts at the centre reticle, there is nothing to drag
+        if (this.pointerLocked) return;
+        // Unlocked: a click on the world takes the mouse back, and that one click does nothing else.
+        // The drag below still starts, so if the browser refuses the lock (sandboxed iframe, headless,
+        // no Pointer Lock API) the very same press is an ordinary click-drag look / tap again.
+        if (e.button === 0 && !this.lockUnavailable() && this.acquirePointerLock()) this.swallowClick = true;
+      }
       this.drag = { ...this.pointerDownPos };
       this.renderer?.domElement.setPointerCapture?.(e.pointerId);
       return;
@@ -5489,6 +5641,11 @@ export class VoxelEngine {
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.pointerLocked && this.gear === 'explore-1p') {
+      // Look is driven by the raw `mousemove` deltas; the reticle stays dead centre
+      this.aim.set(0,0);
+      return;
+    }
     if (this.exploring && this.drag) {
       this.yaw -= (e.clientX - this.drag.x)*0.007;
       const [minP, maxP] = this.gear === 'explore-1p' ? [-0.85, 1.32] : [-0.22, 1.0];
@@ -5555,11 +5712,106 @@ export class VoxelEngine {
         this.prompt.hidden = false;
         if (this.prompt.textContent !== label) this.prompt.textContent = label;
         this.interact = () => { this.strikeCrate(crate); };
-      } else this.updatePrompt(island,this.walker.position);
+      } else {
+        const place = this.updatePrompt(island,this.walker.position);
+        const chop = place || this.buildMode ? undefined : this.chopTarget();
+        if (chop) {
+          // No room prop, gate or station to press E on: the tree / rock / bush under the reticle shows
+          // its chop pips (Pip trotting alongside never hides it)
+          const name = { tree:'Snow Pine', rock:'Frost Boulder', bush:'Snow-Bush' }[chop.kind];
+          const label = name + '   ' + '◆'.repeat(chop.hits) + '◇'.repeat(chop.hitsToBreak-chop.hits);
+          this.prompt.classList.add('resource-prompt');
+          this.prompt.hidden = false;
+          if (this.prompt.textContent !== label) this.prompt.textContent = label;
+          this.interact = () => this.strikeChop(chop);
+        }
+      }
     }
     if (this.buildMode) {
       this.hover = mining ? null : this.targetCell(this.buildTool);
       this.buildTerrace?.setHoveredHit(this.hover);
+    }
+  }
+
+  /**
+   * v5.2: the decorative pine / boulder / snow-bush under the tap (3rd person) or the centre reticle
+   * (1st person), if Violet is close enough to swing at it. Landmarks, buildings, Bridge Gate
+   * Pedestals, bridges and Pip's Yard fence are never in this registry, so they can never be chopped.
+   */
+  private chopTarget(): ChopProp | undefined {
+    const w = this.walker, island = this.island;
+    // Indoors there is nothing to chop, and a swing never reaches a bush through the wall
+    if (!w || !island || !this.exploring || this.interiorZone) return;
+    const ray = this.raycaster;
+    const prop = this.harvest.pickProp(ray.ray,this.buildTerrace?.obstructionDistance(ray) ?? Infinity);
+    if (!prop) return;
+    const p = w.position;
+    const gap = Math.hypot(prop.base.x-p.x,prop.base.z-p.z) - prop.radius;
+    if (gap > REACH*0.62 || Math.abs(prop.base.y-p.y) > 2.5) return;
+    return prop;
+  }
+
+  private strikeChop(prop: ChopProp): void {
+    const w = this.walker, island = this.island;
+    if (!w || !island) return;
+    const result = this.harvest.strikeProp(prop);
+    if (!result.hits) return;
+    // The prop leaves the static island batch and wobbles through the shared Meadow pool instead
+    island.setChoppableHidden(prop.id,true);
+    if (result.broke) {
+      // Felled: its trunk cells open up this very frame
+      island.walkMap.setObstacle(prop.cells,false);
+      for (let i = 0; i < 10; i++) {
+        const a = Math.random()*Math.PI*2, s = 0.5+Math.random()*1.1;
+        this.spawnParticle(prop.base.x,prop.base.y+0.4+Math.random()*Math.min(2,prop.height*0.6),prop.base.z,
+          Math.cos(a)*s,1.2+Math.random()*1.6,Math.sin(a)*s,0.7+Math.random()*0.5,0.09+Math.random()*0.06,
+          prop.colors[i%prop.colors.length],6.5,0.25,0);
+      }
+    }
+    if (this.gear !== 'explore-1p') w.heading = Math.atan2(prop.base.x-w.position.x,prop.base.z-w.position.z);
+    this.callbacks.onChop?.(prop.kind,result.hits,result.broke,result.blocks);
+    this.loop.requestFrame();
+  }
+
+  /** Regrown props block their cells again; settled ones hand their voxels back to the static batch. */
+  private syncChoppables(): void {
+    const island = this.island;
+    if (!island) return;
+    for (const prop of this.harvest.regrown) island.walkMap.setObstacle(prop.cells,true);
+    for (const prop of this.harvest.settled) island.setChoppableHidden(prop.id,false);
+  }
+
+  /** Live props (wobbling, regrowing) and the stumps of felled ones, all on the shared Meadow pool. */
+  private drawChoppables(pen: MeadowBatch, island: FrostcrystalIslandSpec, camera: THREE.Camera): void {
+    const eye = camera.position;
+    for (const prop of this.harvest.props) {
+      if (!prop.live && !prop.cooldown) continue;
+      const { x,y,z } = prop.base;
+      if (Math.abs(x-eye.x) > 90 || Math.abs(z-eye.z) > 90) continue;
+      if (prop.cooldown) {
+        // Felled: a little stump / rubble / snow tuft marks where it will grow back
+        const [dark,pale] = prop.colors;
+        if (prop.kind === 'tree') {
+          pen.box(dark,x,y+0.16,z,0.56,0.32,0.56,0,0,0.7);
+          pen.box(0xe9c79a,x,y+0.335,z,0.44,0.04,0.44,0,0,0.8);
+          pen.box(0xb98a5c,x,y+0.36,z,0.2,0.02,0.2,0,0.6,0.8);
+        } else if (prop.kind === 'rock') {
+          pen.box(dark,x-0.18,y+0.09,z+0.08,0.34,0.18,0.3,0,0.4,0.7);
+          pen.box(pale ?? dark,x+0.2,y+0.07,z-0.12,0.24,0.14,0.26,0,-0.3,0.7);
+        } else pen.box(pale ?? dark,x,y+0.06,z,0.5,0.12,0.5,0,0.5,0.75);
+        continue;
+      }
+      const spec = island.choppables[prop.id-1];
+      if (!spec) continue;
+      const g = prop.growth;
+      // Wobble about the base: a damped rock toward the side the swing came from
+      const roll = prop.lean * prop.flash * 0.11 * Math.sin(prop.flash*9) * (prop.kind === 'tree' ? 1 : 0.6);
+      const s = Math.sin(roll), c = Math.cos(roll);
+      const light = 0.62 + prop.flash*0.55;
+      for (const b of spec.boxes) {
+        const dx = (b.cx-x)*g, dy = (b.cy-y)*g;
+        pen.box(b.color,x+dx*c-dy*s,y+dx*s+dy*c,z+(b.cz-z)*g,b.sx*g,b.sy*g,b.sz*g,roll,b.yaw ?? 0,light);
+      }
     }
   }
 
@@ -5577,7 +5829,12 @@ export class VoxelEngine {
     }
     const action = this.pointerButton === 2 || !this.buildMode ? 'mine' : this.buildTool;
     const hit = this.targetCell(action);
-    if (!hit) return false;
+    if (!hit) {
+      // Nothing of Pip's Yard under the reticle: a decorative tree / rock / snow-bush takes the swing
+      const chop = this.chopTarget();
+      if (chop) this.strikeChop(chop);
+      return !!chop;
+    }
     const { x,y,z } = hit;
     if (hit.kind === 'mine') {
       const block = this.placedBlocks.find(b => b.x === x && b.y === y && b.z === z);
@@ -5604,6 +5861,22 @@ export class VoxelEngine {
     dy = Math.max(-120, Math.min(120, dy));
     if (this.inFlight || this.isCelebrating()) return;
     if (this.exploring) {
+      const now = performance.now();
+      const fresh = now - this.lastExploreWheel > 180;
+      this.lastExploreWheel = now;
+      if (this.gear === 'explore-1p') {
+        // Scrolling back out of 1st person returns to the chase camera at its closest boom
+        if (dy > 0 && fresh) {
+          this.zoom = EXPLORE_3P_MIN_DISTANCE;
+          this.togglePerspective();
+        }
+        return;
+      }
+      // A fresh scroll-in once the chase camera is already all the way in steps into 1st person
+      if (dy < 0 && fresh && this.gear === 'explore-3p' && this.zoom <= EXPLORE_3P_MIN_DISTANCE + 1e-6) {
+        this.togglePerspective();
+        return;
+      }
       this.zoom = exploreWheelZoom(this.zoom, dy);
       return;
     }
@@ -5675,9 +5948,6 @@ export class VoxelEngine {
       const arenaIndex = Number(key);
       this.callbacks.onSelectLandmark(arenaIndex);
       e.preventDefault();
-    } else if (key === 'c' && !this.buildMode) {
-      this.toggleCabinCutaway();
-      e.preventDefault();
     } else if (key === 'l') {
       // Route through the HUD toggle so the choice is saved exactly like a tap on the sky button
       const btn = document.querySelector<HTMLElement>('[data-action="toggle-sky"]');
@@ -5693,8 +5963,15 @@ export class VoxelEngine {
   private onPointerUp = (e: PointerEvent): void => {
     if (!this.renderer || !this.camera || !this.island) return;
     this.drag = undefined;
+    if (this.swallowClick) {
+      // The click that took the mouse back: it only re-locks, it never swings, walks or opens anything
+      this.swallowClick = false;
+      return;
+    }
     if (this.inFlight) return;
-    const dist = Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
+    // Locked 1st person: the action lands at the centre reticle (the hidden cursor never moves)
+    const reticle = this.pointerLocked && this.gear === 'explore-1p';
+    const dist = reticle ? 0 : Math.hypot(e.clientX - this.pointerDownPos.x, e.clientY - this.pointerDownPos.y);
     const skippedCelebration = this.celebrationSkipped;
     this.celebrationSkipped = false;
     if (dist > 8) {
@@ -5708,7 +5985,7 @@ export class VoxelEngine {
     }
 
     const rect = this.renderer.domElement.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
+    const ndc = reticle ? new THREE.Vector2(0, 0) : new THREE.Vector2(
       ((e.clientX - rect.left) / rect.width) * 2 - 1,
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
@@ -5718,7 +5995,16 @@ export class VoxelEngine {
     if (this.usePickaxeOrPlace()) return;
     if (this.buildMode && !this.exploring) return;
 
-    // One ray, nearest tappable thing wins: pets, toys, the cabin roof, then landmarks
+    // v5.2: a click aimed at the interactive prop of the room she is standing in uses it
+    if (this.exploring && this.walker) {
+      const room = this.interiorPropInReach(this.walker.position);
+      if (room && this.raycaster.ray.distanceSqToPoint(this.tmpVec.set(room.prop.x, room.prop.y, room.prop.z)) < 1.2 * 1.2) {
+        this.useInteriorProp(room);
+        return;
+      }
+    }
+
+    // One ray, nearest tappable thing wins: pets, toys, then landmarks
     const island = this.island;
     const exploreRadius = EXPLORE_CULL_RADIUS[this.renderDistance];
     const exploreFogFar = EXPLORE_FOG_RANGE[this.renderDistance][1];
@@ -5745,14 +6031,6 @@ export class VoxelEngine {
         targets.push(toy.hitCollider);
       }
     }
-    const cabinPos = island.cabinCutaway.hitCollider.position;
-    if (
-      (!this.exploring || island.cabinCutaway.roofGroup.visible) &&
-      inExploreRange(cabinPos.x, cabinPos.z, 7) &&
-      isChunkShown(cabinPos.x, cabinPos.z)
-    ) {
-      targets.push(island.cabinCutaway.hitCollider);
-    }
     const vaultPos = island.progression.vault.center;
     if (
       (!this.exploring || island.crownGroup.visible) &&
@@ -5778,7 +6056,13 @@ export class VoxelEngine {
     }
 
     const hits = this.raycaster.intersectObjects(targets, false);
-    if (this.exploring && this.walker) {
+    if (reticle) {
+      // Reticle clicks never tap-to-walk (WASD drives): with nothing under the dot she just swings
+      if (!hits.length) {
+        this.harvest.swing = 1;
+        return;
+      }
+    } else if (this.exploring && this.walker) {
       const point = island.walkMap.pick(this.raycaster.ray);
       if (
         point &&
@@ -5795,7 +6079,6 @@ export class VoxelEngine {
     const data = hit.object.userData as {
       petId?: PetId;
       toyId?: string;
-      cabinRoof?: boolean;
       crownVault?: boolean;
       arenaIndex?: number;
     };
@@ -5816,10 +6099,6 @@ export class VoxelEngine {
     if (data.toyId) {
       const toy = island.toys.find((t) => t.id === data.toyId);
       if (toy) this.playToy(toy);
-      return;
-    }
-    if (data.cabinRoof) {
-      this.toggleCabinCutaway();
       return;
     }
     if (data.crownVault) {
@@ -5896,7 +6175,6 @@ export class VoxelEngine {
           this.controls.target.copy(hero.target);
         }
       }
-      this.measurePeekPill();
       this.pinLayer?.invalidateSizes();
       this.crownBannerCheckedAt = -Infinity;
     }
@@ -6390,16 +6668,6 @@ export class VoxelEngine {
       sat.group.position.y = sat.basePos.y + Math.sin(elapsed * sat.bobSpeed + sat.phase) * sat.bobAmp;
     }
 
-    // Dollhouse roof: one smooth, pure-translation slide
-    const goal = this.cutawayOpen ? 1 : 0;
-    if (this.cutawayT !== goal) {
-      const step = dt / ROOF_SLIDE_SECONDS;
-      this.cutawayT = goal > this.cutawayT ? Math.min(goal, this.cutawayT + step) : Math.max(goal, this.cutawayT - step);
-      const e = this.cutawayT * this.cutawayT * (3 - 2 * this.cutawayT);
-      const cut = island.cabinCutaway;
-      cut.roofGroup.position.lerpVectors(cut.closedPos, cut.openPos, e);
-    }
-    this.updatePeekPill(camera, island);
     this.updateStationPins(camera, island);
 
     this.updateToys(dt, island);
@@ -6477,48 +6745,6 @@ export class VoxelEngine {
 
     this.updateParticles(dt);
     this.updateEmotes(dt, camera);
-  }
-
-  private updatePeekPill(camera: THREE.PerspectiveCamera, island: IslandSpec): void {
-    const pill = this.peekPill;
-    if (!pill || !this.renderer) return;
-    this.peekPillRect = null;
-    if (this.focusModeHidden || this.buildMode || this.ignition || (this.gear !== 'gods-eye' && this.gear !== 'cutaway')) {
-      if (pill.style.display !== 'none') pill.style.display = 'none';
-      return;
-    }
-    const v = this.tmpVec.copy(island.cabinCutaway.pillAnchor).project(camera);
-    const { w, h } = this.viewportSize();
-    if (this.progression.nextArenaIndex === 5) v.x -= 118 / w;
-    const pre = computePeekPillPosition({
-      ndcX: v.x,
-      ndcY: v.y,
-      ndcZ: v.z,
-      viewportWidth: w,
-      viewportHeight: h,
-      pillWidth: this.peekPillSize.w,
-      pillHeight: this.peekPillSize.h,
-    });
-    if (!pre.visible) {
-      if (pill.style.display !== 'none') pill.style.display = 'none';
-      return;
-    }
-    let placement = pre;
-    if (pill.style.display === 'none') {
-      pill.style.display = 'inline-flex';
-      this.measurePeekPill();
-      placement = computePeekPillPosition({
-        ndcX: v.x,
-        ndcY: v.y,
-        ndcZ: v.z,
-        viewportWidth: w,
-        viewportHeight: h,
-        pillWidth: this.peekPillSize.w,
-        pillHeight: this.peekPillSize.h,
-      });
-    }
-    pill.style.transform = `translate(-50%, -100%) translate(${placement.x.toFixed(1)}px, ${placement.y.toFixed(1)}px)`;
-    this.peekPillRect = { left: placement.left, top: placement.top, right: placement.right, bottom: placement.bottom };
   }
 
   /** CSS-pixel size of the live canvas (falls back to the host / window before first layout). */
@@ -6710,6 +6936,7 @@ export class VoxelEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.clearInput);
+    window.removeEventListener('pointerdown', this.onAnyPointerDown, true);
     this.resizeObserver?.disconnect();
     this.teardownRenderer();
   }

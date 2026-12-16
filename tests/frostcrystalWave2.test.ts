@@ -93,9 +93,16 @@ describe('Wave 2 Frostcrystal archipelago budgets', () => {
     expect(b.telemetry).toEqual(a.telemetry);
     expect(a.satellites.map((s) => s.id)).toEqual(['lantern-shrine', 'twin-spire', 'telescope', 'stepping-arch']);
     expect(a.toys.map((t) => t.id).sort()).toEqual(['cocoa_cart', 'snowman_trio', 'star_mailbox', 'wishing_fountain']);
-    expect(a.cabinCutaway.roofGroup.position.equals(a.cabinCutaway.closedPos)).toBe(true);
-    expect(a.cabinCutaway.openPos.distanceTo(a.cabinCutaway.closedPos)).toBeGreaterThan(2);
-    expect(a.cabinCutaway.hitCollider.userData.cabinRoof).toBe(true);
+    // v5.2: the dollhouse roof cutaway is gone; six real walk-in interiors and the choppable decor replace it
+    expect('cabinCutaway' in a).toBe(false);
+    expect(a.interiors.map((z) => z.id)).toEqual(['poke-center', 'sky-cottage', 'banana-lab', 'spirit-hollow', 'candy-bakery', 'throne-hall']);
+    for (const room of a.interiors) {
+      expect(room.door.width, room.id).toBeGreaterThanOrEqual(2.5);
+      expect(room.door.height, room.id).toBeGreaterThanOrEqual(3.25);
+      expect(room.ceilY - room.floorY, room.id).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(a.choppables.map((c) => c.id)).toEqual(b.choppables.map((c) => c.id));
+    expect(a.choppables.length).toBeGreaterThan(100);
     expect(a.cascades.length).toBeGreaterThanOrEqual(2);
     expect(a.fx.splashRings.length).toBeGreaterThan(0);
     expect(a.lights.length + 1).toBe(a.telemetry.pointLightCount);

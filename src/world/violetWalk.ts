@@ -44,6 +44,12 @@ const index = (x: number, z: number) =>
 const world = (n: number) => (n - HALF + 0.5) * STEP;
 const xAt = (i: number) => world(i % WIDTH);
 const zAt = (i: number) => world(Math.floor(i / WIDTH));
+const RING = [1, -1, WIDTH, -WIDTH, WIDTH + 1, WIDTH - 1, -WIDTH + 1, -WIDTH - 1];
+
+/** Index of the 0.5u walk cell under (x, z), or -1 outside the navigable envelope. */
+export const walkCellIndex = (x: number, z: number): number => index(x, z);
+/** World-space centre of a walk cell (inverse of `walkCellIndex`). */
+export const walkCellCenter = (i: number): { x: number; z: number } => ({ x: xAt(i), z: zAt(i) });
 
 export interface NavigableBounds {
   readonly minX: number;
@@ -58,6 +64,10 @@ export interface NavigableBounds {
 /** Bake before culling the sculpt. The pet graph and Violet use the same dry top faces. */
 export class WalkMap {
   private floor = new Float32Array(COUNT);
+  /** Un-eroded sampled heights. Kept so choppable props can clear and restore their cells live. */
+  private raw: Float32Array;
+  /** v5.2: obstacle overlay (choppable tree trunks, rocks, snow-bushes) counted per raw cell. */
+  private blocked = new Uint8Array(COUNT);
   private span = new Uint8Array(COUNT);
   private deck = new Map<number, PlacedBlock[]>();
   private zoneGrid = new Map<number, PlayZone[]>();
@@ -71,19 +81,63 @@ export class WalkMap {
    * otherwise one bit per homework station that must be finished before the cell is walkable.
    */
   constructor(sample: (x: number, z: number) => number, gateAt?: (x: number, z: number) => number) {
-    const raw = new Float32Array(COUNT);
+    const raw = this.raw = new Float32Array(COUNT);
     for (let i = 0; i < COUNT; i++) {
       raw[i] = sample(xAt(i), zAt(i));
       this.span[i] = gateAt?.(xAt(i), zAt(i)) ?? 0;
     }
     // Reserve a body radius at walls, water and the exposed edge.
     this.floor.fill(VOID);
-    for (let i = WIDTH + 1; i < COUNT - WIDTH - 1; i++) {
-      const y = raw[i];
-      if (y === VOID) continue;
-      if ([1,-1,WIDTH,-WIDTH,WIDTH+1,WIDTH-1,-WIDTH+1,-WIDTH-1].every(d =>
-        raw[i+d] !== VOID && raw[i+d] <= y + 1.25)) this.floor[i] = y;
+    for (let i = WIDTH + 1; i < COUNT - WIDTH - 1; i++) this.refloor(i);
+  }
+
+  /** Re-derive one eroded floor cell from the raw sample and the obstacle overlay. */
+  private refloor(i: number): void {
+    if (i < WIDTH + 1 || i >= COUNT - WIDTH - 1) return;
+    const raw = this.raw, blocked = this.blocked;
+    const y = raw[i];
+    let open = y !== VOID && !blocked[i];
+    for (let k = 0; open && k < 8; k++) {
+      const n = i + RING[k];
+      if (raw[n] === VOID || blocked[n] || raw[n] > y + 1.25) open = false;
     }
+    this.floor[i] = open ? y : VOID;
+  }
+
+  /**
+   * v5.2 choppable props. `solid = true` stands a trunk / rock on the given walk cells,
+   * `false` clears it again (chopped): the cells and their body-radius ring re-open at once.
+   */
+  setObstacle(cells: readonly number[], solid: boolean): void {
+    const blocked = this.blocked;
+    for (const i of cells) {
+      if (i < 0 || i >= COUNT) continue;
+      blocked[i] = solid ? Math.min(255, blocked[i] + 1) : Math.max(0, blocked[i] - 1);
+    }
+    for (const i of cells) {
+      if (i < 0 || i >= COUNT) continue;
+      this.refloor(i);
+      for (let k = 0; k < 8; k++) this.refloor(i + RING[k]);
+    }
+    this.revision++;
+  }
+
+  /** True while a choppable prop stands on the walk cell under (x, z). */
+  obstacleAt(x: number, z: number): boolean {
+    const i = index(x, z);
+    return i >= 0 && this.blocked[i] > 0;
+  }
+
+  /**
+   * True when (x, z) is refused because of a choppable prop: its own cell or the body-radius ring
+   * round it. Walls, fences, placed blocks and the void never count, so they stay dead stops.
+   */
+  obstacleNear(x: number, z: number): boolean {
+    const i = index(x, z);
+    if (i < 0) return false;
+    if (this.blocked[i]) return true;
+    for (let k = 0; k < 8; k++) if (this.blocked[i + RING[k]]) return true;
+    return false;
   }
 
   setBlocks(blocks: readonly PlacedBlock[]): void {
@@ -376,6 +430,11 @@ export class Walker {
   private lastRing = '';
   private zonePrev: string[] = [];
   private zoneNow: string[] = [];
+  /** v5.2 wall-slide: which way she is currently slipping round an obstacle (-1 / 0 / +1). */
+  private slideSide = 0;
+  private slideTime = 0;
+  /** True on ticks where the slide-around deflection carried her past a trunk or corner. */
+  sliding = false;
 
   /** Current horizontal speed multiplier from ice skating and sky-ring boosts (1 = none). */
   get speedScale(): number {
@@ -396,9 +455,46 @@ export class Walker {
     this.lift = this.velocity = this.wingOpen = 0;
     this.gliding = this.wasGliding = this.bouncing = this.skating = this.aloft = false;
     this.bumpTime = this.boostTime = 0;
+    this.slideSide = this.slideTime = 0;
     this.lastRing = '';
     this.zonePrev.length = 0;
     this.contact = undefined;
+  }
+
+  /** Height she would stand at after moving her centre to (x, z), or VOID when the move is refused. */
+  private probe(x: number, z: number, feet: number): number {
+    const p = this.position;
+    const terrain = this.map.terrainHeight(x, z);
+    // Natural terraces keep the original maximum rise even at the apex of a leap.
+    if (terrain === VOID || terrain > p.y + 1) return VOID;
+    if (!this.lift && this.map.terrainHeight(p.x, p.z) > terrain + 1) return VOID;
+    return this.map.cross(x, z, feet, this.lift > EPS);
+  }
+
+  /**
+   * v5.2 smooth wall-slide. `axis` is the blocked axis and `sign` her direction along it. Looks a
+   * little way to each side for a gap she could step forward through and returns the side (-1 / +1)
+   * to drift towards, or 0 when it is a real wall.
+   */
+  private slideAround(axis: 'x' | 'z', sign: number, lateral: number, feet: number): number {
+    const p = this.position;
+    const sides = this.slideSide ? [this.slideSide, -this.slideSide] : lateral < 0 ? [-1, 1] : [1, -1];
+    let best = 0, bestD = Infinity;
+    for (const s of sides) {
+      for (let d = 0.25; d <= 1.75; d += 0.25) {
+        const lx = axis === 'z' ? p.x + s * d : p.x;
+        const lz = axis === 'x' ? p.z + s * d : p.z;
+        if (this.probe(lx, lz, feet) === VOID) break;
+        const fx = axis === 'x' ? lx + sign * 0.3 : lx;
+        const fz = axis === 'z' ? lz + sign * 0.3 : lz;
+        if (this.probe(fx, fz, feet) === VOID) continue;
+        if (d < bestD) { bestD = d; best = s; }
+        break;
+      }
+      // Keep slipping the way she already started so she never jitters in front of a trunk
+      if (best && best === this.slideSide) break;
+    }
+    return best;
   }
 
   unstick(): void {
@@ -437,6 +533,8 @@ export class Walker {
     this.landedFromGlide = false;
     this.gateBump = 0;
     this.events.length = 0;
+    this.sliding = false;
+    if (this.slideTime > 0 && (this.slideTime -= dt) <= 0) this.slideSide = 0;
     this.unstick();
     // A sealed Bridge Gate's wind barrier gently carries her back the way she came for a moment
     const bumped = this.bumpTime > 0;
@@ -469,28 +567,52 @@ export class Walker {
     if (len > 0.001) {
       if (!bumped) this.heading = Math.atan2(dx, dz);
       const steps = Math.ceil(travel / 0.08);
+      const stride = travel / steps;
       for (let i = 0; i < steps; i++) {
+        let stuck: 'x' | 'z' | '' = '';
+        let soft = false;
+        let free = false;
         for (const axis of ['x','z'] as const) {
-          const delta = (axis === 'x' ? dx : dz) / len * travel / steps;
+          const delta = (axis === 'x' ? dx : dz) / len * stride;
           if (!delta) continue;
           const x = p.x + (axis === 'x' ? delta : 0);
           const z = p.z + (axis === 'z' ? delta : 0);
-          // Natural terraces keep the original maximum rise even at the apex of a leap.
-          const terrain = this.map.terrainHeight(x,z);
-          if (terrain === VOID) {
+          const h = this.probe(x, z, feet);
+          if (h === VOID) {
             // Real ground behind a sealed gate (walking, jumping or gliding): the barrier answers
-            if (!gate) gate = this.map.lockedGateAt(x,z);
+            if (!gate && this.map.terrainHeight(x,z) === VOID) gate = this.map.lockedGateAt(x,z);
+            if (!stuck || Math.abs(delta) > Math.abs((stuck === 'x' ? dx : dz) / len * stride)) {
+              stuck = axis;
+              soft = this.map.obstacleNear(x, z);
+            }
             continue;
           }
-          if (terrain > p.y + 1) continue;
-          if (!this.lift && this.map.terrainHeight(p.x,p.z) > terrain + 1) continue;
-          const h = this.map.cross(x,z,feet,this.lift > EPS);
-          if (h === VOID) continue;
           p[axis] += delta;
           ground = h;
           feet = Math.max(feet,h);
           this.moving = true;
+          if (Math.abs(delta) > stride * 0.35) free = true;
         }
+        // v5.2: X and Z resolve independently above; a near head-on bump into a tree trunk, boulder
+        // or snow-bush additionally drifts her sideways round it instead of dead-stopping. Walls,
+        // fences, placed blocks and island rims are never slid round: they stay solid stops.
+        if (!stuck || !soft || free || goal || bumped || gate) continue;
+        const sign = Math.sign(stuck === 'x' ? dx : dz);
+        const lateral = (stuck === 'x' ? dz : dx) / len;
+        const side = this.slideAround(stuck, sign, lateral, feet);
+        if (!side) continue;
+        const perp = stuck === 'x' ? 'z' : 'x';
+        const amount = side * stride * 0.8;
+        const sx = p.x + (perp === 'x' ? amount : 0);
+        const sz = p.z + (perp === 'z' ? amount : 0);
+        const h = this.probe(sx, sz, feet);
+        if (h === VOID) continue;
+        p[perp] += amount;
+        ground = h;
+        feet = Math.max(feet,h);
+        this.moving = this.sliding = true;
+        this.slideSide = side;
+        this.slideTime = 0.3;
       }
     }
     if (goal && (Math.hypot(p.x-goal.x,p.z-goal.z) < 0.005 || !this.moving)) this.path.shift();

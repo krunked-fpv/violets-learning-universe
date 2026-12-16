@@ -332,8 +332,16 @@ describe('Pass 3 — cozy OST mix, ducking & mute', () => {
       () => sfx.playBlockMine(),
       () => sfx.playBlockUndo(),
       ...Object.keys(PET_CHIRP_BASE_HZ).map((id) => () => sfx.playPetChirp(id)),
-      () => sfx.playCabinRoof(true),
-      () => sfx.playCabinRoof(false),
+      // v5.2: the cabin-roof slide is gone; chopping, the interior door chime and the six room props replace it
+      ...(['tree', 'rock', 'bush'] as const).flatMap((kind) => [
+        () => sfx.playChop(kind, 1, false),
+        () => sfx.playChop(kind, 2, false),
+        () => sfx.playChop(kind, 3, true),
+      ]),
+      () => sfx.playDoorChime(),
+      ...['healing-station', 'prism-loom', 'silly-button', 'lantern-bell', 'service-bell', 'crown-showcase'].map(
+        (id) => () => sfx.playInteriorProp(id),
+      ),
       () => sfx.playFountainSplash(),
       () => sfx.playSnowmanHatTip(),
       () => sfx.playAnvilStrike(),

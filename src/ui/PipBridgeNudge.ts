@@ -1,7 +1,7 @@
 /**
  * Pass 5B — the calm, clickable 1-line Pip Bridge-Span nudge that floats just above the Hub dock.
  * It always points at the very next unfinished station (the same station the Golden Beacon marks),
- * and steps aside in Build Mode, Focus Arenas, Drawers and the Cabin Cutaway.
+ * and steps aside in Build Mode, Focus Arenas, Drawers and 1st person.
  */
 import { icon, petPortrait } from './icons';
 
@@ -50,9 +50,10 @@ export function shouldShowPipNudge(s: {
   buildMode: boolean;
   focusMode: boolean;
   overlayOpen: boolean;
-  cutawayOpen: boolean;
+  /** 1st person, a swoop or a bridge cinematic: the camera (and the centre of the screen) is busy. */
+  cameraBusy: boolean;
 }): boolean {
-  return !s.buildMode && !s.focusMode && !s.overlayOpen && !s.cutawayOpen;
+  return !s.buildMode && !s.focusMode && !s.overlayOpen && !s.cameraBusy;
 }
 
 function escapeHtml(text: string): string {

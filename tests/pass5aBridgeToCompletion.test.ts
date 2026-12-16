@@ -62,7 +62,7 @@ function expectCleanPinLayout(pins: readonly (Rect2D & { arenaIndex: number })[]
   const topSafe = w <= 1040 ? 74 : 82;
   for (let i = 0; i < pins.length; i++) {
     const p = pins[i];
-    // Clamped inside the same safe zone as the "Peek Inside" pill: clear of Top HUD, Bottom Dock and both edges
+    // Clamped inside the safe zone: clear of Top HUD, Bottom Dock and both edges
     expect(p.left, `pin ${p.arenaIndex} left @${w}x${h}`).toBeGreaterThanOrEqual(12 - 0.6);
     expect(p.right, `pin ${p.arenaIndex} right @${w}x${h}`).toBeLessThanOrEqual(w - 12 + 0.6);
     expect(p.top, `pin ${p.arenaIndex} top @${w}x${h}`).toBeGreaterThanOrEqual(topSafe - 0.6);
@@ -137,13 +137,13 @@ describe('Pass 5A progression model (spans, Vault, beacon, pin states)', () => {
   });
 
   it('shows Station Pins on the calm 3D Hub only', () => {
-    const hub = { tier: 'ultra-4k' as const, focusMode: false, buildMode: false, overlayOpen: false, cutawayOpen: false, celebrating: false };
+    const hub = { tier: 'ultra-4k' as const, focusMode: false, buildMode: false, overlayOpen: false, celebrating: false };
     expect(shouldShowStationPins(hub)).toBe(true);
     expect(shouldShowStationPins({ ...hub, tier: 'tablet-cozy' })).toBe(true);
     expect(shouldShowStationPins({ ...hub, focusMode: true })).toBe(false); // Focus Arenas
     expect(shouldShowStationPins({ ...hub, buildMode: true })).toBe(false); // Build Mode
     expect(shouldShowStationPins({ ...hub, overlayOpen: true })).toBe(false); // Drawers
-    expect(shouldShowStationPins({ ...hub, cutawayOpen: true })).toBe(false); // Cabin Cutaway
+    expect(shouldShowStationPins({ ...hub, revealOpen: true })).toBe(false); // Vault reveal card
     expect(shouldShowStationPins({ ...hub, celebrating: true })).toBe(false); // Star lock-in cinematic
     expect(shouldShowStationPins({ ...hub, tier: '2d-safe' })).toBe(false); // mirrored on the canvas instead
   });
@@ -592,7 +592,7 @@ describe('Pass 5A VoxelEngine progression (real scene graph, stub renderer)', ()
     step(30);
   });
 
-  it('hides the pins during Focus Arenas, Build Mode, Drawers and the Cabin Cutaway', () => {
+  it('hides the pins during Focus Arenas, Build Mode, Drawers and the Vault reveal (the Cabin Cutaway is gone)', () => {
     engine.resetCameraView();
     step(65);
     const layer = host.querySelector<HTMLElement>('.station-pin-layer');
@@ -615,11 +615,20 @@ describe('Pass 5A VoxelEngine progression (real scene graph, stub renderer)', ()
     engine.setOverlayPaused(false);
     expect(hidden()).toBe(false);
 
-    engine.toggleCabinCutaway(true); // Cabin Cutaway
+    engine.setVaultRevealOpen(true); // Vault reveal card
     expect(hidden()).toBe(true);
-    engine.toggleCabinCutaway(false);
+    engine.setVaultRevealOpen(false);
     expect(hidden()).toBe(false);
-    step(200); // let the cutaway camera glide settle
+
+    // v5.2: the Cabin Cutaway is gone (real walk-in interiors replaced it). No Peek Inside / Close Roof
+    // control exists any more, and the `C` shortcut no longer hijacks the camera or hides the pins.
+    expect(host.querySelector('.peek-cabin-pill, [data-action="peek-cabin"]')).toBeNull();
+    expect(host.textContent ?? '').not.toMatch(/Peek Inside|Close Roof/);
+    expect('toggleCabinCutaway' in engine).toBe(false);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }));
+    step(200);
+    expect(hidden()).toBe(false);
+    expect(host.querySelector('.peek-cabin-pill')).toBeNull();
   });
 
   it('clicking a pin launches its Arena exactly like tapping the 3D building', () => {

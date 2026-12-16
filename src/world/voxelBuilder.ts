@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MOSAIC_PALETTE } from '../state/storage';
+import type { InteriorZone } from './livingWorld';
 
 export const VOXEL_UNIT = 0.25;
 export const WORLD_CHUNK_SIZE = 16; // 16.0 world units = 64 fine voxels (16 terrain blocks) per X/Z spatial chunk
@@ -37,6 +38,11 @@ export interface ChunkedMeshController {
   showAll(): ChunkVisibilityResult;
   getVisibleChunks(): number;
   isPointVisible(x: number, z: number): boolean;
+  /**
+   * v5.2: hides / restores every static instance carrying `tag` (a choppable tree, rock or bush)
+   * by collapsing its matrices in place. Same InstancedMesh buckets, zero extra draw batches.
+   */
+  setTagHidden(tag: number, hidden: boolean): boolean;
 }
 
 /**
@@ -88,6 +94,8 @@ export interface MergedVoxelBox {
   masonry: boolean;
   /** Optional rotation about +Y (radians) for premerged macro boxes: diagonal ring links, bridge stubs. */
   yaw?: number;
+  /** v5.2: id of the choppable prop this box belongs to (see `ChunkedMeshController.setTagHidden`). */
+  tag?: number;
 }
 
 export interface IslandLandmark {
@@ -145,15 +153,24 @@ export interface SatelliteIsletSpec {
   phase: number;
 }
 
-export interface CabinCutawaySpec {
-  roofGroup: THREE.Group;
-  closedPos: THREE.Vector3;
-  openPos: THREE.Vector3;
-  hitCollider: THREE.Object3D;
-  pillAnchor: THREE.Vector3;
-  cameraPos: THREE.Vector3;
-  cameraTarget: THREE.Vector3;
+/** v5.2: a decorative tree, boulder cluster or snow-bush Violet can chop with her Crystal Pickaxe. */
+export interface ChoppableSpec {
+  /** Instance tag on the static island voxels (see `ChunkedMeshController.setTagHidden`). */
+  readonly id: number;
+  readonly kind: 'tree' | 'rock' | 'bush';
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly height: number;
+  /** WalkMap raw cells the prop blocks while it stands. */
+  readonly cells: readonly number[];
+  readonly footprint: readonly { x: number; z: number }[];
+  readonly colors: readonly number[];
+  /** The prop's own merged boxes, replayed through the shared Meadow pool while it wobbles or regrows. */
+  readonly boxes: readonly MergedVoxelBox[];
 }
+
 
 export type IslandToyKind = 'fountain' | 'snowmen' | 'mailbox' | 'cocoa';
 
@@ -257,7 +274,6 @@ export interface IslandSpec {
   // ---- Wave 2 living-world extensions ----
   lod: 'ultra' | 'cozy';
   satellites: SatelliteIsletSpec[];
-  cabinCutaway: CabinCutawaySpec;
   toys: IslandToySpec[];
   patrolGraph: PatrolGraphSpec;
   walkHeightAt: (x: number, z: number) => number;
@@ -272,6 +288,11 @@ export interface IslandSpec {
   // ---- Track A multi-island archipelago anchors & distance-cullable props ----
   anchors: ArchipelagoAnchors;
   distanceCullProps: readonly DistanceCullProp[];
+  // ---- v5.2 choppable decor & walk-in biome interiors ----
+  interiors: readonly InteriorZone[];
+  choppables: readonly ChoppableSpec[];
+  /** Hide / restore a choppable prop's static voxels (shared batches, no extra draw calls). */
+  setChoppableHidden: (id: number, hidden: boolean) => boolean;
 }
 
 const MATERIAL_KINDS: VoxelMaterialKind[] = [
@@ -978,6 +999,8 @@ export class VoxelBuilder {
       slices: { chunkId: number; offset: number; count: number }[];
     }
     const managedMeshes: ManagedMesh[] = [];
+    /** v5.2: tag -> (managed mesh, instance index) of every static instance of a choppable prop. */
+    const tagRefs = new Map<number, { mesh: number; index: number }[]>();
 
     for (const matKind of MATERIAL_KINDS) {
       for (const detailKind of ['hero', 'micro'] as VoxelDetailKind[]) {
@@ -1015,6 +1038,12 @@ export class VoxelBuilder {
           inst.setMatrixAt(i, dummy.matrix);
           tmpColor.setHex(b.color);
           inst.setColorAt(i, tmpColor);
+          if (b.tag !== undefined && chunkSize > 0) {
+            const ref = { mesh: managedMeshes.length, index: i };
+            const refs = tagRefs.get(b.tag);
+            if (refs) refs.push(ref);
+            else tagRefs.set(b.tag, [ref]);
+          }
         }
         inst.instanceMatrix.needsUpdate = true;
         if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
@@ -1053,6 +1082,33 @@ export class VoxelBuilder {
       let curVisibleChunks = totalChunks;
       let curVisibleInstances = totalInstances;
 
+      let tagsDirty = false;
+      const hiddenTags = new Map<number, Float32Array>();
+      const setTagHidden = (tag: number, hidden: boolean): boolean => {
+        const refs = tagRefs.get(tag);
+        if (!refs || hidden === hiddenTags.has(tag)) return false;
+        if (hidden) {
+          // Park the originals, then collapse every instance to a zero-scale matrix
+          const saved = new Float32Array(refs.length * 16);
+          refs.forEach((ref, n) => {
+            const all = managedMeshes[ref.mesh].allMatrices;
+            saved.set(all.subarray(ref.index * 16, ref.index * 16 + 16), n * 16);
+            all.fill(0, ref.index * 16, ref.index * 16 + 15);
+          });
+          hiddenTags.set(tag, saved);
+        } else {
+          const saved = hiddenTags.get(tag)!;
+          refs.forEach((ref, n) => {
+            managedMeshes[ref.mesh].allMatrices.set(saved.subarray(n * 16, n * 16 + 16), ref.index * 16);
+          });
+          hiddenTags.delete(tag);
+        }
+        tagsDirty = true;
+        // Re-compact with the current chunk mask so the change shows on the very next frame
+        applyVisibility(chunk => lastMask[chunk.id] === 1);
+        return true;
+      };
+
       const applyVisibility = (isVisible: (chunk: SpatialChunkMeta) => boolean): ChunkVisibilityResult => {
         let visibleChunks = 0;
         let same = true;
@@ -1062,7 +1118,7 @@ export class VoxelBuilder {
           if (v) visibleChunks++;
           if (v !== lastMask[i]) same = false;
         }
-        if (same) {
+        if (same && !tagsDirty) {
           return {
             totalChunks,
             visibleChunks: curVisibleChunks,
@@ -1070,6 +1126,7 @@ export class VoxelBuilder {
             changed: false,
           };
         }
+        tagsDirty = false;
         lastMask.set(nextMask);
         let visibleInstances = 0;
         for (const m of managedMeshes) {
@@ -1114,6 +1171,7 @@ export class VoxelBuilder {
         showAll: () => applyVisibility(() => true),
         getVisibleChunks: () => curVisibleChunks,
         isPointVisible,
+        setTagHidden,
       };
     }
 

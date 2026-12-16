@@ -179,7 +179,7 @@ describe('v2.5 Wave B — Station Pins hide while the "Mystery Vault unlocked!" 
   });
 
   it('shouldShowStationPins: the reveal card is one more Hub-only gate (optional, backwards compatible)', () => {
-    const hub = { tier: 'ultra-4k' as const, focusMode: false, buildMode: false, overlayOpen: false, cutawayOpen: false, celebrating: false };
+    const hub = { tier: 'ultra-4k' as const, focusMode: false, buildMode: false, overlayOpen: false, celebrating: false };
     expect(shouldShowStationPins(hub)).toBe(true);
     expect(shouldShowStationPins({ ...hub, revealOpen: false })).toBe(true);
     expect(shouldShowStationPins({ ...hub, revealOpen: true })).toBe(false);

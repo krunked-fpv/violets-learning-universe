@@ -238,8 +238,12 @@ describe('Liquid Glass craft — Focus Mode collapse, ergonomics & contrast cont
       '.swatch-btn',
       '.placed-coin',
       '.toggle-chip',
-      '.peek-cabin-pill',
     ];
+    // v5.2: the Peek Inside pill is gone; the 1st-person reticle and look hint are never tap targets
+    expect(CSS).not.toMatch(/peek-cabin-pill/);
+    for (const selector of ['.fpv-reticle', '.fpv-look-hint']) {
+      expect(ruleBodies(selector).some((body) => /pointer-events:\s*none/.test(body)), selector).toBe(true);
+    }
     for (const selector of sized) {
       const usesHit = ruleBodies(selector).some((body) => /(?:min-height|height):\s*var\(--hit\)/.test(body));
       expect(usesHit, selector).toBe(true);

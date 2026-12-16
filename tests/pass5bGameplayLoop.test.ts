@@ -563,8 +563,8 @@ describe('Pass 5B Pip Bridge-Span nudge (1 line above the Hub dock)', () => {
     });
   });
 
-  it('hides in Build Mode, Focus Arenas, Drawers and the Cabin Cutaway', () => {
-    const calm = { buildMode: false, focusMode: false, overlayOpen: false, cutawayOpen: false };
+  it('hides in Build Mode, Focus Arenas, Drawers and while the camera is busy (1st person, swoops)', () => {
+    const calm = { buildMode: false, focusMode: false, overlayOpen: false, cameraBusy: false };
     expect(shouldShowPipNudge(calm)).toBe(true);
     for (const k of Object.keys(calm) as (keyof typeof calm)[]) expect(shouldShowPipNudge({ ...calm, [k]: true }), k).toBe(false);
     expect(CSS).toMatch(/#app\.focus-mode \.pip-bridge-nudge/);

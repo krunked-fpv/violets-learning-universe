@@ -6,6 +6,89 @@ import { Vector3 } from 'three';
  * Nothing here owns a mesh — every part is drawn into pools that already exist.
  */
 
+/** v5.2: the one interactive prop inside each walk-in biome interior. */
+export interface InteriorPropSpec {
+  readonly id: string;
+  /** Short kid-readable prompt, e.g. "Crystal Healing Station". */
+  readonly label: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** Sparkle palette of its burst. */
+  readonly colors: readonly number[];
+}
+
+/**
+ * v5.2 walk-in biome interior. The box is the clear air of the room (inside faces of the walls,
+ * floor top to ceiling underside) in world units. Violet enters through `door`, an always-open
+ * doorway on one wall; the 3rd-person chase camera is pulled inside the box while she is in it.
+ */
+export interface InteriorZone {
+  readonly id: string;
+  readonly name: string;
+  /** Hex-star biome: 1..5 = homework biome (its Bridge Gate), 6 = Crown Citadel (5/5). */
+  readonly biome: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly floorY: number;
+  readonly ceilY: number;
+  readonly door: {
+    /** Centre of the doorway on the wall line. */
+    readonly x: number;
+    readonly z: number;
+    /** Outward unit normal (points from the room to the outdoors). */
+    readonly nx: number;
+    readonly nz: number;
+    readonly width: number;
+    readonly height: number;
+  };
+  readonly prop: InteriorPropSpec;
+}
+
+/** Reach (world units) of an interior prop's `E` / click prompt. */
+export const INTERIOR_PROP_REACH = 2.6;
+
+/** The interior whose room box contains (x, z), widened by `margin`. */
+export function interiorAt(zones: readonly InteriorZone[], x: number, z: number, margin = 0): InteriorZone | undefined {
+  for (const zone of zones) {
+    if (x > zone.minX - margin && x < zone.maxX + margin && z > zone.minZ - margin && z < zone.maxZ + margin) return zone;
+  }
+  return undefined;
+}
+
+/**
+ * Pulls a chase-camera position inside a room: the boom from `head` to `camera` is shortened where
+ * it would leave the room box (walls and ceiling, less a small margin), so the lens never ends up
+ * behind an exterior wall or above the roof. Returns `out` (may alias `camera`).
+ */
+export function clampCameraToInterior(
+  zone: InteriorZone, head: Vector3, camera: Vector3, out: Vector3 = new Vector3(), margin = 0.4,
+): Vector3 {
+  const lo = [zone.minX + margin, zone.floorY + 0.45, zone.minZ + margin];
+  const hi = [zone.maxX - margin, zone.ceilY - 0.3, zone.maxZ - margin];
+  const h = [head.x, head.y, head.z];
+  const c = [camera.x, camera.y, camera.z];
+  let t = 1;
+  for (let a = 0; a < 3; a++) {
+    // A head hugging a wall is nudged inside first so the boom always starts in the room
+    h[a] = Math.min(hi[a], Math.max(lo[a], h[a]));
+    const d = c[a] - h[a];
+    if (d > 1e-6) t = Math.min(t, (hi[a] - h[a]) / d);
+    else if (d < -1e-6) t = Math.min(t, (lo[a] - h[a]) / d);
+  }
+  t = Math.max(0, Math.min(1, t));
+  return out.set(h[0] + (c[0] - h[0]) * t, h[1] + (c[1] - h[1]) * t, h[2] + (c[2] - h[2]) * t);
+}
+
+/** True when a point sits inside the room's air (used by tests and the QA snapshot). */
+export function insideInterior(zone: InteriorZone, p: { x: number; y: number; z: number }, slack = 0.001): boolean {
+  return p.x >= zone.minX - slack && p.x <= zone.maxX + slack &&
+    p.z >= zone.minZ - slack && p.z <= zone.maxZ + slack &&
+    p.y >= zone.floorY - slack && p.y <= zone.ceilY + slack;
+}
+
 export const FIREFLY_GOLD = 0xffd966;
 export const FIREFLY_TEAL = 0x5eead4;
 /** Golden clock hands & clockwork (drawn in the shared Meadow voxel pool). */

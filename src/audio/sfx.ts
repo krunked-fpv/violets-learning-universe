@@ -359,26 +359,6 @@ class SfxEngine {
     }
   }
 
-  /** Cabin Roof Cutaway: a soft wooden slide, plus a gentle hearth crackle when it opens. */
-  public playCabinRoof(open: boolean): void {
-    this.noise(0.9, { peak: 0.04, filter: 'bandpass', freq: open ? 420 : 680, endFreq: open ? 700 : 400, q: 1.6, attack: 0.12, wet: 0.15 });
-    this.tone(open ? 110 : 130, 0.9, { type: 'triangle', peak: 0.03, endFreq: open ? 140 : 100, attack: 0.15, lowpass: 400, wet: 0.1 });
-    if (open) {
-      for (let i = 0; i < 11; i++) {
-        this.noise(0.012 + Math.random() * 0.012, {
-          peak: 0.015 + Math.random() * 0.03,
-          delay: 0.55 + Math.random() * 1.3,
-          filter: 'highpass',
-          freq: 1800 + Math.random() * 1600,
-          wet: 0.2,
-        });
-      }
-      this.noise(1.6, { peak: 0.018, delay: 0.5, filter: 'lowpass', freq: 380, attack: 0.3, wet: 0.1 });
-    } else {
-      this.thock(0.88, 120);
-    }
-  }
-
   /** Wishing Fountain: a sparkling water-harp glissando over a soft splash. */
   public playFountainSplash(): void {
     this.noise(0.45, { peak: 0.05, filter: 'highpass', freq: 1400, attack: 0.01, wet: 0.35 });
@@ -691,6 +671,86 @@ class SfxEngine {
   public playWindBarrier(): void {
     this.noise(0.42, { peak: 0.04, filter: 'bandpass', freq: 900, endFreq: 380, q: 0.7, attack: 0.05, wet: 0.35 });
     this.tone(196, 0.3, { peak: 0.04, endFreq: 147, attack: 0.03, lowpass: 700, wet: 0.2 });
+  }
+
+  /**
+   * v5.2 — Crystal Pickaxe on a decorative pine / boulder / snow-bush. Each swing steps the chop up
+   * a pentatonic note (wood thunks, stone clinks, snow puffs); the felling swing adds a soft
+   * splintering crunch and a short rising sparkle. Never harsh, never a buzzer.
+   */
+  public playChop(kind: 'tree' | 'rock' | 'bush', hit: number, broke: boolean): void {
+    const hz = playgroundPitch(Math.max(0, hit - 1) * 2 + (kind === 'rock' ? 2 : 0));
+    if (kind === 'tree') {
+      this.thock(0, hz / 3.2);
+      this.noise(0.09, { peak: 0.07, filter: 'bandpass', freq: 1500 + hit * 260, endFreq: 520, q: 1.4, wet: 0.1 });
+      this.tone(hz / 2, 0.16, { type: 'triangle', peak: 0.06, endFreq: hz / 2.6, attack: 0.003, lowpass: 1400, wet: 0.12 });
+    } else if (kind === 'rock') {
+      this.thock(0, hz / 4);
+      this.noise(0.08, { peak: 0.06, filter: 'bandpass', freq: 3200, endFreq: 900, q: 1.2, wet: 0.14 });
+      this.bell(hz, 0.34, 0.05, 0.02);
+    } else {
+      this.noise(0.16, { peak: 0.06, filter: 'lowpass', freq: 1700, endFreq: 420, attack: 0.01, wet: 0.14 });
+      this.tone(hz / 2, 0.12, { peak: 0.04, endFreq: hz / 3, lowpass: 900, wet: 0.1 });
+    }
+    if (!broke) return;
+    for (let i = 0; i < 6; i++) {
+      this.noise(0.02 + Math.random() * 0.03, {
+        peak: 0.03 + Math.random() * 0.03,
+        delay: 0.03 + i * 0.035 + Math.random() * 0.02,
+        filter: 'highpass',
+        freq: kind === 'bush' ? 2600 : 1500 + Math.random() * 1400,
+        wet: 0.15,
+      });
+    }
+    this.thock(0.09, kind === 'tree' ? 96 : 120);
+    [hz, hz * 1.25, hz * 1.5, hz * 2].forEach((f, i) => this.bell(f, 0.6, 0.04, 0.12 + i * 0.06, XYLO_PARTIALS, 0.4));
+  }
+
+  /** Stepping through a walk-in interior's doorway: two soft, warm welcome notes. */
+  public playDoorChime(): void {
+    this.bell(783.99, 0.7, 0.035, 0, XYLO_PARTIALS, 0.4);
+    this.bell(1046.5, 0.9, 0.032, 0.11, XYLO_PARTIALS, 0.45);
+  }
+
+  /** v5.2 — each walk-in interior's interactive prop has its own little voice. */
+  public playInteriorProp(propId: string): void {
+    switch (propId) {
+      case 'healing-station':
+        // Poké-Peak Center: the classic rising "all better" chime
+        [659.25, 659.25, 783.99, 1046.5, 1318.51].forEach((f, i) => this.bell(f, 0.5, 0.045, i * 0.11, XYLO_PARTIALS, 0.4));
+        this.tone(1318.51, 0.9, { peak: 0.025, delay: 0.5, vibrato: { rate: 6, depth: 7 }, wet: 0.5 });
+        break;
+      case 'prism-loom':
+        // Sky Cottage: a pastel harp run up the rainbow
+        [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66].forEach((f, i) => this.bell(f, 0.8, 0.032, i * 0.06, BELL_PARTIALS, 0.55));
+        this.noise(0.7, { peak: 0.012, filter: 'highpass', freq: 5200, attack: 0.2, wet: 0.5 });
+        break;
+      case 'silly-button':
+        // Banana Lab: a boop, then the vat blurps
+        this.tone(330, 0.12, { type: 'triangle', peak: 0.09, endFreq: 660, wet: 0.1 });
+        this.tone(660, 0.1, { type: 'triangle', peak: 0.07, delay: 0.1, endFreq: 440, wet: 0.1 });
+        for (let i = 0; i < 6; i++) {
+          const f = 260 + Math.random() * 420;
+          this.tone(f, 0.09, { peak: 0.05, delay: 0.24 + i * 0.085, endFreq: f * 1.9, attack: 0.004, lowpass: 1800, wet: 0.2 });
+        }
+        break;
+      case 'lantern-bell':
+        // Spirit Hollow: one deep, slow bell with a firefly shimmer on top
+        this.bell(392, 2.2, 0.07, 0, BELL_PARTIALS, 0.6);
+        this.bell(587.33, 1.8, 0.03, 0.18, BELL_PARTIALS, 0.6);
+        [1568, 1975.53, 2349.32].forEach((f, i) => this.bell(f, 0.4, 0.018, 0.5 + i * 0.13, XYLO_PARTIALS, 0.55));
+        break;
+      case 'service-bell':
+        // Candy-Cat Café: a bright counter ding-ding
+        this.bell(1567.98, 0.9, 0.07, 0, BELL_PARTIALS, 0.35);
+        this.bell(1567.98, 1.1, 0.06, 0.16, BELL_PARTIALS, 0.35);
+        this.bell(2093, 0.6, 0.025, 0.34, XYLO_PARTIALS, 0.45);
+        break;
+      default:
+        // Aurora Throne Hall: a regal crown shimmer
+        [523.25, 783.99, 1046.5, 1568].forEach((f, i) => this.bell(f, 1.3, 0.04, i * 0.09, BELL_PARTIALS, 0.6));
+        this.noise(1.1, { peak: 0.014, filter: 'highpass', freq: 6000, attack: 0.3, delay: 0.2, wet: 0.6 });
+    }
   }
 
   /** A firefly / soot-sprite swarm caught in the Spirit Forest: a tiny twinkling scatter. */

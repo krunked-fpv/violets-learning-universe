@@ -92,6 +92,16 @@ import type { ArenaHostContext, MountedArena } from './arenas/types';
 
 const VOICE_FAILURE_TOAST_THROTTLE_MS = 15_000;
 
+/** v5.2 walk-in interiors: one cozy line per interactive prop (sparkles + a chime, never Gems). */
+const INTERIOR_PROP_TOASTS: Readonly<Record<string, string>> = {
+  'healing-station': 'The Crystal Healing Station glows. Everyone feels cozy!',
+  'prism-loom': 'The Rainbow Prism Loom weaves a ribbon of light!',
+  'silly-button': 'Boop! The Silly Lab Button bubbles the banana vat!',
+  'lantern-bell': 'The Spirit Lantern Bell rings and the fireflies swirl!',
+  'service-bell': 'Ding! Fresh frosted cupcakes at the Candy-Cat Café!',
+  'crown-showcase': 'The Frostcrystal Crown shimmers under the aurora!',
+};
+
 export interface VioletQaSnapshot {
   readonly gear: CameraGear;
   readonly vaultClaimed: boolean;
@@ -150,7 +160,9 @@ export interface KrunkedQaSnapshot extends VioletQaSnapshot {
   readonly streak: number;
   readonly pointLightCount: number;
   readonly patrolVerified: boolean;
-  readonly cutawayOpen: boolean;
+  /** v5.2: the canvas holds the mouse (1st person) / which walk-in interior Violet is standing in. */
+  readonly pointerLocked: boolean;
+  readonly interior: string | null;
   readonly audio: {
     readonly unlocked: boolean;
     readonly hasContext: boolean;
@@ -268,8 +280,6 @@ function bootUniverse(): void {
   let buildTool: 'place' | 'mine' = 'place';
   let buildUndoStack: BuildUndoEntry[] = [];
   let pendingIslandBlocksToast = 0;
-  // Cabin Cutaway (the Pip nudge steps aside while the roof is open)
-  let cutawayOpen = false;
   // Arena Stars earned since the last visit to the Hub: each one plays its bridge lock-in exactly once
   let pendingStarCelebrations: number[] = [];
 
@@ -322,7 +332,7 @@ function bootUniverse(): void {
         buildMode,
         focusMode: activeArena !== null,
         overlayOpen: activeArena !== null || activeModal !== null,
-        cutawayOpen: cutawayOpen || (gear !== 'gods-eye' && gear !== 'explore-3p') || engine.inFlight,
+        cameraBusy: (gear !== 'gods-eye' && gear !== 'explore-3p') || engine.inFlight,
       }),
     );
   };
@@ -855,10 +865,17 @@ function bootUniverse(): void {
         sfx.playPetChirp(petId);
         toast(`${petName} chirped happily and did a snow-hop!`, 'sparkle');
       },
-      onCabinCutaway: (open) => {
-        cutawayOpen = open;
-        sfx.playCabinRoof(open);
-        refreshPipNudge();
+      // v5.2 — choppable decor: a rising wood-chop per swing (the "+N Blocks" toast rides onCollect)
+      onChop: (kind, hit, broke) => sfx.playChop(kind, hit, broke),
+      // v5.2 — walk-in interiors: a soft door chime + the room's name, then each prop's own voice
+      onInterior: (zone) => {
+        if (!zone) return;
+        sfx.playDoorChime();
+        toast(zone.name, 'sparkle');
+      },
+      onInteriorProp: (propId, _zoneId, label) => {
+        sfx.playInteriorProp(propId);
+        toast(INTERIOR_PROP_TOASTS[propId] ?? label, 'sparkle');
       },
       onPlayToy: (kind) => {
         if (kind === 'fountain') sfx.playFountainSplash();
@@ -1147,7 +1164,8 @@ function bootUniverse(): void {
         streak: state.streak,
         pointLightCount: tel.pointLightCount,
         patrolVerified: tel.patrolVerified,
-        cutawayOpen: tel.cutawayOpen,
+        pointerLocked: tel.pointerLocked,
+        interior: tel.interior,
         audio: Object.freeze({
           unlocked: audioCore.isUnlocked(),
           hasContext: audioCore.hasContext(),

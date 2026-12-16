@@ -549,10 +549,15 @@ describe('v5.0 Phase 1 — 60° landmass and Bridge Gate progression', () => {
     const cupcake = zoneById(island, 'cupcake-trampoline');
     expect(visit(island, walker, cupcake).some((e) => e.id === 'cupcake-trampoline')).toBe(true);
     expect(walker.velocity).toBeGreaterThanOrEqual(11);
-    // The dollhouse cafe keeps its Peek Inside cutaway
-    expect(island.cabinCutaway.hitCollider.userData.cabinRoof).toBe(true);
+    // v5.2: the dollhouse cafe is a real walk-in room now (the Peek Inside cutaway is gone)
+    expect('cabinCutaway' in island).toBe(false);
+    const cafe = island.interiors.find((z) => z.id === 'candy-bakery')!;
+    expect(cafe).toMatchObject({ name: 'Candy-Cat Frosted Café', biome: 5 });
+    expect(cafe.prop.label).toBe('Bakery Service Bell');
     const candy = BIOME_ANCHORS.find((b) => b.station === 5)!;
-    expect(Math.hypot(island.cabinCutaway.hitCollider.position.x - candy.x, island.cabinCutaway.hitCollider.position.z - candy.z)).toBeLessThan(12);
+    expect(Math.hypot((cafe.minX + cafe.maxX) / 2 - candy.x, (cafe.minZ + cafe.maxZ) / 2 - candy.z)).toBeLessThan(12);
+    // Station 5 is open, so Violet can walk from the Sanctuary all the way in to the Service Bell
+    expect(fresh().walkTo(new THREE.Vector3(cafe.prop.x, cafe.floorY, cafe.prop.z + 1.5)), 'route into the café').toBe(true);
 
   }, 20_000);
 
