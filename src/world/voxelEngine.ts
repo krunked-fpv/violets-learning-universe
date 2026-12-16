@@ -4920,9 +4920,31 @@ export class VoxelEngine {
     this.interiorBlend = zone ? Math.min(1, this.interiorBlend + dt * 5.5) : Math.max(0, this.interiorBlend - dt * 4.0);
     if (first || !this.interiorCamZone || this.interiorBlend <= 0) return;
     const e = this.interiorBlend * this.interiorBlend * (3 - 2 * this.interiorBlend);
-    this.interiorHead.copy(head);
-    clampCameraToInterior(this.interiorCamZone, this.interiorHead, pos, this.interiorCam);
+    const z = this.interiorCamZone;
+    // Frame an elevated over-the-shoulder indoor chase vantage so Violet never occludes the room
+    // or its interactive prop, then clamp strictly inside the room box (zero wall/ceiling clip).
+    const fx = -Math.sin(this.yaw);
+    const fz = -Math.cos(this.yaw);
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const boom = Math.min(this.zoom, 3.6);
+    this.interiorHead.set(head.x, Math.min(z.ceilY - 0.5, head.y + 0.35), head.z);
+    this.tmpVec.set(
+      this.interiorHead.x - fx * boom + rx * 0.9,
+      this.interiorHead.y + 1.55 + boom * Math.max(0, this.pitch * 0.5),
+      this.interiorHead.z - fz * boom + rz * 0.9,
+    );
+    clampCameraToInterior(z, this.interiorHead, this.tmpVec, this.interiorCam, 0.45);
     pos.lerp(this.interiorCam, e);
+    // Ease the look target slightly ahead of Violet into the room so the counter/prop stays centered
+    const lookX = THREE.MathUtils.clamp(head.x + fx * 1.35 + rx * 0.12, z.minX + 0.5, z.maxX - 0.5);
+    const lookY = THREE.MathUtils.clamp(head.y + 0.14, z.floorY + 0.7, z.ceilY - 0.6);
+    const lookZ = THREE.MathUtils.clamp(head.z + fz * 1.35 + rz * 0.12, z.minZ + 0.5, z.maxZ - 0.5);
+    head.set(
+      head.x + (lookX - head.x) * e,
+      head.y + (lookY - head.y) * e,
+      head.z + (lookZ - head.z) * e,
+    );
   }
 
   /** `E` / click on a room's interactive prop: a sparkle burst in its colours + its own chime. */
@@ -4974,17 +4996,17 @@ export class VoxelEngine {
       // v5.2: the interactive prop of the walk-in interior she is standing in
       label = room.prop.label;
       this.interact = () => this.useInteriorProp(room);
-    } else if (this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
+    } else if (!this.interiorZone && this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
       label = 'Frostcrystal Mystery Chest';
       this.interact = () => this.tapVault();
-    } else if (gate) {
+    } else if (!this.interiorZone && gate) {
       // Bridge Gate Pedestal: opens Station N's arena; once the bridge stands it replays the homework
       label = this.bridgeGateLabel(gate.arenaIndex);
       this.interact = () => this.callbacks.onSelectLandmark(gate.arenaIndex);
-    } else if (near(TERRACE_CENTER, 7)) {
+    } else if (!this.interiorZone && near(TERRACE_CENTER, 7)) {
       label = "Pip's Yard";
       this.interact = this.callbacks.onToggleBuildMode;
-    } else if (lm) {
+    } else if (!this.interiorZone && lm) {
       label = lm.shortLabel;
       this.interact = () => this.callbacks.onSelectLandmark(lm.arenaIndex);
     } else if (pet) {
@@ -5784,6 +5806,9 @@ export class VoxelEngine {
   /** Live props (wobbling, regrowing) and the stumps of felled ones, all on the shared Meadow pool. */
   private drawChoppables(pen: MeadowBatch, island: FrostcrystalIslandSpec, camera: THREE.Camera): void {
     const eye = camera.position;
+    const isAurora = this.skyMode === 'aurora';
+    const stumpLight = isAurora ? 0.36 : 0.50;
+    const baseLight = isAurora ? 0.30 : 0.42;
     for (const prop of this.harvest.props) {
       if (!prop.live && !prop.cooldown) continue;
       const { x,y,z } = prop.base;
@@ -5792,13 +5817,13 @@ export class VoxelEngine {
         // Felled: a little stump / rubble / snow tuft marks where it will grow back
         const [dark,pale] = prop.colors;
         if (prop.kind === 'tree') {
-          pen.box(dark,x,y+0.16,z,0.56,0.32,0.56,0,0,0.7);
-          pen.box(0xe9c79a,x,y+0.335,z,0.44,0.04,0.44,0,0,0.8);
-          pen.box(0xb98a5c,x,y+0.36,z,0.2,0.02,0.2,0,0.6,0.8);
+          pen.box(dark,x,y+0.16,z,0.56,0.32,0.56,0,0,stumpLight);
+          pen.box(0xe9c79a,x,y+0.335,z,0.44,0.04,0.44,0,0,stumpLight+0.08);
+          pen.box(0xb98a5c,x,y+0.36,z,0.2,0.02,0.2,0,0.6,stumpLight+0.08);
         } else if (prop.kind === 'rock') {
-          pen.box(dark,x-0.18,y+0.09,z+0.08,0.34,0.18,0.3,0,0.4,0.7);
-          pen.box(pale ?? dark,x+0.2,y+0.07,z-0.12,0.24,0.14,0.26,0,-0.3,0.7);
-        } else pen.box(pale ?? dark,x,y+0.06,z,0.5,0.12,0.5,0,0.5,0.75);
+          pen.box(dark,x-0.18,y+0.09,z+0.08,0.34,0.18,0.3,0,0.4,stumpLight);
+          pen.box(pale ?? dark,x+0.2,y+0.07,z-0.12,0.24,0.14,0.26,0,-0.3,stumpLight);
+        } else pen.box(pale ?? dark,x,y+0.06,z,0.5,0.12,0.5,0,0.5,stumpLight+0.05);
         continue;
       }
       const spec = island.choppables[prop.id-1];
@@ -5807,10 +5832,13 @@ export class VoxelEngine {
       // Wobble about the base: a damped rock toward the side the swing came from
       const roll = prop.lean * prop.flash * 0.11 * Math.sin(prop.flash*9) * (prop.kind === 'tree' ? 1 : 0.6);
       const s = Math.sin(roll), c = Math.cos(roll);
-      const light = 0.62 + prop.flash*0.55;
+      // Compensate for MeadowBatch's +0.64 self-emissive lift + subtle vertical AO so wobbling trees match static neighbors
+      const flashBoost = prop.flash * 0.16;
+      const invH = 1 / Math.max(1, prop.height);
       for (const b of spec.boxes) {
         const dx = (b.cx-x)*g, dy = (b.cy-y)*g;
-        pen.box(b.color,x+dx*c-dy*s,y+dx*s+dy*c,z+(b.cz-z)*g,b.sx*g,b.sy*g,b.sz*g,roll,b.yaw ?? 0,light);
+        const aoShade = 0.80 + 0.20 * Math.min(1, Math.max(0, (b.cy - y) * invH));
+        pen.box(b.color,x+dx*c-dy*s,y+dx*s+dy*c,z+(b.cz-z)*g,b.sx*g,b.sy*g,b.sz*g,roll,b.yaw ?? 0,baseLight*aoShade+flashBoost);
       }
     }
   }
@@ -6604,8 +6632,10 @@ export class VoxelEngine {
     if (controls.enabled && !this.camLerpPos) controls.update();
     else camera.lookAt(controls.target);
 
-    // Smoothly glide camera FoV (88° in 1st-person Cozy Walk, standard FoV otherwise) and near-plane
-    const targetFov = this.gear === 'explore-1p' ? FIRST_PERSON_FOV : this.adaptiveFov(camera.aspect);
+    // Smoothly glide camera FoV (88° in 1st-person Cozy Walk, 62° indoor 3P room lens, standard FoV otherwise)
+    const indoorEase = this.gear === 'explore-3p' ? this.interiorBlend * this.interiorBlend * (3 - 2 * this.interiorBlend) : 0;
+    const baseFov = this.adaptiveFov(camera.aspect);
+    const targetFov = this.gear === 'explore-1p' ? FIRST_PERSON_FOV : baseFov + Math.max(0, 62 - baseFov) * indoorEase;
     let projDirty = this.clipCamera(camera);
     if (Math.abs(camera.fov - targetFov) > 0.04) {
       camera.fov += (targetFov - camera.fov) * (1 - Math.exp(-dt * 12));

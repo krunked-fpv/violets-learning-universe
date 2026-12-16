@@ -11,6 +11,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           three: ['three'],
+          world: ['./src/world/frostcrystalIsland.ts', './src/world/voxelBuilder.ts'],
         },
       },
     },

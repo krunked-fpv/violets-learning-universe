@@ -2453,51 +2453,65 @@ function sculptBananaLabBay(ctx: SculptCtx): void {
 /** SW · Spirit Tree Hollow: the carved room inside the Camphor Spirit Tree (paper lanterns, mushroom stools, tea kettle, Spirit Lantern Bell). */
 function sculptSpiritHollow(ctx: SculptCtx): void {
   const r = roomById('spirit-hollow');
+  const warmHeart = 0x8f5e3a;
+  const warmCedar = 0xa67349;
+  const warmMoss = 0x3b7a4b;
   sculptRoomShell(ctx, r, {
-    wall: (my, along, side) => (hash3(along + side * 31, my, 7) > (my < 3 ? 0.5 : 0.8) ? BIO.mossDeep : (my & 1) === 0 ? BIO.bark : BIO.barkDeep),
-    trim: (my, along) => ((my + along) % 3 === 0 ? BIO.mossDeep : BIO.barkDeep),
+    wall: (my, along, side) => (hash3(along + side * 31, my, 7) > (my < 3 ? 0.52 : 0.82) ? warmMoss : (my & 1) === 0 ? warmCedar : warmHeart),
+    trim: (my, along) => ((my + along) % 3 === 0 ? warmMoss : warmHeart),
     window: () => PAL.warmGlow,
     roof: [BIO.mossDeep],
-    awning: [BIO.mossDeep, BIO.bark],
-    mat: BIO.mossDeep,
+    awning: [BIO.mossDeep, warmHeart],
+    mat: warmMoss,
   });
   const p = roomPen(ctx, r);
   const { Wu, Dv } = p;
-  // Tree-ring floor
+  // Tree-ring floor with warm honey heartwood and glowing firefly-moss inlay at the back shrine
   p.floor((u, v) => {
     const rr = Math.hypot(u + 0.5 - Wu / 2, v + 0.5 - Dv / 2);
-    return rr > 17 ? BIO.mossDeep : rr < 2 ? 0x8f6a3f : Math.floor(rr / 3) & 1 ? 0xc9a06b : 0xb98a55;
+    return rr > 17 ? warmMoss : rr < 2 ? 0xa87a4a : Math.floor(rr / 3) & 1 ? 0xd9b07a : 0xc69862;
   });
-  // Spirit Lantern Bell hanging in a little timber frame at the back of the hollow
-  p.fill(10, 1, 0, 12, 13, 2, BIO.barkDeep);
-  p.fill(16, 1, 0, 18, 13, 2, BIO.barkDeep);
-  p.fill(10, 13, 0, 18, 14, 2, BIO.bark);
-  p.fill(13, 11, 0, 15, 13, 2, PAL.warmGlow, EM);
-  p.fill(13, 8, 0, 15, 11, 2, PAL.gold, GD);
-  p.fill(12, 7, 0, 16, 8, 2, PAL.goldWarm, GD);
-  p.set(13, 6, 1, PAL.goldPale, GD);
-  // Stump tea table with a kettle and two cups, ringed by mushroom stools
-  p.fill(3, 1, 6, 7, 3, 10, 0xb98a55);
-  p.fill(3, 3, 6, 7, 4, 10, 0xe6c79a);
+  for (const [u, v] of [[11, 2], [16, 2], [9, 6], [18, 6]] as [number, number][]) {
+    p.tile(u, v, PAL.warmGlow, EMH);
+  }
+  // Spirit Lantern Bell hanging in a warm cedar shrine arch at the back of the hollow
+  p.fill(10, 1, 0, 12, 13, 2, warmHeart);
+  p.fill(16, 1, 0, 18, 13, 2, warmHeart);
+  p.fill(10, 13, 0, 18, 14, 2, warmCedar);
+  // Warm flanking spirit sconces on the shrine posts so the bell arch reads clearly in Aurora & Day
+  p.fill(10, 8, 1, 12, 10, 2, PAL.warmGlow, EM);
+  p.fill(16, 8, 1, 18, 10, 2, PAL.warmGlow, EM);
+  // Glowing golden Spirit Lantern Bell with warm amber lantern body and teal firefly clapper
+  p.fill(13, 11, 0, 15, 13, 2, 0xfff3bf, EM);
+  p.fill(13, 8, 0, 15, 11, 2, 0xffd966, EM);
+  p.fill(12, 7, 0, 16, 8, 2, 0xffc83d, EM);
+  p.set(12, 8, 1, PAL.goldPale, GDM);
+  p.set(15, 8, 1, PAL.goldPale, GDM);
+  p.fill(13, 6, 0, 15, 7, 2, 0x5eead4, EM);
+  // Stump tea table with a kettle, glowing firefly jar, and two cups, ringed by mushroom stools
+  p.fill(3, 1, 6, 7, 3, 10, 0xc69862);
+  p.fill(3, 3, 6, 7, 4, 10, 0xf0d5a8);
   p.fill(4, 4, 7, 6, 6, 9, PAL.iron);
   p.set(6, 5, 8, PAL.iron);
   p.set(4, 6, 7, PAL.goldPale, GDM);
   p.set(3, 4, 6, 0xffffff);
   p.set(6, 4, 9, 0xffffff);
+  p.set(3, 4, 9, 0xffd966, EM); // glowing firefly tea-table jar
   for (const [u, v] of [[4, 13], [4, 2], [9, 7]] as [number, number][]) {
     p.fill(u, 1, v, u + 1, 3, v + 1, BIO.vanilla);
     p.fill(u - 1, 3, v - 1, u + 2, 4, v + 2, 0xe03131);
     p.set(u, 4, v, 0xffffff);
   }
-  // Moss bed with glow-cap mushrooms in the far corner
-  p.fill(Wu - 6, 1, 3, Wu - 2, 2, 9, BIO.mossDeep);
-  p.set(Wu - 5, 2, 4, PAL.mint, EM);
-  p.set(Wu - 3, 2, 7, PAL.roseLight, EM);
-  // Paper lanterns strung from the ceiling
+  // Moss bed with bright glow-cap mushrooms in the far corner
+  p.fill(Wu - 6, 1, 3, Wu - 2, 2, 9, warmMoss);
+  p.fill(Wu - 5, 2, 4, Wu - 4, 4, 5, PAL.mint, EM);
+  p.fill(Wu - 3, 2, 7, Wu - 2, 4, 8, PAL.roseLight, EM);
+  p.set(Wu - 4, 2, 6, 0xffd966, EM);
+  // Red-capped warm paper lanterns strung low enough to frame the hollow in 1P and 3P
   for (const [u, v] of [[6, 6], [Wu - 8, 6], [6, Dv - 8], [Wu - 8, Dv - 8]] as [number, number][]) {
-    p.fill(u, 20, v, u + 1, 22, v + 1, BIO.barkDeep);
-    p.fill(u, 16, v, u + 2, 20, v + 2, 0xfff1c9, EM);
-    p.fill(u, 19, v, u + 2, 20, v + 2, 0xe03131);
+    p.fill(u, 16, v, u + 1, 22, v + 1, warmHeart);
+    p.fill(u, 12, v, u + 2, 16, v + 2, 0xfff1c9, EM);
+    p.fill(u, 15, v, u + 2, 16, v + 2, 0xe03131);
   }
 }
 
