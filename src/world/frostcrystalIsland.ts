@@ -1347,6 +1347,7 @@ interface SculptCtx {
   macro: MergedVoxelBox[];
   /** v5.2 choppable decor: each tree / boulder cluster / snow-bush is sculpted into its own builder. */
   chops: ChopDraft[];
+  posts: Set<number>;
 }
 
 interface ChopDraft {
@@ -1362,7 +1363,7 @@ interface ChopDraft {
 }
 
 function makeCtx(vb: VoxelBuilder, ultra: boolean): SculptCtx {
-  return { vb, ultra, inlay: new Set<number>(), blockers: [], macro: [], chops: [] };
+  return { vb, ultra, inlay: new Set<number>(), blockers: [], macro: [], chops: [], posts: new Set() };
 }
 
 /**
@@ -2682,10 +2683,10 @@ function sculptGrandStairs(ctx: SculptCtx): void {
     }
   }
   // Four warm frost-stone crystal lanterns guarding the foot and crest of the Grand Stairs
-  crystalLantern(vb, gx0, 0, gz1 - 1, 4, PAL.warmGlow);
-  crystalLantern(vb, gx1 - 1, 0, gz1 - 1, 4, PAL.warmGlow);
-  crystalLantern(vb, gx0, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
-  crystalLantern(vb, gx1 - 1, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
+  crystalLantern(ctx, gx0, 0, gz1 - 1, 4, PAL.warmGlow);
+  crystalLantern(ctx, gx1 - 1, 0, gz1 - 1, 4, PAL.warmGlow);
+  crystalLantern(ctx, gx0, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
+  crystalLantern(ctx, gx1 - 1, G(T_BRIDGEHEAD), gz0 + 1, 4, PAL.roseLight);
 }
 
 /** Deck-top height of radial bridge `b` at fine row `k` (0 = Sanctuary end), shared by sculpt + walk map. */
@@ -2788,7 +2789,7 @@ function sculptLocalBridge(pb: VoxelBuilder, b: ArchBridgeSpec): void {
   for (let p = 1; p < postCount; p++) {
     const k = Math.round((p / postCount) * rows);
     const baseY = Math.round(archBridgeRowY(b, len, k) / U);
-    for (const j of [-half - 1, half]) crystalLantern(pb, k, baseY, j, 3, b.lanternColor);
+    for (const j of [-half - 1, half]) drawLantern(pb, k, baseY, j, 3, b.lanternColor);
   }
 }
 
@@ -3164,7 +3165,7 @@ function sculptBananaLab(ctx: SculptCtx): void {
 
 /** SW biome: the giant ancient mossy Camphor Spirit Tree with glowing lantern roots + frozen-pond rink lanterns. */
 function sculptFireflyForest(ctx: SculptCtx): void {
-  const { vb, ultra } = ctx;
+  const { ultra } = ctx;
   const ms = new MacroSculpt(4, G(SPIRIT_TREE.x), 0, G(SPIRIT_TREE.z));
   // Mossy trunk (1.0u macro lattice). v5.2: its lowest 6u are the walk-in Spirit Tree Hollow
   // (`sculptSpiritHollow`), so the bole starts on the hollow's roof and tapers up into the canopy.
@@ -3223,17 +3224,19 @@ function sculptFireflyForest(ctx: SculptCtx): void {
   });
   // Glowing lantern roots: a warm lantern at every root tip
   for (const [rx, rz] of roots) {
-    crystalLantern(vb, G(SPIRIT_TREE.x + rx * 10.0), 0, G(SPIRIT_TREE.z + rz * 10.0), 3, PAL.warmGlow);
+    crystalLantern(ctx, G(SPIRIT_TREE.x + rx * 10.0), 0, G(SPIRIT_TREE.z + rz * 10.0), 3, PAL.warmGlow);
   }
   // Turquoise lanterns ringing the Frozen Pond skating rink
   for (let k = 0; k < (ultra ? 8 : 4); k++) {
     const a = (k / (ultra ? 8 : 4)) * Math.PI * 2 + 0.3;
-    crystalLantern(vb, G(RINK.x + Math.cos(a) * (RINK.rx + 1.6)), 0, G(RINK.z + Math.sin(a) * (RINK.rz + 1.6)), 3, PAL.iceCrystal);
+    crystalLantern(ctx, G(RINK.x + Math.cos(a) * (RINK.rx + 1.6)), 0, G(RINK.z + Math.sin(a) * (RINK.rz + 1.6)), 3, PAL.iceCrystal);
   }
 }
 
 /** Lollipop tree: white stick + a two-tone swirl disc facing South. */
-function sculptLollipop(vb: VoxelBuilder, x: number, y: number, z: number, a: number, b: number): void {
+function sculptLollipop(ctx: SculptCtx, x: number, y: number, z: number, a: number, b: number): void {
+  markPost(ctx, x, z);
+  const { vb } = ctx;
   vb.fillGrid(x, y, z, x + 1, y + 8, z + 1, 0xffffff, MI);
   for (let dx = -3; dx <= 3; dx++) {
     for (let dy = -3; dy <= 3; dy++) {
@@ -3274,7 +3277,7 @@ function sculptCandyBakery(ctx: SculptCtx): void {
     [15.5, -1.5, 0xffe066, BIO.strawberry],
     [6.5, 7.5, 0xb197fc, 0xffffff],
   ];
-  for (const [ox, oz, a, b] of pops) sculptLollipop(vb, G(B_CANDY.cx + ox), 0, G(B_CANDY.cz + oz), a, b);
+  for (const [ox, oz, a, b] of pops) sculptLollipop(ctx, G(B_CANDY.cx + ox), 0, G(B_CANDY.cz + oz), a, b);
 
   // Giant Cupcake Trampoline: pleated wrapper ring, frosting swirl, cherry on top
   const cx = G(CUPCAKE.x);
@@ -3401,8 +3404,21 @@ const COCOA = { x: G(B_CANDY.cx - 5.25), z: G(B_CANDY.cz + 1.25) }; // grid cent
 const MAILBOX = { x: G(B_CANDY.cx + 2.0), z: G(B_CANDY.cz + 3.0) }; // Star Mailbox on the bakery forecourt
 const FOUNTAIN = { x: G(FOUNTAIN_POS.x), z: G(FOUNTAIN_POS.z), y: 2 };
 
+/** Tag the foot and shoulder samples of fixed posts. Only existing solid
+ * samples get the slide response, so adjacent stair and bridge lanes stay open. */
+function markPost(ctx: SculptCtx, x: number, z: number): void {
+  for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+    ctx.posts.add(walkCellIndex((x + dx) * U, (z + dz) * U));
+  }
+}
+
 /** Slim frost-stone lantern: a slender post carrying a tall glowing crystal under an amethyst-and-snow cap. */
-function crystalLantern(vb: VoxelBuilder, x: number, y: number, z: number, height: number, glow: number): void {
+function crystalLantern(ctx: SculptCtx, x: number, y: number, z: number, height: number, glow: number): void {
+  markPost(ctx, x, z);
+  drawLantern(ctx.vb, x, y, z, height, glow);
+}
+
+function drawLantern(vb: VoxelBuilder, x: number, y: number, z: number, height: number, glow: number): void {
   vb.fillGrid(x - 1, y, z - 1, x + 2, y + 1, z + 2, PAL.cream, MS);
   vb.fillGrid(x, y + 1, z, x + 1, y + height, z + 1, PAL.creamLight, MI);
   vb.setCell(x, y + height, z, PAL.crystal, CRM);
@@ -3462,8 +3478,8 @@ function sculptToys(ctx: SculptCtx): void {
     vb.setCell(ex - 11, 0, gz, PAL.cobbleLight, MH);
     vb.setCell(ex + 10, 0, gz, PAL.cobbleLight, MH);
   }
-  crystalLantern(vb, ex - 10, 0, ez + 2, 4, PAL.warmGlow);
-  crystalLantern(vb, ex + 9, 0, ez + 2, 4, PAL.warmGlow);
+  crystalLantern(ctx, ex - 10, 0, ez + 2, 4, PAL.warmGlow);
+  crystalLantern(ctx, ex + 9, 0, ez + 2, 4, PAL.warmGlow);
 
   // --- Wishing Fountain plinth: always present on Central Sanctuary west lawn ---
   octDisc(vb, FOUNTAIN.x, FOUNTAIN.z, 0, 7, PAL.creamDark, MS);
@@ -4015,7 +4031,7 @@ const SNOWMEN: { x: number; z: number; kind: 0 | 1 | 2 }[] = [
   { x: -46, z: -24, kind: 2 },
 ];
 
-function sculptLanternGarlands(vb: VoxelBuilder): void {
+function sculptLanternGarlands(vb: VoxelBuilder, posts: number[]): void {
   const bulbs = [PAL.rose, PAL.roseGold, PAL.roseLight];
   const garland = (x0: number, z0: number, x1: number, z1: number, topY: number, sag: number): void => {
     const n = Math.max(Math.abs(x1 - x0), Math.abs(z1 - z0));
@@ -4029,6 +4045,7 @@ function sculptLanternGarlands(vb: VoxelBuilder): void {
     }
   };
   const post = (gx: number, gz: number, base: number, h: number): void => {
+    posts.push(walkCellIndex(gx * U, gz * U));
     vb.fillGrid(gx, base, gz, gx + 1, base + h, gz + 1, PAL.timberDark, MI);
     vb.setCell(gx, base + h, gz, PAL.gold, GDM);
     vb.fillGrid(gx, base + h - 2, gz, gx + 1, base + h, gz + 1, PAL.roseGold, EM);
@@ -4043,8 +4060,8 @@ function sculptLanternGarlands(vb: VoxelBuilder): void {
     const b = c[(i + 1) % 4];
     garland(a[0], a[1], b[0], b[1], 16, 2);
   }
-  // Welcoming overhead lantern swag framing the garden walk into Pip's Yard
-  for (const gx of [-12, 11]) {
+  // Frame the yard edges, leaving the Plaza spawn and its chase boom clear.
+  for (const gx of [-24, 23]) {
     post(gx, 22, 0, 14);
     post(gx, 34, 0, 14);
     garland(gx, 22, gx, 34, 13, 2);
@@ -4314,7 +4331,7 @@ function sculptCrownVault(ctx: SculptCtx): void {
       else vb.setCell(gx, CV.topY, gz, ring === 0 ? PAL.cobbleLight : ((gx + gz) & 1) === 0 ? PAL.creamLight : PAL.cream, MI);
     }
   }
-  for (const gx of [lx0, lx1 - 1]) crystalLantern(vb, gx, CV.topY + 1, lz0 + 1, 3, PAL.warmGlow);
+  for (const gx of [lx0, lx1 - 1]) crystalLantern(ctx, gx, CV.topY + 1, lz0 + 1, 3, PAL.warmGlow);
 
   // --- Receiving causeway on Far North Crown Vault Island (connects span 4 north tip cleanly onto terrain) ---
   const northEnd = CV.z0 - CV.spanCount * CV.spanLen;
@@ -4326,7 +4343,7 @@ function sculptCrownVault(ctx: SculptCtx): void {
       vb.setCell(gx, CV_VAULT_TOP - 1, gz, PAL.creamDark, MS);
     }
   }
-  for (const gx of [CV.xc - CV.halfW, CV.xc + CV.halfW]) crystalLantern(vb, gx, CV_VAULT_TOP + 1, northEnd - 2, 3, PAL.crystalPale);
+  for (const gx of [CV.xc - CV.halfW, CV.xc + CV.halfW]) crystalLantern(ctx, gx, CV_VAULT_TOP + 1, northEnd - 2, 3, PAL.crystalPale);
 
   // --- Frost-stone Royal Dais ringed with glowing amethyst inlay atop the Vault Island ---
   const cx = CV_VAULT_X;
@@ -4466,6 +4483,7 @@ export interface PlaygroundSpec {
 export interface FrostcrystalIslandSpec extends IslandSpec {
   progression: ProgressionWorldSpec;
   walkMap: WalkMap;
+  setGarlandPosts: (visible: boolean) => void;
   chunkController: ChunkedMeshController;
   playground: PlaygroundSpec;
 }
@@ -5090,6 +5108,7 @@ export function buildFrostcrystalIsland(
     }
     return gate;
   };
+  const postCells: number[] = [];
   const walkMap = new WalkMap((x, z) => {
     const gx = Math.floor(x / U);
     const gz = Math.floor(z / U);
@@ -5132,10 +5151,17 @@ export function buildFrostcrystalIsland(
     // Floor decals (launch pads, piano keys, cookies...) are stood ON, one 0.25u course up.
     const base = G(y);
     const lift = ctx.inlay.has(cellKey(gx, base, gz)) ? 1 : 0;
-    for (let dy = lift; dy < 8; dy++) if (vb.hasCell(gx, base + dy, gz)) return -999;
-    for (const [dx, dz] of NB4) if (vb.hasCell(gx + dx, base + 5, gz + dz)) return -999;
+    let solid = false;
+    for (let dy = lift; dy < 8 && !solid; dy++) solid = vb.hasCell(gx, base + dy, gz);
+    for (const [dx, dz] of NB4) solid ||= vb.hasCell(gx + dx, base + 5, gz + dz);
+    if (solid) {
+      const cell = walkCellIndex(x, z);
+      if (!ctx.posts.has(cell)) return -999;
+      postCells.push(cell);
+    }
     return y + lift * U;
   }, gateAt);
+  walkMap.setObstacle(postCells, true);
 
   // ===== 4a) v5.2 choppable decor: every pine, boulder cluster and snow-bush becomes a tagged prop.
   //       The sampler above never saw their voxels, so the baked floor is the "chopped" ground; each
@@ -5440,7 +5466,9 @@ export function buildFrostcrystalIsland(
   };
 
   const lanterns = makeDecor('lanterns');
-  sculptLanternGarlands(pb);
+  const garlandPosts: number[] = [];
+  let garlandsUp = false;
+  sculptLanternGarlands(pb, garlandPosts);
   lanterns.add(propFrom(pb, { name: 'decor-lanterns-mesh' }));
 
   const auroraArch = makeDecor('aurora_arch');
@@ -5871,6 +5899,11 @@ export function buildFrostcrystalIsland(
     toys,
     patrolGraph,
     walkMap,
+    setGarlandPosts(visible) {
+      if (visible === garlandsUp) return;
+      garlandsUp = visible;
+      walkMap.setObstacle(garlandPosts, visible);
+    },
     chunkController: built.chunkController!,
     walkHeightAt,
     cascades,

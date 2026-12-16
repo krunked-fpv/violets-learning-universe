@@ -66,8 +66,9 @@ export class WalkMap {
   private floor = new Float32Array(COUNT);
   /** Un-eroded sampled heights. Kept so choppable props can clear and restore their cells live. */
   private raw: Float32Array;
-  /** v5.2: obstacle overlay (choppable tree trunks, rocks, snow-bushes) counted per raw cell. */
+  /** Slideable scenery only. Companions read this map but never occupy collision cells. */
   private blocked = new Uint8Array(COUNT);
+  private pockets = new Set<number>();
   private span = new Uint8Array(COUNT);
   private deck = new Map<number, PlacedBlock[]>();
   private zoneGrid = new Map<number, PlayZone[]>();
@@ -119,22 +120,44 @@ export class WalkMap {
       this.refloor(i);
       for (let k = 0; k < 8; k++) this.refloor(i + RING[k]);
     }
+    // The eroded ring can leave a one-cell notch between a trunk and
+    // another prop or wall. Round off its entrance, and reopen it on chop.
+    // Read the unrounded floor so the correction never cascades down a path.
+    for (const i of cells) {
+      if (i < 0 || i >= COUNT) continue;
+      for (let dz = -2; dz <= 2; dz++) for (let dx = -2; dx <= 2; dx++) {
+        const n = i + dz * WIDTH + dx;
+        if (n < 0 || n >= COUNT) continue;
+        this.pockets.delete(n);
+        if (this.floor[n] === VOID) continue;
+        let exits = 0, nearProp = false;
+        for (let k = 0; k < 4; k++) {
+          const j = n + RING[k];
+          if (Math.abs(this.floor[n] - this.floor[j]) <= 1) exits++;
+          else nearProp ||= this.propAtOrAdjacent(j);
+        }
+        if (nearProp && exits < 2) this.pockets.add(n);
+      }
+    }
     this.revision++;
   }
 
-  /** True while a choppable prop stands on the walk cell under (x, z). */
+  /** True while a slideable prop stands on the walk cell under (x, z). */
   obstacleAt(x: number, z: number): boolean {
     const i = index(x, z);
     return i >= 0 && this.blocked[i] > 0;
   }
 
   /**
-   * True when (x, z) is refused because of a choppable prop: its own cell or the body-radius ring
+   * True when (x, z) is refused because of a slender post or choppable prop: its cell or the body-radius ring
    * round it. Walls, fences, placed blocks and the void never count, so they stay dead stops.
    */
   obstacleNear(x: number, z: number): boolean {
     const i = index(x, z);
-    if (i < 0) return false;
+    return i >= 0 && (this.pockets.has(i) || this.propAtOrAdjacent(i));
+  }
+
+  private propAtOrAdjacent(i: number): boolean {
     if (this.blocked[i]) return true;
     for (let k = 0; k < 8; k++) if (this.blocked[i + RING[k]]) return true;
     return false;
@@ -172,13 +195,34 @@ export class WalkMap {
   terrainHeight(x: number, z: number): number {
     const i = index(x, z);
     if (i < 0 || (this.span[i] && (this.span[i] & this.lockedBits()))) return VOID;
-    return this.floor[i];
+    return this.pockets.has(i) ? VOID : this.floor[i];
+  }
+
+  /** Only queried on a one-way leap. Allow open lower ledges, but reject small
+   * basins surrounded by cliffs, locked gates or props. Use cardinal steps just
+   * like the walker, so a diagonal crack doesn't count as an exit. */
+  hasLandingRoom(x: number, z: number): boolean {
+    const start = index(x, z);
+    if (start < 0 || this.terrainHeight(x, z) === VOID) return false;
+    const seen = new Set([start]);
+    for (const i of seen) {
+      for (let k = 0; k < 4; k++) {
+        const n = i + RING[k];
+        if (seen.has(n)) continue;
+        const h = this.terrainHeight(xAt(n), zAt(n));
+        if (h === VOID || Math.abs(h - this.floor[i]) > 1) continue;
+        seen.add(n);
+        // 64 half-unit cells = 16 square units of connected, reversible footing.
+        if (seen.size >= 64) return true;
+      }
+    }
+    return false;
   }
 
   /** Floor height ignoring every Bridge Gate (seats props on biomes that are still sealed). */
   baseHeight(x: number, z: number): number {
     const i = index(x, z);
-    return i < 0 ? VOID : this.floor[i];
+    return i < 0 || this.pockets.has(i) ? VOID : this.floor[i];
   }
 
   /**
@@ -226,7 +270,7 @@ export class WalkMap {
     let walkableCells = 0;
     const locked = this.lockedBits();
     for (let i = 0; i < COUNT; i++) {
-      if (this.floor[i] === VOID) continue;
+      if (this.floor[i] === VOID || this.pockets.has(i)) continue;
       if (!includeLockedSpans && this.span[i] && (this.span[i] & locked)) continue;
       const x = xAt(i);
       const z = zAt(i);
@@ -375,7 +419,7 @@ export function companionTarget(w: Walker): Vector3 {
   const p = w.position;
   // Stand just off the heel on wide ground. Tuck in single-file on narrow spans.
   const s = Math.sin(w.heading), c = Math.cos(w.heading);
-  for (const side of [0.95,-0.95,0]) {
+  for (const side of [1.65, -1.65, 0.95, -0.95, 0]) {
     const x = p.x - s*0.85 - c*side;
     const z = p.z - c*0.85 + s*side;
     const h = w.map.cross(x,z,p.y,false,0.85,0.11);
@@ -435,6 +479,37 @@ export class Walker {
   private slideTime = 0;
   /** True on ticks where the slide-around deflection carried her past a trunk or corner. */
   sliding = false;
+  stuck = false;
+  private heldSeconds = 0;
+  private anchorX = 0;
+  private anchorZ = 0;
+
+  interruptInput(): void {
+    this.heldSeconds = 0;
+  }
+
+  private trackProgress(dt: number, held: boolean, x: number, z: number): void {
+    if (!held && !this.stuck) {
+      this.interruptInput();
+      return;
+    }
+    if (!this.stuck && !this.heldSeconds) {
+      this.anchorX = x;
+      this.anchorZ = z;
+    }
+    const distance = Math.hypot(this.position.x - this.anchorX, this.position.z - this.anchorZ);
+    if (this.stuck) {
+      if (distance >= 0.4) this.stuck = false;
+      return;
+    }
+    this.heldSeconds = distance < 0.05 ? this.heldSeconds + dt : 0;
+    if (this.heldSeconds >= 3 - 1e-9) {
+      this.stuck = true;
+      this.heldSeconds = 0;
+      this.anchorX = this.position.x;
+      this.anchorZ = this.position.z;
+    }
+  }
 
   /** Current horizontal speed multiplier from ice skating and sky-ring boosts (1 = none). */
   get speedScale(): number {
@@ -456,6 +531,9 @@ export class Walker {
     this.gliding = this.wasGliding = this.bouncing = this.skating = this.aloft = false;
     this.bumpTime = this.boostTime = 0;
     this.slideSide = this.slideTime = 0;
+    this.stuck = this.sliding = this.justLanded = this.landedFromGlide = false;
+    this.heldSeconds = this.gateBump = 0;
+    this.events.length = 0;
     this.lastRing = '';
     this.zonePrev.length = 0;
     this.contact = undefined;
@@ -467,7 +545,8 @@ export class Walker {
     const terrain = this.map.terrainHeight(x, z);
     // Natural terraces keep the original maximum rise even at the apex of a leap.
     if (terrain === VOID || terrain > p.y + 1) return VOID;
-    if (!this.lift && this.map.terrainHeight(p.x, p.z) > terrain + 1) return VOID;
+    if (this.map.terrainHeight(p.x, p.z) > terrain + 1 &&
+        (!this.lift || !this.map.hasLandingRoom(x, z))) return VOID;
     return this.map.cross(x, z, feet, this.lift > EPS);
   }
 
@@ -481,7 +560,7 @@ export class Walker {
     const sides = this.slideSide ? [this.slideSide, -this.slideSide] : lateral < 0 ? [-1, 1] : [1, -1];
     let best = 0, bestD = Infinity;
     for (const s of sides) {
-      for (let d = 0.25; d <= 1.75; d += 0.25) {
+      for (let d = 0.25; d <= 2.5; d += 0.25) {
         const lx = axis === 'z' ? p.x + s * d : p.x;
         const lz = axis === 'x' ? p.z + s * d : p.z;
         if (this.probe(lx, lz, feet) === VOID) break;
@@ -497,18 +576,32 @@ export class Walker {
     return best;
   }
 
-  unstick(): void {
-    const p = this.position;
-    const feet = p.y + this.lift;
-    if (this.map.height(p.x,p.z) === VOID) this.relocate(this.spawn);
-    else if (this.map.ceiling(p.x,p.z,feet) < feet + BODY - EPS) {
-      this.relocate(new Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z + 5));
-      p.y = this.map.height(p.x,p.z);
-      if (this.map.ceiling(p.x,p.z,p.y) < p.y + BODY || p.y === VOID) this.relocate(this.spawn);
-    }
+  home(): void {
+    const pad = this.spawn.clone();
+    pad.y = this.map.height(pad.x, pad.z);
+    this.relocate(pad);
+    this.heading = Math.PI;
+    this.onHome?.();
   }
 
-  constructor(readonly map: WalkMap, readonly spawn: Vector3) {
+  unstick(): boolean {
+    const p = this.position;
+    const feet = p.y + this.lift;
+    const floor = this.map.terrainHeight(p.x, p.z);
+    if (!Number.isFinite(feet) || !Number.isFinite(floor) || floor === VOID || feet < floor - EPS) {
+      this.home();
+      return true;
+    }
+    if (this.map.ceiling(p.x,p.z,feet) < feet + BODY - EPS) {
+      this.relocate(new Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z + 5));
+      p.y = this.map.height(p.x,p.z);
+      if (this.map.ceiling(p.x,p.z,p.y) < p.y + BODY || p.y === VOID) this.home();
+      return true;
+    }
+    return false;
+  }
+
+  constructor(readonly map: WalkMap, readonly spawn: Vector3, private readonly onHome?: () => void) {
     this.position = spawn.clone();
   }
 
@@ -523,11 +616,11 @@ export class Walker {
   }
 
   jump(): void {
-    this.unstick();
+    if (this.unstick()) return;
     if (!this.lift && !this.velocity) this.velocity = 6.8;
   }
 
-  step(dt: number, dx: number, dz: number, glide: boolean): PlacedBlock | undefined {
+  step(dt: number, dx: number, dz: number, glide: boolean, inputDt = dt): PlacedBlock | undefined {
     const p = this.position;
     this.justLanded = false;
     this.landedFromGlide = false;
@@ -535,7 +628,8 @@ export class Walker {
     this.events.length = 0;
     this.sliding = false;
     if (this.slideTime > 0 && (this.slideTime -= dt) <= 0) this.slideSide = 0;
-    this.unstick();
+    if (this.unstick()) return;
+    const held = !!(dx || dz), startX = p.x, startZ = p.z;
     // A sealed Bridge Gate's wind barrier gently carries her back the way she came for a moment
     const bumped = this.bumpTime > 0;
     if (bumped) {
@@ -581,9 +675,11 @@ export class Walker {
           if (h === VOID) {
             // Real ground behind a sealed gate (walking, jumping or gliding): the barrier answers
             if (!gate && this.map.terrainHeight(x,z) === VOID) gate = this.map.lockedGateAt(x,z);
-            if (!stuck || Math.abs(delta) > Math.abs((stuck === 'x' ? dx : dz) / len * stride)) {
+            const prop = this.map.obstacleNear(x, z);
+            if (!stuck || (prop && !soft) || (prop === soft &&
+                Math.abs(delta) > Math.abs((stuck === 'x' ? dx : dz) / len * stride))) {
               stuck = axis;
-              soft = this.map.obstacleNear(x, z);
+              soft = prop;
             }
             continue;
           }
@@ -623,7 +719,8 @@ export class Walker {
       this.bumpZ = -dz / len;
       if (!this.lift && !this.velocity) this.velocity = 2.4;
     }
-    if (ground === VOID) { this.relocate(this.spawn); return; }
+    if (ground === VOID) { this.home(); return; }
+    this.trackProgress(inputDt, held, startX, startZ);
     p.y = ground;
     this.lift = Math.max(0,feet-ground);
     const grav = glideNow && this.velocity <= 1.2 ? GLIDE_GRAVITY : NORMAL_GRAVITY;

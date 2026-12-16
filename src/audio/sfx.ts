@@ -221,6 +221,11 @@ class SfxEngine {
     this.noise(0.012, { peak: 0.018, filter: 'bandpass', freq: 3000, q: 2, wet: 0 });
   }
 
+  public playHomeWarp(): void {
+    [783.99, 1046.5, 1568].forEach((hz, i) =>
+      this.bell(hz, 0.65, 0.032, i * 0.075, XYLO_PARTIALS, 0.48));
+  }
+
   public playSparkle(): void {
     const notes = [1046.5, 1318.5, 1568.0];
     notes.forEach((n, i) => this.bell(n, 0.55, 0.06, i * 0.06));

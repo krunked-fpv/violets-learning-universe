@@ -908,6 +908,11 @@ export class PetZoomies {
     return this.left > 0;
   }
 
+  /** A warp invalidates the old orbit centre immediately. */
+  stop(): void {
+    this.left = 0;
+  }
+
   /** Circle `around` a point (Violet, when she is close) or around Pip's own spot. */
   start(pet: VoxelPetInstance, around?: THREE.Vector3): void {
     if (pet.id !== 'pip') return;

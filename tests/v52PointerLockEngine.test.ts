@@ -2,6 +2,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INTERIOR_ZONES, type FrostcrystalIslandSpec } from '../src/world/frostcrystalIsland';
 import { CHOP_REGROW_SECONDS, type ChopProp, type Harvest } from '../src/world/harvest';
 import { INTERIOR_PROP_REACH, insideInterior, type InteriorZone } from '../src/world/livingWorld';
+import { TopHudController } from '../src/ui/TopHud';
+import { createDefaultState } from '../src/state/storage';
+import { CARTRIDGE_2026_12_14 } from '../src/weeks/2026-12-14';
+import type { VoxelPetInstance } from '../src/world/voxelPets';
 import type { Walker } from '../src/world/violetWalk';
 
 let sceneBatches = 0;
@@ -76,6 +80,8 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
   let host: HTMLDivElement;
   let hudButton: HTMLButtonElement;
   let engine: VoxelEngine;
+  let hud: TopHudController | undefined;
+  const chime = vi.fn();
   let clockMs = 1000;
   let rafQueue: FrameRequestCallback[] = [];
   let lockElement: Element | null = null;
@@ -90,6 +96,8 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
 
   interface Priv {
     walker: Walker;
+    pets: VoxelPetInstance[];
+    updateWalk(dt: number, nowMs: number): void;
     island: Island;
     zoom: number;
     yaw: number;
@@ -137,9 +145,10 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
     lockElement = null;
     document.dispatchEvent(new Event('pointerlockchange'));
   };
-  const sync = (done: number[], crowned = false): void => {
+  const sync = (done: number[], crowned = false, activePetId = 'pip'): void => {
     engine.syncProgress({
       completedArenas: done,
+      activePetId,
       unlockedPets: crowned ? ['pip', 'mochi', 'luna', 'waddles', 'clover', 'sparkle'] : ['pip'],
       unlockedDecor: crowned ? ['lanterns', 'aurora_arch', 'wishing_fountain', 'snowman_trio'] : [],
       readyCheckDone: true,
@@ -195,6 +204,9 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
     engine = new VoxelEngine(
       host,
       {
+        onGear: () => hud?.render(),
+        onHome: chime,
+        onStuck: stuck => hud?.setStuck(stuck),
         onSelectLandmark: (arenaIndex) => {
           selected.push(arenaIndex);
         },
@@ -917,4 +929,174 @@ describe('v5.2 — live engine: 1st-person pointer lock, choppable trees, six wa
         `instances=${t3p.instanceCount} | choppables=${look().choppables}`,
     );
   }, 30_000);
+
+  describe('Home in the crowned Ultra scene', () => {
+    const topBarEl = document.createElement('header');
+    const home = () => topBarEl.querySelector<HTMLButtonElement>('[data-action="home"]')!;
+    const hint = () => topBarEl.querySelector<HTMLElement>('.home-stuck-hint')!;
+    const mochi = () => priv().pets.find(p => p.id === 'mochi')!;
+
+    beforeAll(() => {
+      document.body.appendChild(topBarEl);
+      sync([1, 2, 3, 4, 5], true, 'mochi');
+      hud = new TopHudController({
+        topBarEl, dockEl: document.createElement('div'), bannerEl: document.createElement('div'),
+      }, {
+        getCartridge: () => CARTRIDGE_2026_12_14,
+        getState: () => createDefaultState(),
+        getGear: () => engine.getTelemetry().gear,
+        getBuildState: () => ({
+          active: engine.isBuildMode(), selectedSlot: 0, tool: 'place', canUndo: false, placedCount: 0,
+        }),
+        onHome: () => engine.warpHome(),
+        onToggleSky: vi.fn(), onToggleSfx: vi.fn(), onOpenQuests: vi.fn(), onToggleBuild: vi.fn(),
+        onSelectBuildSlot: vi.fn(), onSetBuildTool: vi.fn(), onUndoBuild: vi.fn(), onClearBuild: vi.fn(),
+        onOpenShop: vi.fn(), onOpenChapters: vi.fn(), onOpenSettings: vi.fn(),
+      });
+      step(3);
+    });
+
+    afterAll(() => {
+      hud?.destroy();
+      topBarEl.remove();
+    });
+
+    const checkLanding = () => {
+      const { walker: w, island } = priv();
+      const pad = island.anchors.spawn;
+      const y = w.map.height(pad.x, pad.z);
+      expect(y).toBeGreaterThan(VOID_Y);
+      expect(w.position.toArray()).toEqual([pad.x, y, pad.z]);
+      expect(w.heading).toBe(Math.PI);
+      expect(w).toMatchObject({ velocity: 0, lift: 0, wingOpen: 0, gliding: false, moving: false,
+        justLanded: false, landedFromGlide: false, boostTime: 0, skating: false, stuck: false });
+      const pet = mochi().root.position;
+      expect(pet.y).toBe(w.map.height(pet.x, pet.z));
+      expect(Math.abs(pet.x - w.position.x)).toBeGreaterThan(1.5);
+      expect(pet.distanceTo(w.position)).toBeLessThan(2);
+      // The unlocked garden lanterns must never obscure the Home chase camera.
+      for (let d = 0; d <= 7; d += 0.25) expect(w.map.obstacleNear(pad.x, pad.z + d)).toBe(false);
+      expect(engine.getTelemetry()).toMatchObject({ gear: 'explore-3p', pointerLocked: false });
+      expect(priv().yaw).toBe(0);
+      expect(priv().camera.position.z).toBeGreaterThan(pad.z);
+      expect(hint().hidden).toBe(true);
+    };
+
+    it.each(['button', 'H'])('%s releases lock, cancels flight and click route, and seats Mochi beside Violet', trigger => {
+      const { walker: w, island } = priv();
+      const before = sceneBatches;
+      pointer('pointerdown', 100, 100, 'mouse', hudButton);
+      key('v');
+      expect(lockElement).toBe(canvas());
+      expect(home().title).toBe('Stuck? Warp to Sanctuary Plaza (H)');
+      expect(home().getAttribute('aria-label')).toBe(home().title);
+      w.relocate(island.anchors.spawn.clone().add(new THREE.Vector3(1, 0, 0)));
+      mochi().root.position.copy(w.position);
+      expect(w.walkTo(island.anchors.spawn)).toBe(true);
+      Object.assign(w, { velocity: -1, lift: 2, wingOpen: 1, gliding: true, boostTime: 1, skating: true });
+      exitLock.mockClear();
+      chime.mockClear();
+      if (trigger === 'button') home().click();
+      else key('H');
+      expect(exitLock).toHaveBeenCalledOnce();
+      expect(chime).toHaveBeenCalledOnce();
+      checkLanding();
+      step(10);
+      checkLanding();
+      expect(sceneBatches).toBe(before);
+      expect(sceneBatches).toBeLessThanOrEqual(80);
+    });
+
+    it('leaves typing, Focus Arenas and modal overlays alone', () => {
+      chime.mockClear();
+      for (const tag of ['input', 'textarea']) {
+        const field = document.createElement(tag);
+        document.body.appendChild(field);
+        field.focus();
+        const event = new KeyboardEvent('keydown', { key: 'h', bubbles: true, cancelable: true });
+        field.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(false);
+        key('h');
+        field.remove();
+      }
+      engine.setFocusMode(true);
+      key('h');
+      engine.setFocusMode(false);
+      const backdrop = document.createElement('div');
+      backdrop.id = 'overlay-backdrop';
+      document.body.appendChild(backdrop);
+      key('h');
+      backdrop.remove();
+      engine.setOverlayPaused(true);
+      key('h');
+      home().click();
+      engine.setOverlayPaused(false);
+      expect(chime).not.toHaveBeenCalled();
+    });
+
+    it('cancels the Build overview camera glide and retains the build tools', () => {
+      engine.setBuildMode(true);
+      expect(home()).toBeTruthy();
+      home().click();
+      step(60);
+      checkLanding();
+      expect(engine.isBuildMode()).toBe(true);
+      engine.setBuildMode(false);
+    });
+
+    it('recovers below the terrain and outside the map without a false landing or stale pet route', () => {
+      const w = priv().walker;
+      chime.mockClear();
+      w.position.y -= 0.2;
+      step(2);
+      checkLanding();
+      w.position.set(400, -500, 400);
+      step(2);
+      checkLanding();
+      expect(chime).toHaveBeenCalledTimes(2);
+    });
+
+    it('pulses at 3s of held wall input, survives a HUD refresh and clears on Home', () => {
+      const p = priv(), w = p.walker;
+      const zone = INTERIOR_ZONES[4];
+      const x = zone.minX + 2, z = zone.minZ - 3;
+      w.relocate(new THREE.Vector3(x, w.map.height(x, z), z));
+      p.yaw = 0;
+      for (let i = 0; i < 60; i++) w.step(1 / 60, 0, 1, false);
+      step(1);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+      step(29, 100);
+      expect(hint().hidden).toBe(true);
+      step(1, 100);
+      expect(home().classList.contains('home-stuck-pulse')).toBe(true);
+      hud!.render();
+      expect(hint().hidden).toBe(false);
+      expect(hint().textContent).toBe('Stuck? Tap Home!');
+      home().click();
+      step(2);
+      checkLanding();
+      expect(home().classList.contains('home-stuck-pulse')).toBe(false);
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowDown' }));
+    });
+
+    it('walks and jumps through stationary Mochi along a narrow wall without collision', () => {
+      const p = priv(), w = p.walker;
+      // Park the real active pet on the approach to the pine/bush corner.
+      const x = 24.75, z = -2.8;
+      w.relocate(new THREE.Vector3(x - 1, w.map.height(x - 1, z), z));
+      expect(w.map.height(x, z - 0.5)).toBeLessThan(VOID_Y);
+      mochi().root.position.set(x, w.position.y, z);
+      p.yaw = 0;
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd' }));
+      // Run the engine's walk tick alone so pet follow cannot move Mochi out of the way.
+      for (let i = 0; i < 13; i++) p.updateWalk(1 / 60, clockMs += 1000 / 60);
+      expect(w.position.distanceTo(mochi().root.position)).toBeLessThan(0.02);
+      w.jump();
+      for (let i = 0; i < 15; i++) p.updateWalk(1 / 60, clockMs += 1000 / 60);
+      window.dispatchEvent(new KeyboardEvent('keyup', { key: 'd' }));
+      expect(w.position.x).toBeGreaterThan(x + 1);
+      expect(w.lift).toBeGreaterThan(1);
+      home().click();
+    });
+  });
 });

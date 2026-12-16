@@ -147,6 +147,8 @@ export interface VoxelEngineCallbacks {
   /** The final hit shattered a Sky-Crate: bank the reward + unlock the next Wardrobe cosmetic */
   onSmashCrate?: (arena: number) => void;
   onGear?: (gear: CameraGear) => void;
+  onHome?: () => void;
+  onStuck?: (stuck: boolean) => void;
   onFootstep?: (type: PlacedBlock['type'], pitch: number) => void;
   onPickaxe?: (hit: number) => void;
   onCollect?: (loot: Harvest) => void;
@@ -1666,6 +1668,8 @@ export class VoxelEngine {
   private totalChunks = 0;
   private visibleChunks = 0;
   private wasGliding = false;
+  private lastWalkMs?: number;
+  private stuckShown = false;
   private completedArenas = new Set<number>();
   private unlockedPets = new Set<string>(['pip']);
   private unlockedDecor = new Set<string>();
@@ -2826,6 +2830,7 @@ export class VoxelEngine {
     this.touchWalk = undefined;
     this.prompt?.remove();
     this.prompt = undefined;
+    this.showStuck(false);
     this.walker = undefined;
     this.characters = undefined;
     this.onLanded = undefined;
@@ -3088,7 +3093,7 @@ export class VoxelEngine {
       scene.add(pet.root);
       return pet;
     });
-    this.walker = new Walker(island.walkMap, island.anchors.spawn);
+    this.walker = new Walker(island.walkMap, island.anchors.spawn, () => this.finishHomeWarp());
     this.yaw = -0.60;
     this.pitch = -0.20;
     this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
@@ -3099,6 +3104,7 @@ export class VoxelEngine {
     if (activePet) {
       activePet.root.position.copy(companionTarget(this.walker));
       activePet.root.rotation.y = this.walker.heading;
+      this.petDestination = activePet.id + '-follow';
     }
     this.characters = new CharacterBatch(this.pets);
     this.addFx(scene, this.characters.mesh);
@@ -4653,6 +4659,7 @@ export class VoxelEngine {
     this.applyProgression();
 
     // Show unlocked Sanctuary Decorations
+    this.island.setGarlandPosts(this.unlockedDecor.has('lanterns'));
     for (const [decorId, grp] of Object.entries(this.island.decorGroups)) {
       grp.visible = this.unlockedDecor.has(decorId);
     }
@@ -4671,6 +4678,8 @@ export class VoxelEngine {
   // INPUT: pointer taps, normalized wheel zoom, laptop keyboard shortcuts
   // =========================================================================
   private clearInput = (): void => {
+    this.lastWalkMs = undefined;
+    this.walker?.interruptInput();
     this.keys.clear();
     this.drag = undefined;
   };
@@ -4681,6 +4690,62 @@ export class VoxelEngine {
 
   public get inFlight(): boolean {
     return !!this.ignition || this.gear.startsWith('swoop') && !!this.camLerpPos;
+  }
+
+  public warpHome(): void {
+    if (this.disposed || this.focusModeHidden || this.loop.isPaused() || this.inFlight ||
+        this.isCelebrating() || (!this.exploring && this.gear !== 'build')) return;
+    this.walker?.home();
+  }
+
+  private showStuck(stuck: boolean): void {
+    if (stuck === this.stuckShown) return;
+    this.stuckShown = stuck;
+    this.callbacks.onStuck?.(stuck);
+  }
+
+  /** Manual Home and automatic floor recovery share the entire landing. */
+  private finishHomeWarp(): void {
+    const w = this.walker!;
+    this.clearInput();
+    this.showStuck(false);
+    this.wasGliding = false;
+    this.interact = undefined;
+    if (this.prompt) this.prompt.hidden = true;
+    if (this.interiorZone) this.callbacks.onInterior?.(null);
+    this.interiorZone = this.interiorCamZone = null;
+    this.interiorBlend = 0;
+    this.yaw = 0;
+    this.pitch = 0.12;
+    this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
+    // Walk inside Build, retaining the player's palette and plan.
+    if (this.gear === 'explore-3p') this.releasePointerLock();
+    else this.setGear('explore-3p'); // also releases pointer lock
+
+    this.petRoute = [];
+    this.petLift = 0;
+    const pet = this.pets.find(p => p.id === (this.rewards.activePetId ?? 'pip'));
+    if (pet) {
+      this.bedVisit.wake(pet);
+      if (pet.id === 'pip') this.zoomies.stop();
+      pet.root.position.copy(companionTarget(w));
+      pet.heading = pet.root.rotation.y = w.heading;
+      pet.root.scale.setScalar(pet.baseScale);
+      pet.bodyPivot.position.y = 0;
+      this.petDestination = pet.id + '-follow';
+    }
+
+    // Start just inside the new chase pose and ease back locally. Never fly
+    // the camera through terrain between the pocket and the Plaza.
+    const { pos, target } = this.walkPose(false);
+    this.camLerpPos = this.camLerpTarget = this.zoomTargetGoal = null;
+    this.zoomGoal = null;
+    this.onLanded = undefined;
+    this.camera!.position.copy(pos).lerp(target, 0.12);
+    this.controls!.target.copy(target);
+    this.camera!.lookAt(target);
+    this.updateChunkCulling();
+    this.callbacks.onHome?.();
   }
 
   public toggleExplore(): void {
@@ -4833,14 +4898,18 @@ export class VoxelEngine {
     return { pos, target };
   }
 
-  private updateWalk(dt: number): void {
+  private updateWalk(dt: number, nowMs: number): void {
     const w = this.walker;
     if (!w || !this.exploring || this.loop.isPaused()) return;
     const down = (a: string,b: string) => Number(this.keys.has(a) || this.keys.has(b));
     const x = down('d','arrowright') - down('a','arrowleft');
     const z = down('s','arrowdown') - down('w','arrowup');
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
-    const hit = w.step(dt, x*c+z*s, z*c-x*s, this.keys.has(' '));
+    // Physics dt is capped at 50ms. Count real held time even on slower tablets.
+    const inputDt = this.lastWalkMs === undefined ? dt : Math.max(0, (nowMs - this.lastWalkMs) / 1000);
+    this.lastWalkMs = nowMs;
+    const hit = w.step(dt, x*c+z*s, z*c-x*s, this.keys.has(' '), inputDt);
+    this.showStuck(w.stuck);
     if (w.gateBump) this.bumpBridgeGate(w.gateBump);
     for (const zone of w.events) this.playZone(zone);
     if (w.skating && w.moving) this.skateSparkle(dt);
@@ -5940,6 +6009,10 @@ export class VoxelEngine {
     if (e.ctrlKey || e.metaKey) return;
 
     if (this.inFlight || this.isCelebrating() || this.loop.isPaused()) return;
+    if (key === 'h' && !e.isComposing && !isTypingTarget(document.activeElement)) {
+      this.warpHome();
+      return;
+    }
     if (key === 'm') { this.toggleExplore(); return; }
     if (key === 'v') { this.togglePerspective(); return; }
     if (this.exploring) {
@@ -6599,7 +6672,7 @@ export class VoxelEngine {
     const elapsed = this.elapsed;
     voxelSharedUniforms.uTime.value = elapsed;
 
-    this.updateWalk(dt);
+    this.updateWalk(dt, nowMs);
     if (this.camLerpPos && this.camLerpTarget) {
       const p = THREE.MathUtils.clamp((nowMs - this.flightStart) / this.flightDuration, 0, 1);
       const t = p < 0.5 ? 4 * p ** 3 : 1 - 4 * (1 - p) ** 3;

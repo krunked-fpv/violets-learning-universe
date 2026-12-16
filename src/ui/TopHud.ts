@@ -25,6 +25,7 @@ export interface TopHudCallbacks {
   };
   getGear?: () => CameraGear | null;
   onExplore?: () => void;
+  onHome?: () => void;
   onPerspective?: () => void;
   onToggleSky: () => void;
   onToggleSfx: () => void;
@@ -54,6 +55,7 @@ export class TopHudController {
   private dockEl: HTMLElement;
   private bannerEl: HTMLElement;
   private cb: TopHudCallbacks;
+  private stuck = false;
   private clearArmed = false;
   private clearArmTimer: number | null = null;
 
@@ -70,6 +72,13 @@ export class TopHudController {
     this.bannerEl = elements.bannerEl;
     this.cb = cb;
     this.render();
+  }
+
+  public setStuck(stuck: boolean): void {
+    this.stuck = stuck;
+    this.topBarEl.querySelector('.home-warp-btn')?.classList.toggle('home-stuck-pulse', stuck);
+    const hint = this.topBarEl.querySelector<HTMLElement>('.home-stuck-hint');
+    if (hint) hint.hidden = !stuck;
   }
 
   public render(): void {
@@ -115,6 +124,18 @@ export class TopHudController {
           <span class="tabular-num num-mono">${stars}/5</span>
         </div>
         <span class="capsule-divider" aria-hidden="true"></span>
+        ${explore || gear === 'build' ? `<div class="home-control">
+          <button type="button" class="home-warp-btn" data-action="home"
+            title="Stuck? Warp to Sanctuary Plaza (H)" aria-label="Stuck? Warp to Sanctuary Plaza (H)">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12 11 4l9 8M4.5 10v10h5v-6h3v6h5V10"/>
+              <path d="m20 1 1 3 3 1-3 1-1 3-1-3-3-1 3-1Z" fill="#ffe397" stroke="none"/>
+            </svg>
+            Home
+          </button>
+          <span class="home-stuck-hint" role="status" hidden>Stuck? Tap Home!</span>
+        </div>` : ''}
         <button
           type="button"
           class="capsule-icon-btn"
@@ -279,12 +300,14 @@ export class TopHudController {
       `;
     }
 
+    this.setStuck(this.stuck);
     this.wireEvents();
     restoreFocusSelector(this.topBarEl, topFocus);
     restoreFocusSelector(this.dockEl, dockFocus);
   }
 
   private wireEvents(): void {
+    this.topBarEl.querySelector('[data-action="home"]')?.addEventListener('click', () => this.cb.onHome?.());
     this.topBarEl.querySelector('[data-action="open-chapters"]')?.addEventListener('click', () => {
       sfx.playTap();
       this.cb.onOpenChapters();

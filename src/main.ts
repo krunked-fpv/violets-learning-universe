@@ -815,6 +815,8 @@ function bootUniverse(): void {
   const engine = new VoxelEngine(
     canvasHostEl,
     {
+      onHome: () => sfx.playHomeWarp(),
+      onStuck: stuck => hud.setStuck(stuck),
       onGear: (next) => {
         gear = next;
         stageEl.classList.toggle('flying', engine.inFlight || next.startsWith('swoop'));
@@ -996,6 +998,7 @@ function bootUniverse(): void {
       getCartridge: () => cartridge,
       getState: () => state,
       getGear: () => engine.getTelemetry().tier === '2d-safe' ? null : gear,
+      onHome: () => engine.warpHome(),
       onExplore: () => engine.toggleExplore(),
       onPerspective: () => engine.togglePerspective(),
       getBuildState: () => ({

@@ -7,7 +7,7 @@ import {
 } from '../src/world/frostcrystalIsland';
 import { CHOP_REGROW_SECONDS, HarvestField, type ChopProp } from '../src/world/harvest';
 import { clampCameraToInterior, insideInterior, interiorAt, type InteriorZone } from '../src/world/livingWorld';
-import { Walker } from '../src/world/violetWalk';
+import { Walker, WalkMap } from '../src/world/violetWalk';
 import type { ChoppableSpec } from '../src/world/voxelBuilder';
 
 const VOID_Y = -100;
@@ -211,6 +211,79 @@ describe('v5.2 — wall-slide and choppable decorative props', () => {
       }
     }
     expect(lowest).toBeGreaterThanOrEqual(2.25 - 1e-6);
+  });
+
+  it('slides past a Frozen Pond lantern, unlocked Plaza post and the Sanctuary bush/pine notch', () => {
+    const pass = (map: WalkMap, x: number, z: number, dx: number, frames: number) => {
+      const w = new Walker(map, new THREE.Vector3(x, map.height(x, z), z));
+      expect(w.position.y).toBeGreaterThan(VOID_Y);
+      let slides = 0, stalled = 0;
+      for (let i = 0; i < frames; i++) {
+        w.step(1 / 60, dx, -1, false);
+        if (w.sliding) slides++;
+        if (!w.moving) stalled++;
+      }
+      expect(slides).toBeGreaterThan(0);
+      expect(stalled).toBe(0);
+      expect(w.position.z).toBeLessThan(z - 3.4);
+    };
+    for (const world of [island, cozy]) {
+      const map = world.walkMap;
+      const gates = map.solid.slice();
+      try {
+        map.solid.fill(true);
+        expect(map.obstacleAt(-60.75, 57.25)).toBe(true);
+        pass(map, -60.5, 60.25, 0.1, 64);
+        world.setGarlandPosts(true);
+        expect(map.obstacleAt(5.25, 2.25)).toBe(true);
+        pass(map, 5.25, 4.25, 0.1, 64);
+      } finally {
+        world.setGarlandPosts(false);
+        map.solid = gates;
+      }
+      expect(map.obstacleAt(5.25, 2.25)).toBe(false);
+    }
+    const map = island.walkMap;
+    expect(map.height(24.75, -3.25)).toBeLessThan(VOID_Y);
+    pass(map, 24.75, -1.75, 0.07, 88);
+    const bush = island.choppables.find(p => p.kind === 'bush' && p.x === 23.875 && p.z === -4.125)!;
+    map.setObstacle(bush.cells, false);
+    try {
+      expect(map.height(24.75, -3.25)).toBeGreaterThan(VOID_Y);
+    } finally {
+      map.setObstacle(bush.cells, true);
+    }
+  });
+
+  it('refuses an airborne one-way drop into a small pocket below the step limit', () => {
+    const map = new WalkMap((x, z) => x < 0 ? 1.25 : x < 3 && Math.abs(z) < 1.5 ? 0 : -999);
+    const w = new Walker(map, new THREE.Vector3(-1, 1.25, 0));
+    expect(map.height(0.25, 0)).toBe(0);
+    w.jump();
+    for (let i = 0; i < 80; i++) w.step(1 / 60, 1, 0, true);
+    expect(w.position.x).toBeLessThan(0);
+    expect(w.position.y).toBe(1.25);
+  });
+
+  it('counts only continuous held input, latches while idle and clears after 0.4u of progress', () => {
+    const map = new WalkMap(x => x >= 0.5 ? -999 : 0);
+    const w = new Walker(map, new THREE.Vector3(-0.03, 0, 0));
+    const hold = (n: number, dx: number) => {
+      for (let i = 0; i < n; i++) w.step(1 / 60, dx, 0, false);
+    };
+    hold(160, 1);
+    hold(1, 0);
+    hold(179, 1);
+    expect(w.stuck).toBe(false);
+    hold(1, 1);
+    expect(w.stuck).toBe(true);
+    hold(120, 0);
+    hold(5, -1); // 0.383u
+    expect(w.stuck).toBe(true);
+    hold(1, -1);
+    expect(w.stuck).toBe(false);
+    hold(180, -1);
+    expect(w.stuck).toBe(false);
   });
 
   it('slides Violet round a trunk instead of dead-stopping (head-on and diagonal)', () => {

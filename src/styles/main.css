@@ -10088,3 +10088,63 @@ mark.pip-clue-sentence {
     text-wrap: balance;
   }
 }
+
+/* Home warp and stuck hint. Keep the hint out of the capsule's layout. */
+.home-control { position: relative; flex: none; }
+.overlay-open .home-control, .focus-mode .home-control { display: none; }
+.home-warp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid var(--glass-border-strong);
+  border-radius: 999px;
+  background: linear-gradient(150deg, #cbaaff52, #9374f32e);
+  box-shadow: var(--glass-specular);
+  color: var(--text-primary);
+  font-size: 0.88rem;
+  font-weight: 750;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.home-warp-btn:hover, .home-warp-btn:focus-visible { background-color: #c5affe40; }
+.home-stuck-pulse { border-color: #ffe397; }
+.home-stuck-hint {
+  position: absolute;
+  top: calc(100% + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 11px;
+  border: 1px solid #ffe39780;
+  border-radius: 999px;
+  background: var(--glass-bg-strong);
+  color: #ffe397;
+  white-space: nowrap;
+  font-size: 0.8rem;
+  font-weight: 700;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .home-stuck-pulse { animation: home-glow 1.8s ease-in-out infinite; }
+  @keyframes home-glow {
+    50% { box-shadow: var(--glass-specular), 0 0 14px 2px #ffdc8273; }
+  }
+}
+@media (max-width: 1100px) {
+  .top-hud:has(.home-control) :is(.brand-chapter, .capsule-sep) { display: none; }
+}
+@media (max-width: 520px) {
+  .top-hud:has(.home-control) .hud-brand-capsule { width: 44px; }
+  .top-hud:has(.home-control) .hud-center-spacer,
+  .hud-utility-capsule:has(.home-control) .capsule-divider { display: none; }
+  .home-warp-btn { gap: 3px; padding: 0 6px; font-size: 0.8rem; }
+  .home-stuck-hint { left: auto; right: -100px; transform: none; }
+  .hud-utility-capsule:has(.home-control) { padding-left: 4px; }
+  .hud-utility-capsule:has(.home-control) .hud-metric { padding-inline: 2px; gap: 2px; }
+}
+@media (max-width: 380px) {
+  .top-hud:has(.home-control) .hud-brand-capsule { display: none; }
+  .top-hud:has(.home-control) { justify-content: flex-end; }
+}
