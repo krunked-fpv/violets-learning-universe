@@ -36,6 +36,7 @@ export interface ChunkedMeshController {
   applyVisibility(isVisible: (chunk: SpatialChunkMeta) => boolean): ChunkVisibilityResult;
   showAll(): ChunkVisibilityResult;
   getVisibleChunks(): number;
+  isPointVisible(x: number, z: number): boolean;
 }
 
 /**
@@ -1097,6 +1098,11 @@ export class VoxelBuilder {
         return { totalChunks, visibleChunks, visibleInstances, changed: true };
       };
 
+      const isPointVisible = (x: number, z: number): boolean => {
+        const id = chunkKeyToId.get(`${Math.floor(x / chunkSize)},${Math.floor(z / chunkSize)}`);
+        return id !== undefined && lastMask[id] === 1;
+      };
+
       chunkController = {
         chunkSize,
         totalChunks,
@@ -1105,6 +1111,7 @@ export class VoxelBuilder {
         applyVisibility,
         showAll: () => applyVisibility(() => true),
         getVisibleChunks: () => curVisibleChunks,
+        isPointVisible,
       };
     }
 

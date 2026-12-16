@@ -15,8 +15,8 @@ import { isSlotSupported } from './blueprints';
 
 /** Max Ghost Blueprint hologram cubes shown at once (every blueprint has <= 22 slots). */
 export const MAX_HOLOGRAM_SLOTS = 32;
-/** Max automatic station toy blocks materialized inside Pip's Yard (5 stations -> 25 blocks). */
-export const MAX_AUTO_TOY_BLOCKS = 32;
+/** Max automatic station toy blocks materialized inside Pip's Yard (5 stations -> 40 blocks). */
+export const MAX_AUTO_TOY_BLOCKS = 48;
 
 export interface StationYardToySpec {
   readonly arenaIndex: 1 | 2 | 3 | 4 | 5;
@@ -66,7 +66,7 @@ export const STATION_YARD_TOYS: readonly StationYardToySpec[] = [
     id: 'pips-snow-fort-clubhouse',
     label: "Pip's Snow-Fort Clubhouse",
     blocks: [
-      // Base walls in SE garden corner (open west doorway at x = 13, z = 12..13 facing into Pip's Yard)
+      // Base walls in SE garden corner (open 2-cell west doorway at x = 13, z = 12..13 facing into Pip's Yard)
       { x: 13, y: 0, z: 11, type: 'snow_pine', grid: 'meadow' },
       { x: 14, y: 0, z: 11, type: 'crystal_glass', grid: 'meadow' },
       { x: 15, y: 0, z: 11, type: 'snow_pine', grid: 'meadow' },
@@ -75,18 +75,33 @@ export const STATION_YARD_TOYS: readonly StationYardToySpec[] = [
       { x: 13, y: 0, z: 14, type: 'snow_pine', grid: 'meadow' },
       { x: 14, y: 0, z: 14, type: 'crystal_glass', grid: 'meadow' },
       { x: 15, y: 0, z: 14, type: 'snow_pine', grid: 'meadow' },
-      // Second course corners + pillars
+      // Tall corner pillars (y = 1..3) so the roof at y = 4 clears Violet's 1.91u body with 2.0u headroom
       { x: 13, y: 1, z: 11, type: 'amethyst', grid: 'meadow' },
       { x: 15, y: 1, z: 11, type: 'amethyst', grid: 'meadow' },
       { x: 13, y: 1, z: 14, type: 'amethyst', grid: 'meadow' },
       { x: 15, y: 1, z: 14, type: 'amethyst', grid: 'meadow' },
-      // Cozy crystal & rose roof + heart crest + lantern finial
-      { x: 13, y: 2, z: 12, type: 'pink_heart', grid: 'meadow' },
-      { x: 14, y: 2, z: 12, type: 'crystal_glass', grid: 'meadow' },
-      { x: 15, y: 2, z: 12, type: 'rose_glow', grid: 'meadow' },
-      { x: 13, y: 2, z: 13, type: 'rose_glow', grid: 'meadow' },
-      { x: 14, y: 2, z: 13, type: 'crystal_glass', grid: 'meadow' },
-      { x: 14, y: 3, z: 12, type: 'fairy_lantern', grid: 'meadow' },
+      { x: 13, y: 2, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 15, y: 2, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 13, y: 2, z: 14, type: 'snow_pine', grid: 'meadow' },
+      { x: 15, y: 2, z: 14, type: 'snow_pine', grid: 'meadow' },
+      { x: 13, y: 3, z: 11, type: 'amethyst', grid: 'meadow' },
+      { x: 15, y: 3, z: 11, type: 'amethyst', grid: 'meadow' },
+      { x: 13, y: 3, z: 14, type: 'amethyst', grid: 'meadow' },
+      { x: 15, y: 3, z: 14, type: 'amethyst', grid: 'meadow' },
+      // Cozy crystal & rose roof canopy at y = 4 (underside 2.25u above world y=0 -> 2.0u clear above 0.25u deck)
+      { x: 13, y: 4, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 14, y: 4, z: 11, type: 'rose_glow', grid: 'meadow' },
+      { x: 15, y: 4, z: 11, type: 'snow_pine', grid: 'meadow' },
+      { x: 13, y: 4, z: 12, type: 'pink_heart', grid: 'meadow' },
+      { x: 14, y: 4, z: 12, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 4, z: 12, type: 'rose_glow', grid: 'meadow' },
+      { x: 13, y: 4, z: 13, type: 'rose_glow', grid: 'meadow' },
+      { x: 14, y: 4, z: 13, type: 'crystal_glass', grid: 'meadow' },
+      { x: 15, y: 4, z: 13, type: 'pink_heart', grid: 'meadow' },
+      { x: 13, y: 4, z: 14, type: 'snow_pine', grid: 'meadow' },
+      { x: 14, y: 4, z: 14, type: 'rose_glow', grid: 'meadow' },
+      { x: 15, y: 4, z: 14, type: 'snow_pine', grid: 'meadow' },
+      { x: 14, y: 5, z: 12, type: 'fairy_lantern', grid: 'meadow' },
     ],
   },
 ] as const;
@@ -102,19 +117,38 @@ export function buildStationYardToys(completedArenas: readonly number[]): Placed
   return out;
 }
 
-/** Combine user-placed blocks with non-overlapping automatic Pip's Yard station toys. */
+/**
+ * Combine user-placed blocks with automatic Pip's Yard station toys.
+ * Earned station toys always take precedence on their cells so completing a station can never be
+ * silently suppressed in rendering or collision by a previously placed user block.
+ */
 export function mergeYardBlocks(
   userBlocks: readonly PlacedBlock[],
   completedArenas: readonly number[],
 ): PlacedBlock[] {
   const auto = buildStationYardToys(completedArenas);
   if (auto.length === 0) return userBlocks.map((b) => ({ ...b }));
-  const taken = new Set(userBlocks.map((b) => `${b.x},${b.y},${b.z}`));
-  const merged = userBlocks.map((b) => ({ ...b }));
-  for (const block of auto) {
-    if (!taken.has(`${block.x},${block.y},${block.z}`)) merged.push(block);
-  }
+  const toyCells = new Set(auto.map((b) => `${b.x},${b.y},${b.z}`));
+  const merged = userBlocks
+    .filter((b) => !toyCells.has(`${b.x},${b.y},${b.z}`))
+    .map((b) => ({ ...b }));
+  for (const block of auto) merged.push(block);
   return merged;
+}
+
+/** Refund any user-placed blocks displaced by newly unlocked Pip's Yard station toys. */
+export function reclaimToyOccupiedBlocks(state: UniverseState): UniverseState {
+  const auto = buildStationYardToys(state.completedArenas);
+  if (auto.length === 0 || state.placedBlocks.length === 0) return state;
+  const toyCells = new Set(auto.map((b) => `${b.x},${b.y},${b.z}`));
+  const kept = state.placedBlocks.filter((b) => !toyCells.has(`${b.x},${b.y},${b.z}`));
+  const refunded = state.placedBlocks.length - kept.length;
+  if (refunded === 0) return state;
+  return {
+    ...state,
+    placedBlocks: kept,
+    blockInventory: state.blockInventory + refunded,
+  };
 }
 
 /**
@@ -242,9 +276,11 @@ export function placeBuildBlock(
       reason: 'Terrace reached 256 blocks — mine a block first to make room!',
     };
   }
-  const exists = state.placedBlocks.some(
-    (b) => b.x === block.x && b.y === block.y && b.z === block.z,
-  );
+  const exists =
+    state.placedBlocks.some((b) => b.x === block.x && b.y === block.y && b.z === block.z) ||
+    buildStationYardToys(state.completedArenas).some(
+      (b) => b.x === block.x && b.y === block.y && b.z === block.z,
+    );
   if (exists) {
     return { ok: false, state, undoStack: [...undoStack], reason: 'Cell already occupied' };
   }
@@ -319,9 +355,13 @@ export function undoLastBuildAction(
   }
 
   if (last.kind === 'mine') {
-    const occupied = state.placedBlocks.some(
-      (b) => b.x === last.block.x && b.y === last.block.y && b.z === last.block.z,
-    );
+    const occupied =
+      state.placedBlocks.some(
+        (b) => b.x === last.block.x && b.y === last.block.y && b.z === last.block.z,
+      ) ||
+      buildStationYardToys(state.completedArenas).some(
+        (b) => b.x === last.block.x && b.y === last.block.y && b.z === last.block.z,
+      );
     if (occupied || state.blockInventory <= 0) {
       return { ok: false, state, undoStack: nextStack };
     }
@@ -412,9 +452,11 @@ export class BuildTerrace3D {
   private readonly disposables: { dispose: () => void }[] = [];
 
   private blocks: PlacedBlock[] = [];
-  /** Automatic station toy blocks unlocked in Pip's Yard (filtered against user blocks when drawn). */
+  /** User-placed blocks currently drawn (excluding any cells superseded by earned station toys). */
+  private activeUserBlocks: PlacedBlock[] = [];
+  /** Automatic station toy blocks unlocked in Pip's Yard (always take precedence over overlapping user blocks). */
   private autoToyBlocks: PlacedBlock[] = [];
-  /** Filtered auto-toy blocks currently drawn right after user blocks. */
+  /** Automatic station toy blocks currently drawn right after active user blocks. */
   private activeAutoToys: PlacedBlock[] = [];
   /** Active Ghost Blueprint target slots (all of them; filled ones are skipped when drawing). */
   private blueprintSlots: PlacedBlock[] = [];
@@ -792,9 +834,10 @@ export class BuildTerrace3D {
   private rebuildInstances(): void {
     const o = this.tmpObj;
     o.rotation.set(0, 0, 0);
-    const userKeys = new Set(this.blocks.map((b) => `${b.x},${b.y},${b.z}`));
-    this.activeAutoToys = this.autoToyBlocks.filter((b) => !userKeys.has(`${b.x},${b.y},${b.z}`));
-    const solids = [...this.blocks, ...this.activeAutoToys];
+    const toyKeys = new Set(this.autoToyBlocks.map((b) => `${b.x},${b.y},${b.z}`));
+    this.activeUserBlocks = this.blocks.filter((b) => !toyKeys.has(`${b.x},${b.y},${b.z}`));
+    this.activeAutoToys = this.autoToyBlocks.map((b) => ({ ...b }));
+    const solids = [...this.activeUserBlocks, ...this.activeAutoToys];
 
     for (let i = 0; i < solids.length; i++) {
       const b = solids[i];
@@ -870,7 +913,7 @@ export class BuildTerrace3D {
   }
 
   public pickCell(raycaster: THREE.Raycaster, mode: 'place' | 'mine', maxDistance = Infinity): BuildPickHit | null {
-    const solids = [...this.blocks, ...this.activeAutoToys];
+    const solids = [...this.activeUserBlocks, ...this.activeAutoToys];
     const solidCount = solids.length;
     const occupied = new Set(solids.map((b) => `${b.x},${b.y},${b.z}`));
     const targets: THREE.Object3D[] = [];
@@ -905,7 +948,7 @@ export class BuildTerrace3D {
       if (!b) return null;
       if (mode === 'mine') {
         // Protect automatic Pip's Yard station reward toys from accidental mining
-        if (hit.instanceId >= this.blocks.length) return null;
+        if (hit.instanceId >= this.activeUserBlocks.length) return null;
         return { kind: 'mine', x: b.x, y: b.y, z: b.z, face: hit.face?.normal };
       }
       const n = hit.face?.normal;
@@ -929,7 +972,7 @@ export class BuildTerrace3D {
   }
 
   public obstructionDistance(raycaster: THREE.Raycaster): number {
-    const solidCount = this.blocks.length + this.activeAutoToys.length;
+    const solidCount = this.activeUserBlocks.length + this.activeAutoToys.length;
     return raycaster.intersectObject(this.blocksMesh, false)
       .find(h => h.instanceId !== undefined && h.instanceId < solidCount)?.distance ?? Infinity;
   }

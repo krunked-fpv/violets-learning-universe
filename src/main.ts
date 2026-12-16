@@ -39,6 +39,7 @@ import {
   clearAllBuildBlocks,
   mineBuildBlock,
   placeBuildBlock,
+  reclaimToyOccupiedBlocks,
   undoLastBuildAction,
   type BuildUndoEntry,
 } from './world/buildTerrace';
@@ -519,7 +520,7 @@ function bootUniverse(): void {
         }
         engine.regrowResources();
         if (res.newlyAwarded) {
-          commitState(res.state);
+          commitState(reclaimToyOccupiedBlocks(res.state));
           pendingStarCelebrations.push(idx);
           pendingIslandBlocksToast += 25;
           engine.triggerFireworks();

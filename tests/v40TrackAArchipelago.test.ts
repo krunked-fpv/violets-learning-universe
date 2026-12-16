@@ -1,13 +1,18 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
+  BuildTerrace3D,
   STATION_YARD_TOYS,
   TERRACE_CENTER,
   buildStationYardToys,
   cellCenter,
+  mergeYardBlocks,
+  placeBuildBlock,
+  reclaimToyOccupiedBlocks,
 } from '../src/world/buildTerrace';
-import { ARCHIPELAGO_ANCHORS, buildFrostcrystalIsland } from '../src/world/frostcrystalIsland';
+import { createDefaultState, type PlacedBlock } from '../src/state/storage';
+import { ARCHIPELAGO_ANCHORS, GLIDE_LEDGES, buildFrostcrystalIsland } from '../src/world/frostcrystalIsland';
 import { WORLD_CHUNK_SIZE } from '../src/world/voxelBuilder';
-import { Walker } from '../src/world/violetWalk';
+import { WalkMap, Walker } from '../src/world/violetWalk';
 
 let sceneBatches = 0;
 
@@ -118,11 +123,104 @@ describe('Track A — ~10x Multi-Island Archipelago Scale, Solid Bridges & Clean
     }
     island.dispose();
   });
+
+  it('launches cleanly from both Crystal-Wing glide ledges along descending bridge routes on Ultra and Cozy', () => {
+    for (const lod of ['ultra', 'cozy'] as const) {
+      const island = buildFrostcrystalIsland('', { lod });
+      for (const ledge of GLIDE_LEDGES) {
+        const start = new THREE.Vector3(ledge.x, island.walkMap.height(ledge.x, ledge.z), ledge.z);
+        expect(start.y, `${lod} ${ledge.id} ledge walkable`).toBeCloseTo(ledge.y, 2);
+        expect(island.walkMap.route(island.anchors.spawn, start).length, `${lod} route to ${ledge.id}`).toBeGreaterThan(0);
+
+        const walker = new Walker(island.walkMap, start);
+        walker.jump();
+        let sawGlide = false;
+        let landedFromGlide = false;
+        let stalledInAir = false;
+        for (let i = 0; i < 600; i++) {
+          walker.step(1 / 60, ledge.dx, ledge.dz, true);
+          if (walker.lift > 0.05 && !walker.moving) stalledInAir = true;
+          if (walker.gliding) sawGlide = true;
+          if (walker.justLanded) {
+            landedFromGlide = walker.landedFromGlide;
+            break;
+          }
+        }
+        const horizontalTravel = Math.hypot(walker.position.x - start.x, walker.position.z - start.z);
+        const minTravel = ledge.y >= 6 ? 28 : 16;
+        const minDrop = ledge.y >= 6 ? 4.0 : 1.0;
+        expect(stalledInAir, `${lod} ${ledge.id} never hits midair void clamp`).toBe(false);
+        expect(sawGlide, `${lod} ${ledge.id} unfolded wings`).toBe(true);
+        expect(landedFromGlide, `${lod} ${ledge.id} landed gently from glide`).toBe(true);
+        expect(horizontalTravel, `${lod} ${ledge.id} glide distance`).toBeGreaterThanOrEqual(minTravel);
+        expect(walker.position.y, `${lod} ${ledge.id} descended`).toBeLessThanOrEqual(ledge.y - minDrop);
+      }
+      island.dispose();
+    }
+  });
+
+  it('gives Station 5 clubhouse full headroom through both west doorway cells and prevents user blocks from suppressing auto toys', () => {
+    // 1) Station 5 clubhouse west doorway (13, 12..13) and interior (14, 12..13) must clear Violet's 1.91u body
+    const map = new WalkMap(() => TERRACE_CENTER.y);
+    const clubhouseBlocks = buildStationYardToys([5]);
+    map.setBlocks(clubhouseBlocks);
+
+    for (const [gx, gz] of [[13, 12], [13, 13], [14, 12], [14, 13]] as const) {
+      const p = cellCenter(gx, 0, gz);
+      expect(map.cross(p.x, p.z, TERRACE_CENTER.y), `clubhouse cell (${gx},${gz}) walkable`).toBeCloseTo(TERRACE_CENTER.y, 4);
+    }
+
+    const yardCenter = new THREE.Vector3(TERRACE_CENTER.x, TERRACE_CENTER.y, TERRACE_CENTER.z);
+    for (const [gx, gz] of [[14, 12], [14, 13]] as const) {
+      const goal = cellCenter(gx, 0, gz).setY(TERRACE_CENTER.y);
+      const walker = new Walker(map, yardCenter);
+      expect(walker.walkTo(goal), `walkTo clubhouse interior (${gx},${gz})`).toBe(true);
+      for (let i = 0; i < 400; i++) walker.step(1 / 60, 0, 0, false);
+      expect(walker.position.distanceTo(goal)).toBeLessThan(0.05);
+    }
+
+    // Forward movement from outside west doorway (12, 12) walks smoothly inside to (14, 12)
+    const outsideDoor = cellCenter(12, 0, 12).setY(TERRACE_CENTER.y);
+    const walkerFwd = new Walker(map, outsideDoor);
+    for (let i = 0; i < 90; i++) walkerFwd.step(1 / 60, 1, 0, false);
+    expect(walkerFwd.position.x).toBeGreaterThan(cellCenter(13, 0, 12).x + 0.15);
+
+    // 2) Placing a snow_pine block at (13, 0, -1) before earning Station 3 must NEVER suppress the trampoline
+    const snowPine: PlacedBlock = { x: 13, y: 0, z: -1, type: 'snow_pine', grid: 'meadow' };
+    const initial = createDefaultState();
+    const placed = placeBuildBlock(initial, snowPine, []);
+    expect(placed.ok).toBe(true);
+
+    const merged = mergeYardBlocks(placed.state.placedBlocks, [3]);
+    const atTrampoline = merged.filter((b) => b.x === 13 && b.y === 0 && b.z === -1);
+    expect(atTrampoline).toHaveLength(1);
+    expect(atTrampoline[0].type).toBe('star_bounce');
+
+    // Reclaiming displaced blocks refunds inventory cleanly when the station star is awarded
+    const reclaimed = reclaimToyOccupiedBlocks({ ...placed.state, completedArenas: [3] });
+    expect(reclaimed.placedBlocks).toHaveLength(0);
+    expect(reclaimed.blockInventory).toBe(initial.blockInventory);
+
+    // Once Station 3 is earned, user placement onto the trampoline cell is rejected
+    expect(placeBuildBlock({ ...initial, completedArenas: [3] }, snowPine, []).ok).toBe(false);
+
+    // BuildTerrace3D also renders the trampoline (star_bounce orange) over an overlapping saved user block
+    const terrace = new BuildTerrace3D(true);
+    terrace.syncBlocks([snowPine]);
+    terrace.syncAutoToys(buildStationYardToys([3]));
+    const blocksMesh = terrace.group.children.find((o) => o.name === 'build-terrace-blocks') as THREE.InstancedMesh;
+    expect(blocksMesh.count).toBe(1);
+    const col = new THREE.Color();
+    blocksMesh.getColorAt(0, col);
+    expect(col.getHex()).toBe(0xff9d27);
+    terrace.dispose();
+  });
 });
 
 describe('Track A — Grounded Boot, 16u Chunk Streaming, Pip\'s Yard Auto-Toys & <= 80 Batch Ceiling', () => {
   let host: HTMLDivElement;
   let engine: VoxelEngine;
+  let selectedLandmarks: number[] = [];
   let clockMs = 1000;
   let rafQueue: FrameRequestCallback[] = [];
 
@@ -152,7 +250,9 @@ describe('Track A — Grounded Boot, 16u Chunk Streaming, Pip\'s Yard Auto-Toys 
     engine = new VoxelEngine(
       host,
       {
-        onSelectLandmark: () => {},
+        onSelectLandmark: (arenaIndex) => {
+          selectedLandmarks.push(arenaIndex);
+        },
         onTapPet: () => {},
       },
       {
@@ -299,5 +399,110 @@ describe('Track A — Grounded Boot, 16u Chunk Streaming, Pip\'s Yard Auto-Toys 
     console.info(
       `[Track A Batches] Crowned 5/5 Ultra 4K + Sky-Crates + Wardrobe + Pip's Yard toys + 1P = ${t1p.batchCount} batches (ceiling <= 80)`,
     );
+  });
+
+  it('recovers from Build -> Settings -> close Settings, fits portrait Sky-Map from 88° 1P, skips culled explore picks, and launches overridden trampoline', () => {
+    const setHostSize = (w: number, h: number): void => {
+      Object.defineProperty(host, 'clientWidth', { configurable: true, value: w });
+      Object.defineProperty(host, 'clientHeight', { configurable: true, value: h });
+      window.dispatchEvent(new Event('resize'));
+      step(4);
+    };
+    const priv = engine as unknown as {
+      renderer: { domElement: HTMLCanvasElement };
+      camera: THREE.PerspectiveCamera;
+      island: { landmarks: Array<{ arenaIndex: number; hitCollider: THREE.Object3D; spireEmissiveMeshRef: THREE.Object3D }> };
+      walker: Walker;
+    };
+
+    // Reset to fresh grounded explore-3p at spawn (1280x720)
+    if (engine.getTelemetry().gear === 'explore-1p') {
+      engine.togglePerspective();
+      step(10);
+    }
+    priv.walker.relocate(ARCHIPELAGO_ANCHORS.spawn.clone());
+    step(10);
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
+
+    // Regression 1: Fresh boot -> Build -> Settings -> close Settings must return to explore-3p (never stuck at swoop-to-violet)
+    engine.setBuildMode(true);
+    step(12);
+    expect(engine.getTelemetry().gear).toBe('build');
+    engine.setBuildMode(false);
+    engine.setOverlayPaused(true);
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
+    engine.setOverlayPaused(false);
+    step(12);
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
+
+    // Regression 3: Explore picking must NOT open distant culled Forge through empty fog at Near 4x or Mid 8x
+    const canvas = priv.renderer.domElement;
+    vi.spyOn(canvas, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1280, 720));
+    const tap = (clientX: number, clientY: number): void => {
+      canvas.dispatchEvent(new MouseEvent('pointerdown', { clientX, clientY, button: 0 }));
+      canvas.dispatchEvent(new MouseEvent('pointerup', { clientX, clientY, button: 0 }));
+    };
+    const forgeLm = priv.island.landmarks.find((l) => l.arenaIndex === 1)!;
+    for (const rd of [4, 8] as const) {
+      engine.setRenderDistance(rd);
+      step(6);
+      expect(forgeLm.spireEmissiveMeshRef.parent?.visible).toBe(false);
+      selectedLandmarks = [];
+      // Tap both the reported pixel (682, 197) and the exact projected center of Forge's collider
+      const projected = forgeLm.hitCollider.position.clone().project(priv.camera);
+      const px = ((projected.x + 1) / 2) * 1280;
+      const py = ((1 - projected.y) / 2) * 720;
+      tap(682, 197);
+      tap(px, py);
+      expect(selectedLandmarks, `no culled Forge pick at renderDistance=${rd}`).toEqual([]);
+    }
+
+    // Regression 2: At 600x1024, enter 1P (V, 88° FOV), then press M -> Sky-Map fits for settled 55° FOV with all 5 pins visible
+    setHostSize(600, 1024);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'v' }));
+    step(80);
+    expect(engine.getTelemetry().gear).toBe('explore-1p');
+    expect(engine.getTelemetry().cameraFov).toBeCloseTo(88, 0);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm' }));
+    step(100);
+    const portraitSky = engine.getTelemetry();
+    const portraitPins = engine.getQaSceneSnapshot().progression.pins;
+    expect(portraitSky.gear).toBe('gods-eye');
+    expect(portraitSky.cameraFov).toBe(55);
+    expect(portraitPins).toHaveLength(5);
+    expect(portraitPins.every((p) => p.visible)).toBe(true);
+
+    // Return to 1280x720 explore-3p
+    setHostSize(1280, 720);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'm' }));
+    step(70);
+    expect(engine.getTelemetry().gear).toBe('explore-3p');
+
+    // Regression 4 (live engine): Saved user snow_pine at (13, 0, -1) does NOT suppress Station 3 trampoline launch
+    engine.syncProgress({
+      completedArenas: [3],
+      unlockedPets: ['pip'],
+      unlockedDecor: [],
+      readyCheckDone: true,
+      mosaicPixels: '0'.repeat(256),
+      placedBlocks: [{ x: 13, y: 0, z: -1, type: 'snow_pine', grid: 'meadow' }],
+      vaultClaimed: false,
+      crownEquipped: false,
+      skyCrates: [],
+      wardrobe: [],
+    });
+    step(6);
+    const approach = cellCenter(12, 0, -1).setY(TERRACE_CENTER.y);
+    priv.walker.relocate(approach);
+    let launched = false;
+    for (let i = 0; i < 30; i++) {
+      const hit = priv.walker.step(0.016, 1, 0, false);
+      if (hit?.type === 'star_bounce' && priv.walker.gliding && priv.walker.velocity > 8) {
+        launched = true;
+        break;
+      }
+    }
+    expect(launched).toBe(true);
   });
 });

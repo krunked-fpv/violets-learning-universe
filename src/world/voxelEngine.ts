@@ -1917,11 +1917,13 @@ export class VoxelEngine {
   /** Lands any in-flight camera glide / wheel zoom at its destination immediately. */
   private landCameraNow(): void {
     if (!this.camera || !this.controls) return;
+    const landed = this.camLerpPos && this.camLerpTarget ? this.onLanded : undefined;
     if (this.camLerpPos && this.camLerpTarget) {
       this.camera.position.copy(this.camLerpPos);
       this.controls.target.copy(this.camLerpTarget);
       this.camLerpPos = null;
       this.camLerpTarget = null;
+      this.onLanded = undefined;
     }
     if (this.zoomTargetGoal) {
       this.controls.target.copy(this.zoomTargetGoal);
@@ -1935,6 +1937,7 @@ export class VoxelEngine {
     // (A roof slide keeps its short, bounded settle: the roof mesh only moves while cutawayT animates.)
     if (this.controls.enabled) this.controls.update();
     else this.camera.lookAt(this.controls.target);
+    landed?.();
   }
 
   /** Read-only: true while the engine is render-paused behind an overlay. */
@@ -2426,7 +2429,12 @@ export class VoxelEngine {
       }
     } else if (!this.exploring) {
       if (this.preBuildGear === 'gods-eye') this.resetCameraView();
-      else this.toggleExplore();
+      else if (this.loop.isPaused() && this.walker) {
+        this.toggleCabinCutaway(false);
+        this.setGear('explore-3p');
+        const { pos, target } = this.walkPose(false);
+        this.glideCamera(pos, target, 0);
+      } else this.toggleExplore();
     }
     this.refreshPinVisibility();
   }
@@ -2563,8 +2571,8 @@ export class VoxelEngine {
     const dir = this.island.heroCameraPos.clone().sub(target);
     const baseDist = dir.length();
     dir.normalize();
-    // Widen the pull-back on narrow (portrait) screens so all four orbital islets stay in frame
-    const halfV = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    // Widen the pull-back on narrow (portrait) screens using the settled overview FoV (never transient 88° 1P FoV)
+    const halfV = THREE.MathUtils.degToRad(this.adaptiveFov(this.camera.aspect) / 2);
     const halfH = Math.atan(Math.tan(halfV) * this.camera.aspect);
     const dist = Math.min(MAX_CAM_DISTANCE - 4, Math.max(baseDist, HERO_HALF_WIDTH / Math.tan(halfH)));
     return { pos: target.clone().addScaledVector(dir, dist), target };
@@ -4156,7 +4164,7 @@ export class VoxelEngine {
     const dir = P.cameraPos.clone().sub(target);
     const baseDist = dir.length();
     dir.normalize();
-    const halfV = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    const halfV = THREE.MathUtils.degToRad(this.adaptiveFov(this.camera.aspect) / 2);
     const halfH = Math.atan(Math.tan(halfV) * this.camera.aspect);
     const dist = Math.min(MAX_CAM_DISTANCE - 4, Math.max(baseDist, 14.5 / Math.tan(halfH)));
     return { pos: target.clone().addScaledVector(dir, dist), target };
@@ -5187,19 +5195,65 @@ export class VoxelEngine {
 
     // One ray, nearest tappable thing wins: pets, toys, the cabin roof, then landmarks
     const island = this.island;
+    const exploreRadius = EXPLORE_CULL_RADIUS[this.renderDistance];
+    const exploreFogFar = EXPLORE_FOG_RANGE[this.renderDistance][1];
+    const inExploreRange = (x: number, z: number, pad = 0): boolean => {
+      if (!this.exploring || !this.walker) return true;
+      const d = Math.hypot(x - this.walker.position.x, z - this.walker.position.z);
+      return d <= Math.min(exploreRadius + pad, exploreFogFar);
+    };
+    const isChunkShown = (x: number, z: number): boolean =>
+      !this.exploring || island.chunkController.isPointVisible(x, z);
+
     const targets: THREE.Object3D[] = [];
-    for (const p of this.pets) if (p.root.visible) targets.push(p.hitCollider);
-    for (const toy of island.toys) {
-      if (!toy.decorId || this.unlockedDecor.has(toy.decorId)) targets.push(toy.hitCollider);
+    for (const p of this.pets) {
+      if (p.root.visible && inExploreRange(p.root.position.x, p.root.position.z, 2)) {
+        targets.push(p.hitCollider);
+      }
     }
-    targets.push(island.cabinCutaway.hitCollider);
-    targets.push(island.progression.vault.hitCollider);
-    for (const l of island.landmarks) targets.push(l.hitCollider, l.spireEmissiveMeshRef);
+    for (const toy of island.toys) {
+      if (
+        (!toy.decorId || this.unlockedDecor.has(toy.decorId)) &&
+        inExploreRange(toy.anchor.x, toy.anchor.z, 3) &&
+        isChunkShown(toy.anchor.x, toy.anchor.z)
+      ) {
+        targets.push(toy.hitCollider);
+      }
+    }
+    const cabinPos = island.cabinCutaway.hitCollider.position;
+    if (
+      (!this.exploring || island.cabinCutaway.roofGroup.visible) &&
+      inExploreRange(cabinPos.x, cabinPos.z, 7) &&
+      isChunkShown(cabinPos.x, cabinPos.z)
+    ) {
+      targets.push(island.cabinCutaway.hitCollider);
+    }
+    const vaultPos = island.progression.vault.center;
+    if (
+      (!this.exploring || island.crownGroup.visible) &&
+      inExploreRange(vaultPos.x, vaultPos.z, 6) &&
+      isChunkShown(vaultPos.x, vaultPos.z)
+    ) {
+      targets.push(island.progression.vault.hitCollider);
+    }
+    for (const l of island.landmarks) {
+      if (this.exploring) {
+        if (l.spireEmissiveMeshRef.parent && !l.spireEmissiveMeshRef.parent.visible) continue;
+        const hx = l.hitCollider.position.x;
+        const hz = l.hitCollider.position.z;
+        if (!inExploreRange(hx, hz, 3) || !isChunkShown(hx, hz)) continue;
+      }
+      targets.push(l.hitCollider, l.spireEmissiveMeshRef);
+    }
 
     const hits = this.raycaster.intersectObjects(targets, false);
     if (this.exploring && this.walker) {
       const point = island.walkMap.pick(this.raycaster.ray);
-      if (point && (!hits.length || point.distanceTo(this.camera.position) < hits[0].distance)) {
+      if (
+        point &&
+        inExploreRange(point.x, point.z, 8) &&
+        (!hits.length || point.distanceTo(this.camera.position) < hits[0].distance)
+      ) {
         this.walker.walkTo(point);
         return;
       }

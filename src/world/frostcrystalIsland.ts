@@ -282,10 +282,40 @@ const POND_SW = { x: -41.0, z: 51.5, rx: 4.1, rz: 3.2 };
 const STREAM_SE: Poly = [[39.0, 56.2], [41.5, 59.5], [43.0, 66.0]];
 const STREAM_SW: Poly = [[-42.0, 54.0], [-43.5, 57.5], [-44.5, 63.0]];
 
-// Elevated Crystal-Wing Glide Overlook ledges (Clocktower SE rim & Forge SW rim)
-const GLIDE_LEDGES = [
-  { x: -34.5, y: T_TOWER, z: -43.0, dx: 0.72, dz: 0.7, color: PAL.gold },
-  { x: 34.5,  y: T_FORGE, z: -43.5, dx: -0.72, dz: 0.7, color: PAL.crystalPale },
+export interface GlideLedgeSpec {
+  readonly id: string;
+  readonly bridgeId: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly dx: number;
+  readonly dz: number;
+  readonly color: number;
+}
+
+function makeBridgeGlideLedge(id: string, bridgeId: string, backOffset: number, color: number): GlideLedgeSpec {
+  const br = ARCH_BRIDGES.find((b) => b.id === bridgeId)!;
+  const dx = br.ax - br.bx;
+  const dz = br.az - br.bz;
+  const len = Math.hypot(dx, dz);
+  const ux = dx / len;
+  const uz = dz / len;
+  return {
+    id,
+    bridgeId,
+    x: br.bx - ux * backOffset,
+    y: br.by,
+    z: br.bz - uz * backOffset,
+    dx: ux,
+    dz: uz,
+    color,
+  };
+}
+
+// Elevated Crystal-Wing Glide Overlook ledges aligned directly with the descending Clocktower (y=6) & Forge (y=4) bridges
+export const GLIDE_LEDGES: readonly GlideLedgeSpec[] = [
+  makeBridgeGlideLedge('glide-clocktower', 'bridge-clocktower', 2.0, PAL.gold),
+  makeBridgeGlideLedge('glide-forge', 'bridge-forge', 2.0, PAL.crystalPale),
 ] as const;
 
 /** Exported single source of truth for every island, bridge, hub, and harvest anchor. */
@@ -334,12 +364,10 @@ const PATHS: Poly[] = [
   [[0, 7.5], [12.0, 16.0]],
   [[0, 7.5], [-12.0, 15.0]],
   [[-4.5, -1.0], [-10.0, 2.0]],
-  // Anvil Forge Island walk
-  [[35.0, -39.0], [43.5, -45.5], [44.0, -49.0]],
-  [[35.0, -39.0], [34.5, -43.5]],
-  // Clocktower Market Island walk
-  [[-35.0, -39.0], [-44.5, -47.0], [-47.0, -49.5]],
-  [[-35.0, -39.0], [-34.5, -43.0]],
+  // Anvil Forge Island walk (passes directly across the Forge Crystal-Wing Glide Ledge)
+  [[35.0, -39.0], [GLIDE_LEDGES[1].x, GLIDE_LEDGES[1].z], [43.5, -45.5], [44.0, -49.0]],
+  // Clocktower Market Island walk (passes directly across the Clocktower Crystal-Wing Glide Ledge)
+  [[-35.0, -39.0], [GLIDE_LEDGES[0].x, GLIDE_LEDGES[0].z], [-44.5, -47.0], [-47.0, -49.5]],
   // Number-Block Quarry canyon entry walk
   [[50.0, 2.0], [58.5, 2.0]],
   // Firefly Snow-Dome Glade walk (dry path north-east of pond)
@@ -1983,12 +2011,12 @@ function sculptGlideLedges(ctx: SculptCtx): void {
       const gz = cz + Math.round(ledge.dz * k * 1.4);
       vb.setCell(gx, cy - 1, gz, ledge.color, EMH);
     }
-    // Twin wind-pennant poles flanking the takeoff edge
+    // Twin wind-pennant poles flanking the takeoff edge (set outside the 4.0u bridge kerb for unobstructed glides)
     const px = -ledge.dz;
     const pz = ledge.dx;
     for (const side of [-1, 1]) {
-      const bx = cx + Math.round(px * 5.2 * side);
-      const bz = cz + Math.round(pz * 5.2 * side);
+      const bx = cx + Math.round(px * 8.6 * side);
+      const bz = cz + Math.round(pz * 8.6 * side);
       vb.fillGrid(bx, cy, bz, bx + 1, cy + 7, bz + 1, PAL.timberDark, MI);
       vb.setCell(bx, cy + 7, bz, PAL.gold, GD);
       vb.setCell(bx + Math.round(ledge.dx), cy + 6, bz + Math.round(ledge.dz), ledge.color, CR);
@@ -2266,8 +2294,8 @@ function dressTerrain(ctx: SculptCtx, t: Terrain): WaterfallSpec[] {
     [TOWER.x - 8.0, TOWER.z + 6.0, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.ice]],
     [DOME.x + 7.0, DOME.z + 6.0, 1, [PAL.rose, PAL.roseLight, PAL.crystalPale]],
     [-58.0, 50.0, 1, [PAL.crystalPale, PAL.iceCrystal, PAL.roseLight]],
-    [-14.5, -13.0, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
-    [14.5, -13.0, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.rose]],
+    [-16.5, -11.5, 1, [PAL.crystal, PAL.crystalPale, PAL.rose]],
+    [16.5, -11.5, 1, [PAL.iceCrystal, PAL.crystalPale, PAL.rose]],
   ];
   outcrops.forEach(([x, z, size, cols], i) => {
     const top = terrainTopAt(t, x, z);
