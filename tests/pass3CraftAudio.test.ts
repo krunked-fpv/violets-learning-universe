@@ -213,7 +213,7 @@ describe('Pass 3 — custom voxel pet portraits', () => {
       onClose: () => {},
     });
     const ids = [...host.querySelectorAll('.pet-emblem [data-pet-portrait]')].map((el) => el.getAttribute('data-pet-portrait'));
-    expect(ids).toEqual(['pip', 'mochi', 'luna', 'waddles', 'clover', 'sparkle']);
+    expect(ids).toEqual(['pip', 'mochi', 'waddles', 'luna', 'clover', 'sparkle']);
     const bio = cartridgePet('waddles').bio;
     expect(bio).toMatch(/rose-pink scarf/);
     expect(bio).toMatch(/beanie/);

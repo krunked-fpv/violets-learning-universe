@@ -194,7 +194,7 @@ describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
 
     it('packs full building decks into the cookie and restores every block and rare material', () => {
       const blocks = Array.from({ length: 256 }, (_, i) => ({
-        x: i % 24, y: Math.floor(i / 24), z: 4, grid: 'meadow' as const,
+        x: (i % 24) - 6, y: Math.floor(i / 24), z: 4, grid: 'meadow' as const,
         type: 'crystal_glass' as const, prism: true as const,
       }));
       const save = createDefaultState();

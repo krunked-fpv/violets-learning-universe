@@ -514,8 +514,8 @@ const COOKIE_BLOCK_TYPES = [
 const COOKIE_BLOCK_DIGITS = '0123456789abcdefghijklmnopqrstuv';
 
 function packCookieDeck(blocks: readonly PlacedBlock[]): string {
-  return blocks.map(({ x, y, z, type, grid, prism }) =>
-    COOKIE_BLOCK_DIGITS[x] + COOKIE_BLOCK_DIGITS[y] + COOKIE_BLOCK_DIGITS[z] +
+  return sanitizePlacedBlocks(blocks).map(({ x, y, z, type, grid, prism }) =>
+    COOKIE_BLOCK_DIGITS[x + GRID_MARGIN] + COOKIE_BLOCK_DIGITS[y] + COOKIE_BLOCK_DIGITS[z + GRID_MARGIN] +
     COOKIE_BLOCK_DIGITS[COOKIE_BLOCK_TYPES.indexOf(type)] + (grid ? (prism ? '3' : '1') : (prism ? '2' : '0')),
   ).join('');
 }
@@ -526,9 +526,9 @@ function unpackCookieDeck(raw: unknown): unknown[] | undefined {
   for (let at = 0; at < raw.length && blocks.length < MAX_PLACED_BLOCKS; at += 5) {
     const flags = Number(raw[at + 4]);
     blocks.push({
-      x: COOKIE_BLOCK_DIGITS.indexOf(raw[at]),
+      x: COOKIE_BLOCK_DIGITS.indexOf(raw[at]) - GRID_MARGIN,
       y: COOKIE_BLOCK_DIGITS.indexOf(raw[at + 1]),
-      z: COOKIE_BLOCK_DIGITS.indexOf(raw[at + 2]),
+      z: COOKIE_BLOCK_DIGITS.indexOf(raw[at + 2]) - GRID_MARGIN,
       type: COOKIE_BLOCK_TYPES[COOKIE_BLOCK_DIGITS.indexOf(raw[at + 3])],
       grid: flags & 1 ? 'meadow' : undefined,
       prism: Boolean(flags & 2),

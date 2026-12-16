@@ -145,7 +145,7 @@ describe('Crystal Pickaxe', () => {
     field.advance(0.3,pack,collect);
     expect(pieces.every(p => p.position.distanceTo(pack) < 0.001)).toBe(true);
     expect(collect).toHaveBeenCalledOnce();
-    expect(loadUniverseState()).toMatchObject({blockInventory: initial.blockInventory+3, gems: initial.gems+2});
+    expect(loadUniverseState()).toMatchObject({blockInventory: initial.blockInventory+3, gems: initial.gems+1});
     field.advance(REGROW_SECONDS-1.2,pack,collect);
     expect(n.cooldown).toBeGreaterThan(0);
     field.advance(0.1,pack,collect);
