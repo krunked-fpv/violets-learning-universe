@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sfx } from '../src/audio/sfx';
-import { mountArena5CozyCabin } from '../src/arenas/Arena5CozyCabin';
+import { hasWrittenSentence, mountArena5CozyCabin } from '../src/arenas/Arena5CozyCabin';
 import type { ArenaHostContext } from '../src/arenas/types';
 import { createDefaultState, tryAwardArenaStar, type UniverseState } from '../src/state/storage';
 import { CARTRIDGE_2026_12_14 as CART } from '../src/weeks/2026-12-14';
@@ -18,6 +18,7 @@ function harness(initial: UniverseState) {
   let state = initial;
   const host = document.createElement('div');
   document.body.appendChild(host);
+  const toasts: Array<{ msg: string; tone?: string }> = [];
   const ctx: ArenaHostContext = {
     cartridge: CART,
     getState: () => state,
@@ -40,9 +41,11 @@ function harness(initial: UniverseState) {
     updateMosaic: () => {},
     closeArena: vi.fn(),
     openArena: () => {},
-    toast: () => {},
+    toast: (msg, tone) => {
+      toasts.push({ msg, tone });
+    },
   };
-  return { host, ctx, getState: () => state };
+  return { host, ctx, getState: () => state, toasts };
 }
 
 /** Every top-level (non-@media) declaration block whose selector list contains `selector` exactly. */
@@ -116,6 +119,73 @@ describe('v2.5 Wave B — Arena 5 Stage 2 (Opinion & Narrative Studio) 2-column 
     sel.dispatchEvent(new Event('change', { bubbles: true }));
     expect(h.host.querySelector('.writing-col-opinion')).toBe(cols[0]);
     expect(h.host.querySelector('.writing-col-narrative')).toBe(cols[1]);
+    mounted.destroy?.();
+  });
+
+  it('requires the student to actually write a sentence before awarding Writing mastery, rewards, and Easel unlock', () => {
+    expect(hasWrittenSentence('')).toBe(false);
+    expect(hasWrittenSentence('   \n  ')).toBe(false);
+    expect(hasWrittenSentence('Snow')).toBe(false);
+    expect(hasWrittenSentence('123 456!')).toBe(false);
+    expect(hasWrittenSentence('I helped.')).toBe(true);
+    expect(hasWrittenSentence('Today I helped my friend build a snow fort!')).toBe(true);
+
+    const base = createDefaultState();
+    const h = harness({
+      ...base,
+      dailyBoards: {
+        ...base.dailyBoards,
+        arena5: { readingDone: true, writingDone: false, easelDone: false },
+      },
+    });
+    const startGems = h.getState().gems;
+    const startBlocks = h.getState().blockInventory;
+    const mounted = mountArena5CozyCabin(h.host, h.ctx);
+
+    const textarea = h.host.querySelector<HTMLTextAreaElement>('[data-role="narrative-text"]')!;
+    expect(textarea.value).toBe('');
+    expect(textarea.placeholder).toContain('Example:');
+
+    // Check all 3 Self-Editor boxes without typing anything
+    for (const id of ['cap', 'space', 'end']) {
+      h.host.querySelector<HTMLButtonElement>(`[data-self-check="${id}"]`)!.click();
+    }
+    const statusEl = () => h.host.querySelector<HTMLElement>('[data-role="writing-status"]')!.textContent!.trim();
+    const saveBtn = () => h.host.querySelector<HTMLButtonElement>('[data-action="save-writing"]')!;
+    expect(statusEl()).toBe('Write your sentence above first.');
+    expect(saveBtn().classList.contains('gold')).toBe(false);
+
+    // Pressing Done with empty box must NOT grant mastery, gems, blocks, or Easel access
+    saveBtn().click();
+    vi.advanceTimersByTime(900);
+    expect(h.getState().dailyBoards.arena5.writingDone).toBe(false);
+    expect(h.getState().gems).toBe(startGems);
+    expect(h.getState().blockInventory).toBe(startBlocks);
+    expect(h.host.textContent).toContain('Writing Time');
+    expect(h.toasts.at(-1)?.tone).toBe('warn');
+
+    // A single word or punctuation-only input is still not a sentence
+    textarea.value = 'Snow';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    saveBtn().click();
+    vi.advanceTimersByTime(900);
+    expect(h.getState().dailyBoards.arena5.writingDone).toBe(false);
+    expect(h.getState().gems).toBe(startGems);
+    expect(h.getState().blockInventory).toBe(startBlocks);
+
+    // Writing a real sentence flips footer status & CTA to ready and awards mastery on Done
+    textarea.value = 'I helped my sister build a sparkling snow fort!';
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(statusEl()).toBe('Ready to open the Easel!');
+    expect(saveBtn().classList.contains('gold')).toBe(true);
+
+    saveBtn().click();
+    expect(h.getState().dailyBoards.arena5.writingDone).toBe(true);
+    expect(h.getState().gems).toBe(startGems + 15);
+    expect(h.getState().blockInventory).toBe(startBlocks + 10);
+
+    vi.advanceTimersByTime(900);
+    expect(h.host.textContent).toContain('Art Easel');
     mounted.destroy?.();
   });
 

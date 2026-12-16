@@ -71,6 +71,17 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const NARRATIVE_PLACEHOLDER = 'Example: Today I showed Integrity by helping clean up our snowy art table.';
+
+/** Requires the student to actually write a sentence (at least 2 words containing letters). */
+export function hasWrittenSentence(text: string): boolean {
+  const wordsWithLetters = text
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /\p{L}/u.test(w));
+  return wordsWithLetters.length >= 2;
+}
+
 type StorySceneTheme = 'soccer' | 'skating';
 
 function getStorySceneTheme(pas: ReadingPassage, idx: number): StorySceneTheme {
@@ -192,7 +203,7 @@ export function mountArena5CozyCabin(
   let r2Idx = 0;
   let concIdx = 0;
   let narrativePromptIdx = 0;
-  let narrativeText = 'Today I showed Integrity by helping clean up our snowy art table.';
+  let narrativeText = '';
   const selfChecks = new Set<string>();
 
   // Step 3: 16x16 Mosaic Easel
@@ -544,7 +555,16 @@ export function mountArena5CozyCabin(
   const renderStage2 = (): string => {
     const ob = data.opinionBlocks;
     const paragraph = `${ob.topics[topicIdx]} ${ob.reasons1[r1Idx]} ${ob.reasons2[r2Idx]} ${ob.conclusions[concIdx]}`;
+    const hasSentence = hasWrittenSentence(narrativeText);
     const allSelfChecked = selfChecks.size >= 3;
+    const readyToSave = hasSentence && allSelfChecked;
+    const footerHint = readyToSave
+      ? 'Ready to open the Easel!'
+      : !hasSentence && !allSelfChecked
+        ? 'Write a sentence and check all 3 boxes.'
+        : !hasSentence
+          ? 'Write your sentence above first.'
+          : 'Check all 3 boxes.';
 
     return `
       <div class="studio-card" data-pk="s2-writing">
@@ -600,7 +620,7 @@ export function mountArena5CozyCabin(
               .join('')}
           </div>
           <p class="muted-note"><strong>Idea:</strong> ${data.narrativePrompts[narrativePromptIdx]}</p>
-          <textarea class="narrative-input" rows="3" data-role="narrative-text">${escapeHtml(narrativeText)}</textarea>
+          <textarea class="narrative-input" rows="3" data-role="narrative-text" placeholder="${escapeHtml(NARRATIVE_PLACEHOLDER)}" aria-label="Write your own sentence">${escapeHtml(narrativeText)}</textarea>
 
           <div class="self-editor-row">
             <strong>Check your writing:</strong>
@@ -621,8 +641,8 @@ export function mountArena5CozyCabin(
           </div>
 
           <div class="stage-footer">
-            <span>${allSelfChecked ? 'All checked!' : 'Check all 3 boxes.'}</span>
-            <button type="button" class="big-btn ${allSelfChecked ? 'gold' : 'primary'}" data-action="save-writing">
+            <span data-role="writing-status">${footerHint}</span>
+            <button type="button" class="big-btn ${readyToSave ? 'gold' : 'primary'}" data-action="save-writing">
               ${icon('palette', 17)}
               <span>Done! Open the Easel</span>
             </button>
@@ -884,8 +904,30 @@ export function mountArena5CozyCabin(
     render();
   });
 
+  const updateWritingFooter = () => {
+    const hasSentence = hasWrittenSentence(narrativeText);
+    const allSelfChecked = selfChecks.size >= 3;
+    const ready = hasSentence && allSelfChecked;
+    const statusEl = container.querySelector<HTMLElement>('[data-role="writing-status"]');
+    if (statusEl) {
+      statusEl.textContent = ready
+        ? 'Ready to open the Easel!'
+        : !hasSentence && !allSelfChecked
+          ? 'Write a sentence and check all 3 boxes.'
+          : !hasSentence
+            ? 'Write your sentence above first.'
+            : 'Check all 3 boxes.';
+    }
+    const saveBtn = container.querySelector<HTMLButtonElement>('[data-action="save-writing"]');
+    if (saveBtn) {
+      saveBtn.classList.toggle('gold', ready);
+      saveBtn.classList.toggle('primary', !ready);
+    }
+  };
+
   kit.on('input', '[data-role="narrative-text"]', (el) => {
     narrativeText = (el as unknown as HTMLTextAreaElement).value;
+    updateWritingFooter();
   });
 
   kit.on('click', '[data-self-check]', (btn) => {
@@ -902,9 +944,21 @@ export function mountArena5CozyCabin(
 
   kit.on('click', '[data-action="save-writing"]', () => {
     if (kit.beat.busy) return;
-    if (selfChecks.size < 3 || narrativeText.trim().length === 0) {
+    const hasSentence = hasWrittenSentence(narrativeText);
+    if (!hasSentence || selfChecks.size < 3) {
       sfx.playSoftBoing();
-      ctx.toast('Check all 3 Self-Editor boxes and write a sentence first.', 'warn');
+      const msg =
+        !hasSentence && selfChecks.size < 3
+          ? 'Write a sentence and check all 3 Self-Editor boxes first.'
+          : !hasSentence
+            ? 'Write your own sentence in the box first!'
+            : 'Check all 3 Self-Editor boxes first.';
+      ctx.toast(msg, 'warn');
+      if (!hasSentence) {
+        const ta = container.querySelector<HTMLTextAreaElement>('[data-role="narrative-text"]');
+        ta?.focus();
+        replayClass(ta, 'wobble');
+      }
       return;
     }
     sfx.playGoldenCrit();
