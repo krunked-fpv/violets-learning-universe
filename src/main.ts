@@ -447,7 +447,7 @@ function bootUniverse(): void {
       // camera glides to the bridge, a Star Shard snaps each new span solid, then it returns to the hero view
       for (const arenaIdx of earnedStars) engine.celebrateStarUnlock(arenaIdx);
     } else if (celebrateReturn) {
-      engine.resetCameraView();
+      engine.returnToHubView();
       engine.triggerFireworks();
       sfx.playFireworkPop();
     }

@@ -288,6 +288,7 @@ export function mountArena2ClockMarket(
     trayCoins.push(cid);
     coinTone = 'neutral';
     coinFeedback = 'Count your coins. Then type the total.';
+    keypad.current()?.setFeedback('', 'neutral');
     render();
   };
 
@@ -715,6 +716,7 @@ export function mountArena2ClockMarket(
     `);
 
     syncKeypads();
+    keypad.current()?.setStandby(solved);
     // Re-renders rebuild the answer box empty: put the typed digits straight back (same frame, no blink)
     mirror(keypad.current()?.getValue() ?? '');
   };

@@ -16,6 +16,13 @@ export interface TouchKeypadOptions {
    * slot), so the keypad's own small display row is hidden — one answer readout, never two.
    */
   externalDisplay?: boolean;
+  /**
+   * Standby mode for tap-only micro-steps (e.g. tapping a glowing block or Trade button):
+   * digits never buffer invisibly and taps invoke `onStandbyInput` instead of "Type the answer".
+   */
+  standby?: boolean;
+  /** Fires when the user taps a keypad key or types on the keyboard while in standby mode. */
+  onStandbyInput?: (key: string) => void;
   /** Fires after every change to the typed value (digits, backspace, clear, setValue). */
   onChange?: (value: string) => void;
   onSubmit: (value: string) => void;
@@ -92,6 +99,8 @@ export interface TouchKeypadController {
   setValue: (val: string) => void;
   clear: () => void;
   setFeedback: (msg: string, tone?: 'neutral' | 'good' | 'warn') => void;
+  /** Switches standby mode on/off (clears buffered digits & feedback when entering standby). */
+  setStandby: (standby: boolean) => void;
   /** Updates the keypad heading in place (no remount). */
   setLabel: (label: string) => void;
   destroy: () => void;
@@ -106,6 +115,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
   const allowColon = Boolean(opts.allowColon || opts.autoColon);
   const autoColon = Boolean(opts.autoColon);
   let current = '';
+  let standby = Boolean(opts.standby);
 
   const root = document.createElement('div');
   root.className = opts.externalDisplay ? 'touch-keypad has-external-display' : 'touch-keypad';
@@ -141,6 +151,26 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
   const displayEl = root.querySelector<HTMLElement>('[data-role="display"]')!;
   const feedbackEl = root.querySelector<HTMLElement>('[data-role="feedback"]')!;
 
+  const setFeedback = (msg: string, tone: 'neutral' | 'good' | 'warn' = 'neutral') => {
+    feedbackEl.textContent = msg;
+    feedbackEl.className = `keypad-feedback tone-${tone}`;
+  };
+
+  const clearFeedback = () => {
+    if (feedbackEl.textContent || feedbackEl.className !== 'keypad-feedback tone-neutral') {
+      setFeedback('', 'neutral');
+    }
+  };
+
+  const applyStandbyUi = () => {
+    root.classList.toggle('is-standby', standby);
+    root.querySelectorAll<HTMLButtonElement>('[data-key]').forEach((btn) => {
+      if (standby) btn.setAttribute('aria-disabled', 'true');
+      else btn.removeAttribute('aria-disabled');
+    });
+  };
+  applyStandbyUi();
+
   const renderDisplay = () => {
     if (!current) {
       displayEl.innerHTML = `<span class="keypad-placeholder">${opts.placeholder ?? '?'}</span>`;
@@ -151,15 +181,23 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
   };
 
   const handleKey = (key: string) => {
+    if (standby) {
+      current = '';
+      clearFeedback();
+      opts.onStandbyInput?.(key);
+      return;
+    }
     if (key === 'clear') {
       sfx.playTap();
       current = '';
+      clearFeedback();
       renderDisplay();
       return;
     }
     if (key === 'back') {
       sfx.playTap();
       current = autoColon ? stepTimeInput(current, 'back') : current.slice(0, -1);
+      clearFeedback();
       renderDisplay();
       return;
     }
@@ -169,10 +207,12 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
         setFeedback('Type the answer', 'warn');
         return;
       }
+      clearFeedback();
       opts.onSubmit(current.trim());
       return;
     }
     if (key === ':') {
+      clearFeedback();
       if (autoColon) {
         const next = stepTimeInput(current, ':');
         if (next !== current) {
@@ -188,6 +228,7 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
       return;
     }
     if (/^[0-9]$/.test(key)) {
+      clearFeedback();
       if (autoColon) {
         const next = stepTimeInput(current, key);
         if (next !== current) {
@@ -204,11 +245,6 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
         renderDisplay();
       }
     }
-  };
-
-  const setFeedback = (msg: string, tone: 'neutral' | 'good' | 'warn' = 'neutral') => {
-    feedbackEl.textContent = msg;
-    feedbackEl.className = `keypad-feedback tone-${tone}`;
   };
 
   root.addEventListener('click', (e) => {
@@ -243,14 +279,29 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     getValue: () => current,
     setValue: (val: string) => {
       current = val;
+      clearFeedback();
       renderDisplay();
     },
     clear: () => {
       current = '';
+      clearFeedback();
       renderDisplay();
-      setFeedback('', 'neutral');
     },
     setFeedback,
+    setStandby: (next: boolean) => {
+      const changed = next !== standby;
+      standby = next;
+      if (standby) {
+        if (current) {
+          current = '';
+          renderDisplay();
+        }
+        clearFeedback();
+      } else if (changed) {
+        clearFeedback();
+      }
+      if (changed) applyStandbyUi();
+    },
     setLabel: (label: string) => {
       const labelEl = root.querySelector<HTMLElement>('.keypad-label');
       if (labelEl && labelEl.textContent !== label) labelEl.textContent = label;

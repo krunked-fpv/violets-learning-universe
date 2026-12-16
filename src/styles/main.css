@@ -4058,7 +4058,7 @@ code {
   pointer-events: none;
 }
 
-/* Overlays & 1-on-1 Focus Studios keep toasts in a calm bottom-center pill, clear of Focus Bar pet badges and close buttons */
+/* Overlays keep toasts in a calm bottom-center pill, clear of top badges and close buttons */
 #app.overlay-open .toast-host {
   top: auto;
   right: auto;
@@ -4074,6 +4074,24 @@ code {
   border-radius: 999px;
   font-size: 0.86rem;
   text-align: center;
+}
+
+/* 1-on-1 Focus Studios place toasts in the calm bottom-left margin so stacked pills never overlap bottom-center Check/Clear CTAs */
+#app.focus-mode .toast-host {
+  top: auto;
+  right: auto;
+  bottom: 12px;
+  left: 16px;
+  transform: none;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: min(380px, calc(100vw - 32px));
+}
+
+#app.focus-mode .toast-item {
+  padding: 8px 14px;
+  font-size: 0.82rem;
+  text-align: left;
 }
 
 /* Right-docked Settings sheet places toasts on the calm bottom-left backdrop */
@@ -9861,6 +9879,12 @@ mark.pip-clue-sentence {
   padding: 0;
 }
 
+.touch-keypad.is-standby .keypad-grid,
+.touch-keypad.is-standby .keypad-submit-row {
+  opacity: 0.48;
+  transition: opacity 0.18s ease;
+}
+
 .overlay-backdrop.is-focus .touch-keypad.has-external-display .keypad-feedback:empty {
   display: none;
 }
@@ -10136,12 +10160,15 @@ mark.pip-clue-sentence {
   .top-hud:has(.home-control) :is(.brand-chapter, .capsule-sep) { display: none; }
 }
 @media (max-width: 520px) {
+  .top-hud:has(.home-control) { gap: 4px; }
   .top-hud:has(.home-control) .hud-brand-capsule { width: 44px; }
   .top-hud:has(.home-control) .hud-center-spacer,
   .hud-utility-capsule:has(.home-control) .capsule-divider { display: none; }
-  .home-warp-btn { gap: 3px; padding: 0 6px; font-size: 0.8rem; }
+  .hud-utility-capsule:has(.home-control) .home-control { margin-left: 6px; margin-right: 2px; }
+  .home-warp-btn { gap: 3px; padding: 0 7px; font-size: 0.8rem; }
+  .home-warp-btn svg { width: 17px; height: 17px; }
   .home-stuck-hint { left: auto; right: -100px; transform: none; }
-  .hud-utility-capsule:has(.home-control) { padding-left: 4px; }
+  .hud-utility-capsule:has(.home-control) { padding-left: 6px; }
   .hud-utility-capsule:has(.home-control) .hud-metric { padding-inline: 2px; gap: 2px; }
 }
 @media (max-width: 380px) {

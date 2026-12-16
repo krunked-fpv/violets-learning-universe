@@ -1708,6 +1708,7 @@ export class VoxelEngine {
   private focusModeHidden = false;
   private pointerButton = 0;
   private gear: CameraGear = 'explore-3p';
+  private hubGear: 'explore-3p' | 'gods-eye' = 'explore-3p';
   private preBuildGear: CameraGear = 'explore-3p';
   private walker?: Walker;
   private characters?: CharacterBatch;
@@ -1741,6 +1742,8 @@ export class VoxelEngine {
     if (this.gear === gear) return;
     this.interact = undefined;
     this.gear = gear;
+    if (gear === 'explore-3p' || gear === 'explore-1p') this.hubGear = 'explore-3p';
+    else if (gear === 'gods-eye' && !this.ignition) this.hubGear = 'gods-eye';
     this.aim.set(0,0);
     this.hover = null;
     this.buildTerrace?.setHoveredHit(null);
@@ -2568,7 +2571,7 @@ export class VoxelEngine {
     if (active) {
       this.finishCelebrationsNow();
       if (!wasActive || !this.exploring) {
-        if (this.gear !== 'build') this.preBuildGear = this.gear === 'gods-eye' ? 'gods-eye' : 'explore-3p';
+        if (this.gear !== 'build') this.preBuildGear = this.hubGear;
         this.overview();
       }
     } else if (!this.exploring) {
@@ -2625,6 +2628,34 @@ export class VoxelEngine {
     this.glideCamera(pose.pos, pose.target);
     this.viewIsHero = true;
     this.targetIsHero = true;
+  }
+
+  /**
+   * Returns to the player's Hub view after closing an Arena or finishing a Star bridge lock-in:
+   * grounded Cozy Walk (`explore-3p`) if she was exploring, or Sky-Map (`gods-eye`) if she
+   * intentionally opened the overview first.
+   */
+  public returnToHubView(): void {
+    if (this.hubGear === 'gods-eye' || !this.walker || !this.camera || !this.controls) {
+      this.resetCameraView();
+      return;
+    }
+    this.camLerpPos = this.camLerpTarget = this.zoomTargetGoal = null;
+    this.zoomGoal = null;
+    this.onLanded = undefined;
+    this.viewIsHero = false;
+    this.targetIsHero = false;
+    this.setGear('explore-3p');
+    const { pos, target } = this.walkPose(false);
+    // Pull far cameras (station/bridge) to a local chase lead-in so Cozy Walk settles smoothly
+    // without clipping hills, while keeping WASD and the Home pill active on frame 0.
+    if (this.loop.isPaused() || this.camera.position.distanceTo(pos) > 14) {
+      this.camera.position.copy(pos).lerp(target, -0.18);
+      this.controls.target.copy(target);
+      this.camera.lookAt(target);
+    }
+    this.updateChunkCulling();
+    this.loop.requestFrame();
   }
 
   // ---------------------------------------------------------------------------
@@ -3169,6 +3200,7 @@ export class VoxelEngine {
     // Grounded boot directly onto Violet's feet in 3rd-Person Explore right beside Pip (never floating-cake orbit!)
     if (!this.buildMode) {
       this.gear = 'explore-3p';
+      this.hubGear = 'explore-3p';
       this.yaw = -0.60;
       this.pitch = -0.20;
       this.zoom = EXPLORE_3P_DEFAULT_DISTANCE;
@@ -4481,7 +4513,7 @@ export class VoxelEngine {
       if (this.celebrationQueue.length > 0) {
         this.startNextCelebration();
       } else {
-        this.resetCameraView();
+        this.returnToHubView();
         this.refreshPinVisibility();
       }
     }
@@ -4497,7 +4529,7 @@ export class VoxelEngine {
       this.celebrationQueue = [];
     }
     if (spans.length === 0) return;
-    if (this.gear === 'bridge-cinematic') this.resetCameraView();
+    if (this.gear === 'bridge-cinematic') this.returnToHubView();
     for (const i of spans) {
       this.heldSpans.delete(i);
       if (this.progression.spans[i]) {
@@ -6080,8 +6112,8 @@ export class VoxelEngine {
       return; // Dragging orbit, not tapping
     }
     if (skippedCelebration) {
-      // A skip-tap only skips: it heads straight home and never opens whatever was under the finger
-      if (!this.buildMode) this.resetCameraView();
+      // A skip-tap only skips: it heads straight back to the Hub view and never opens whatever was under the finger
+      if (!this.buildMode) this.returnToHubView();
       return;
     }
 

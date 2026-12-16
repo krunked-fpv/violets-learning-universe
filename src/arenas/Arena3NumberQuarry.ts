@@ -5,7 +5,7 @@ import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import { createTouchKeypad, mirrorLiveAnswer, type TouchKeypadController } from '../ui/TouchKeypad';
 import type { MathFactCard } from '../weeks/types';
-import { expandedHints, factHints, numberLineHints, ppwHints } from './pipHints';
+import { expandedHints, factHints, friendlyTenTarget, numberLineHints, ppwHints } from './pipHints';
 import {
   BEAT_MS,
   boldNumbers,
@@ -93,7 +93,7 @@ export function expandedNotebookLines(a: number, b: number, st: ExpandedNotebook
 /** Calm default strip text that always matches the CURRENT step (never a stale instruction). */
 function expandedIdleMessage(step: ExpandedSubStep): string {
   if (step === 'shatter-a' || step === 'shatter-b') return 'Tap the glowing block.';
-  if (step === 'bundle') return 'Tap the gold Trade button.';
+  if (step === 'bundle') return 'Tap the gold Trade 10 ones button.';
   if (step === 'final-sum') return 'Type the total on the keypad.';
   return 'Type the answer on the keypad.';
 }
@@ -256,8 +256,12 @@ export function mountArena3NumberQuarry(
   let coachUnlocked = false;
   let nlCurrent = data.storyProblems[0]?.startValue ?? 0;
   let nlHops: { from: number; to: number; label: string }[] = [];
+  let nlRescueLanding: number | 'edge' | null = null;
   let nlFeedback = '';
   let nlTone: 'neutral' | 'good' | 'warn' = 'neutral';
+
+  const isExpandedTapOnly = (): boolean =>
+    expStep === 'shatter-a' || expStep === 'shatter-b' || expStep === 'bundle';
 
   const initExpandedProblem = (idx: number) => {
     expIdx = idx;
@@ -283,6 +287,7 @@ export function mountArena3NumberQuarry(
     coachUnlocked = false;
     nlCurrent = st?.startValue ?? 0;
     nlHops = [];
+    nlRescueLanding = null;
     nlFeedback = '';
     nlTone = 'neutral';
   };
@@ -664,7 +669,7 @@ export function mountArena3NumberQuarry(
                 message: nlFeedback || `You are on ${nlCurrent}. Hop, then type the answer.`,
                 tone: nlTone,
                 ladder: pip.ladder,
-                hints: numberLineHints(st, nlCurrent),
+                hints: numberLineHints(st, nlCurrent, nlRescueLanding),
               })}
             </div>
             <div class="nl-keypad-col" data-mount="nl-keypad"></div>
@@ -801,17 +806,25 @@ export function mountArena3NumberQuarry(
     slipWithBeat('.fact-main-col');
   };
 
+  const nudgeExpandedTapTarget = () => {
+    if (kit.beat.busy || solved || !isExpandedTapOnly()) return;
+    sfx.playSoftBoing();
+    pip.ladder.hideBubble();
+    expTone = 'neutral';
+    expFeedback =
+      expStep === 'bundle'
+        ? 'Tap the gold Trade 10 ones button first.'
+        : 'Tap the glowing block first.';
+    render();
+    const targetSel = expStep === 'bundle' ? '.bundle-btn' : `[data-action="${expStep}"]`;
+    replayClass(container.querySelector(targetSel), 'wobble');
+  };
+
   const submitExpanded = (problemIdx: number, val: string) => {
     const prob = data.expandedProblems[problemIdx];
     if (!prob || kit.beat.busy || problemIdx !== expIdx) return;
-    if (expStep === 'shatter-a' || expStep === 'shatter-b' || expStep === 'bundle') {
-      sfx.playSoftBoing();
-      expTone = 'neutral';
-      expFeedback =
-        expStep === 'bundle'
-          ? 'Tap the gold Trade button first.'
-          : 'Tap the glowing block first.';
-      render();
+    if (isExpandedTapOnly()) {
+      nudgeExpandedTapTarget();
       return;
     }
     const aT = Math.floor(prob.a / 10) * 10;
@@ -849,7 +862,7 @@ export function mountArena3NumberQuarry(
 
     sfx.playSparkle();
     expTone = 'good';
-    keypad.current()?.setValue('');
+    keypad.current()?.clear();
     if (expStep === 'split-a-tens') {
       expStep = 'split-a-ones';
       expFeedback = `Yes! ${aT / 10} tens is ${aT}.`;
@@ -954,40 +967,48 @@ export function mountArena3NumberQuarry(
   const syncKeypads = () => {
     if (activeStage === '1' && factQueue[0]) {
       const item = factQueue[0];
-      keypad.sync('[data-mount="fact-keypad"]', `fact-${factTurn}`, () =>
+      const pad = keypad.sync('[data-mount="fact-keypad"]', `fact-${factTurn}`, () =>
         createTouchKeypad({
           placeholder: '?',
           maxDigits: 2,
           submitLabel: 'Check',
           externalDisplay: true,
+          standby: solved,
           onChange: mirror,
           onSubmit: (val) => submitFact(item, val),
         }),
       );
+      pad?.setStandby(solved);
     } else if (activeStage === '2' && data.expandedProblems[expIdx]) {
       const problemIdx = expIdx;
-      keypad.sync('[data-mount="expanded-keypad"]', `exp-${problemIdx}`, () =>
+      const standby = isExpandedTapOnly() || solved;
+      const pad = keypad.sync('[data-mount="expanded-keypad"]', `exp-${problemIdx}`, () =>
         createTouchKeypad({
           placeholder: '?',
           maxDigits: 3,
           submitLabel: 'Check',
           externalDisplay: true,
+          standby,
+          onStandbyInput: () => nudgeExpandedTapTarget(),
           onChange: mirror,
           onSubmit: (val) => submitExpanded(problemIdx, val),
         }),
       );
+      pad?.setStandby(standby);
     } else if (activeStage === '3' && coachUnlocked && data.storyProblems[storyIdx]) {
       const problemIdx = storyIdx;
-      keypad.sync('[data-mount="nl-keypad"]', `nl-${problemIdx}`, () =>
+      const pad = keypad.sync('[data-mount="nl-keypad"]', `nl-${problemIdx}`, () =>
         createTouchKeypad({
           placeholder: '?',
           maxDigits: 3,
           submitLabel: 'Check',
           externalDisplay: true,
+          standby: solved,
           onChange: mirror,
           onSubmit: (val) => submitNumberLine(problemIdx, val),
         }),
       );
+      pad?.setStandby(solved);
     } else {
       keypad.sync('', null, () => null as never);
     }
@@ -1030,13 +1051,12 @@ export function mountArena3NumberQuarry(
     const prob = data.expandedProblems[expIdx];
     if (!prob || expStep !== 'shatter-a' || kit.beat.busy) return;
     sfx.playBlockShatter();
+    keypad.current()?.clear();
     aShattered = true;
     aJustShattered = true;
     expStep = prob.guidedModel ? 'shatter-b' : 'split-b-tens';
     expTone = 'good';
-    expFeedback = prob.guidedModel
-      ? `${prob.a} = ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Nice!`
-      : `${prob.a} = ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Nice!`;
+    expFeedback = `${prob.a} = ${Math.floor(prob.a / 10) * 10} + ${prob.a % 10}. Nice!`;
     kit.beat.run(BEAT_MS.settle, render);
     render();
   });
@@ -1045,6 +1065,7 @@ export function mountArena3NumberQuarry(
     const prob = data.expandedProblems[expIdx];
     if (!prob || expStep !== 'shatter-b' || kit.beat.busy) return;
     sfx.playBlockShatter();
+    keypad.current()?.clear();
     bShattered = true;
     bJustShattered = true;
     expStep = 'sum-tens';
@@ -1057,6 +1078,7 @@ export function mountArena3NumberQuarry(
   kit.on('click', '[data-action="bundle-ten"]', () => {
     if (expStep !== 'bundle' || kit.beat.busy) return;
     sfx.playBundleTen();
+    keypad.current()?.clear();
     bundled = true;
     expStep = 'final-sum';
     expTone = 'good';
@@ -1146,15 +1168,15 @@ export function mountArena3NumberQuarry(
         ppwSelected = { ...ppwSelected, whole: st.missingRole === 'whole' ? '?' : String(st.whole) };
         ppwVerified = false;
       } else {
-        const delta =
-          st.direction === 'add'
-            ? (Math.floor(nlCurrent / 10) + 1) * 10 - nlCurrent
-            : -(nlCurrent % 10 === 0 ? 10 : nlCurrent % 10);
-        const next = Math.max(0, Math.min(120, nlCurrent + delta));
-        if (next !== nlCurrent) {
+        const next = friendlyTenTarget(st, nlCurrent);
+        const delta = next - nlCurrent;
+        if (delta !== 0) {
           sfx.playWoodTap(0);
           nlHops.push({ from: nlCurrent, to: next, label: delta > 0 ? `+${delta}` : `${delta}` });
           nlCurrent = next;
+          nlRescueLanding = next;
+        } else {
+          nlRescueLanding = 'edge';
         }
       }
     }
@@ -1178,6 +1200,7 @@ export function mountArena3NumberQuarry(
     sfx.playTap();
     nlCurrent = st.startValue;
     nlHops = [];
+    nlRescueLanding = null;
     render();
   });
 

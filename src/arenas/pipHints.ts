@@ -217,9 +217,9 @@ export function expandedHints(prob: ExpandedAdditionProblem, step: ExpandedStepK
       };
     case 'bundle':
       return {
-        strategy: '10 Ones make 1 new Ten! Bundle them up.',
-        scaffold: 'Pip made the Bundle button shimmer. Tap it!',
-        rescue: 'Tap the shimmering Bundle button — that is the whole first step!',
+        strategy: '10 ones make 1 new ten! Trade 10 ones for 1 ten.',
+        scaffold: 'Pip made the gold Trade 10 ones button shimmer. Tap it!',
+        rescue: 'Tap the shimmering Trade 10 ones button — that is the whole first step!',
       };
     case 'final-sum':
     default: {
@@ -244,16 +244,34 @@ export function ppwHints(st: NumberLineStoryProblem): PipHints {
   };
 }
 
-export function numberLineHints(st: NumberLineStoryProblem, current: number): PipHints {
-  const friendly =
-    st.direction === 'add' ? (Math.floor(current / 10) + 1) * 10 : current % 10 === 0 ? current - 10 : current - (current % 10);
+/** Target value of the single "Next ten" hop from `current` along `st.direction` (clamped to 0..120). */
+export function friendlyTenTarget(
+  st: Pick<NumberLineStoryProblem, 'direction'>,
+  current: number,
+): number {
+  const delta =
+    st.direction === 'add'
+      ? (Math.floor(current / 10) + 1) * 10 - current
+      : -(current % 10 === 0 ? 10 : current % 10);
+  return Math.max(0, Math.min(120, current + delta));
+}
+
+export function numberLineHints(
+  st: NumberLineStoryProblem,
+  current: number,
+  landedAt?: number | 'edge' | null,
+): PipHints {
+  const friendly = typeof landedAt === 'number' ? landedAt : friendlyTenTarget(st, current);
   return {
     strategy:
       st.direction === 'add'
         ? 'Hop to a friendly ten first, then take big +10 hops, then little +1 hops.'
         : 'Hop back to a friendly ten first, then take big -10 hops, then little -1 hops.',
-    scaffold: 'Pip made the Friendly-10 hop glow. That is a great first jump!',
-    rescue: `Pip made your first hop to the friendly ten, ${friendly}. Keep hopping!`,
+    scaffold: 'Pip made the Next ten hop glow. That is a great first jump!',
+    rescue:
+      landedAt === 'edge'
+        ? 'You are at the edge of the number line. Tap Reset, then hop from the start!'
+        : `Pip made your first hop to the friendly ten, ${friendly}. Keep hopping!`,
   };
 }
 
