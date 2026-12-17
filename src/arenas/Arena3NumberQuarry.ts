@@ -4,7 +4,8 @@ import { renderFocusBar, type FocusStepSpec } from '../ui/FocusBar';
 import { icon } from '../ui/icons';
 import { attachPipCoach, renderPipStrip } from '../ui/PipCoach';
 import { createTouchKeypad, mirrorLiveAnswer, type TouchKeypadController } from '../ui/TouchKeypad';
-import type { MathFactCard } from '../weeks/types';
+import type { MathFactCard, NumberLineStoryProblem } from '../weeks/types';
+import { layoutNumberLine, renderNumberLineSvg, type NumberLineHop } from './numberLineLayout';
 import { expandedHints, factHints, friendlyTenTarget, numberLineHints, ppwHints } from './pipHints';
 import {
   BEAT_MS,
@@ -199,51 +200,49 @@ function renderMakeTenBridge(a: number, b: number, autoBridge: boolean): string 
   `;
 }
 
+/** Default number-line box before the first on-screen measurement (jsdom / first paint). */
+const NL_DEFAULT_SIZE = { w: 640, h: 132 } as const;
+
 function buildNumberLineSvg(
   startVal: number,
-  hops: { from: number; to: number; label: string }[],
+  hops: readonly NumberLineHop[],
+  size: { w: number; h: number },
 ): string {
-  const pts = [startVal, ...hops.map((h) => h.to)];
-  const minV = Math.min(...pts) - 5;
-  const maxV = Math.max(...pts) + 5;
-  const span = Math.max(20, maxV - minV);
-  const toX = (v: number) => 42 + ((v - minV) / span) * 436;
+  return renderNumberLineSvg(layoutNumberLine(startVal, hops, size.w, size.h));
+}
 
-  const arcs = hops
-    .map((h) => {
-      const x1 = toX(h.from);
-      const x2 = toX(h.to);
-      const midX = (x1 + x2) / 2;
-      const archH = Math.abs(h.to - h.from) >= 10 ? 22 : 44;
-      const color = h.label.includes('10') ? '#c084fc' : '#f472b6';
-      return `
-        <path d="M ${x1} 92 Q ${midX} ${archH} ${x2} 92" fill="none" stroke="${color}" stroke-width="3.5" stroke-linecap="round" />
-        <text x="${midX}" y="${archH + 6}" text-anchor="middle" font-size="12" font-weight="800" fill="${color}">${h.label}</text>
-      `;
-    })
-    .join('');
+// ---------------------------------------------------------------------------------------------
+// Story Problems · Parts & Whole tap-to-place bar model
+// ---------------------------------------------------------------------------------------------
 
-  const ticks = Array.from(new Set(pts))
-    .map((v) => {
-      const x = toX(v);
-      const isCurrent = v === pts[pts.length - 1];
-      return `
-        <line x1="${x}" y1="84" x2="${x}" y2="100" stroke="${isCurrent ? '#fbbf24' : '#d8b4fe'}" stroke-width="${isCurrent ? 4 : 2.5}" stroke-linecap="round" />
-        <circle cx="${x}" cy="92" r="${isCurrent ? 6 : 4}" fill="${isCurrent ? '#fbbf24' : '#a855f7'}" />
-        <text x="${x}" y="118" text-anchor="middle" font-size="13" font-weight="800" fill="#f8f7ff">${v}</text>
-      `;
-    })
-    .join('');
+export type PpwSlot = 'whole' | 'p1' | 'p2';
+export const PPW_SLOTS: readonly PpwSlot[] = ['whole', 'p1', 'p2'];
 
-  return `
-    <svg class="number-line-svg" viewBox="0 0 520 132" width="100%" height="132">
-      <line x1="22" y1="92" x2="498" y2="92" stroke="rgba(216,180,254,0.65)" stroke-width="3.5" stroke-linecap="round" />
-      <polygon points="16,92 28,85 28,99" fill="rgba(216,180,254,0.65)" />
-      <polygon points="504,92 492,85 492,99" fill="rgba(216,180,254,0.65)" />
-      ${arcs}
-      ${ticks}
-    </svg>
-  `;
+/** The tappable chips under the bar: the two story numbers we know, then `?` (in story order). */
+export function ppwChips(st: NumberLineStoryProblem): string[] {
+  return st.missingRole === 'whole'
+    ? [String(st.part1), String(st.part2), '?']
+    : [String(st.whole), String(st.part1), '?'];
+}
+
+/** The chip that belongs on the ALL TOGETHER (Whole) bar. */
+export function ppwExpectedWhole(st: NumberLineStoryProblem): string {
+  return st.missingRole === 'whole' ? '?' : String(st.whole);
+}
+
+/**
+ * Grounded, zero-spoiler feedback for a full bar with the wrong chip on the Whole: says WHY that
+ * number is a Part (or why the Whole is not a mystery) in this story. Never names the answer.
+ */
+export function ppwWholeFeedback(st: NumberLineStoryProblem, chipOnWhole: string): string {
+  const unit = st.unit ?? 'things';
+  if (st.missingRole === 'whole') {
+    return `${chipOnWhole} ${unit} are just one group, so ${chipOnWhole} is a PART. The WHOLE is all the ${unit} together. Do we know that number yet?`;
+  }
+  if (chipOnWhole === '?') {
+    return `The story tells us how many ${unit} there were at the start, so the WHOLE is not a mystery. Which number is the big starting amount?`;
+  }
+  return `${chipOnWhole} ${unit} went away, so ${chipOnWhole} is just a PART. The WHOLE is how many ${unit} there were at the very start.`;
 }
 
 /**
@@ -305,11 +304,19 @@ export function mountArena3NumberQuarry(
 
   // Step 3 state
   let storyIdx = 0;
-  let ppwSelected: { whole: string; p1: string; p2: string } = { whole: '', p1: '', p2: '' };
-  let ppwVerified = false;
+  /** Which chip (index into ppwChips) sits on each bar slot. */
+  let ppwPlaced: Record<PpwSlot, number | null> = { whole: null, p1: null, p2: null };
+  /** A chip tapped first (waiting for a slot), or a slot tapped first (waiting for a chip). */
+  let ppwPickedChip: number | null = null;
+  let ppwPickedSlot: PpwSlot | null = null;
+  let ppwWrongWhole = false;
+  let ppwSolved = false;
+  /** True once the bar model is right: the Open Number Line + keypad take over. */
   let coachUnlocked = false;
   let nlCurrent = data.storyProblems[0]?.startValue ?? 0;
-  let nlHops: { from: number; to: number; label: string }[] = [];
+  let nlHops: NumberLineHop[] = [];
+  /** On-screen px box of the number-line SVG (1 viewBox unit = 1 px). */
+  let nlSize: { w: number; h: number } = { ...NL_DEFAULT_SIZE };
   let nlRescueLanding: number | 'edge' | null = null;
   let nlFeedback = '';
   let nlTone: 'neutral' | 'good' | 'warn' = 'neutral';
@@ -336,8 +343,11 @@ export function mountArena3NumberQuarry(
   const initStoryProblem = (idx: number) => {
     storyIdx = idx;
     const st = data.storyProblems[idx];
-    ppwSelected = { whole: '', p1: '', p2: '' };
-    ppwVerified = false;
+    ppwPlaced = { whole: null, p1: null, p2: null };
+    ppwPickedChip = null;
+    ppwPickedSlot = null;
+    ppwWrongWhole = false;
+    ppwSolved = false;
     coachUnlocked = false;
     nlCurrent = st?.startValue ?? 0;
     nlHops = [];
@@ -619,10 +629,47 @@ export function mountArena3NumberQuarry(
       `;
     }
 
-    const numChoices =
-      st.missingRole === 'whole'
-        ? [String(st.part1), String(st.part2), '?']
-        : [String(st.whole), String(st.part1), '?'];
+    const chips = ppwChips(st);
+    const slotHtml = (slot: PpwSlot, tag: string) => {
+      const chipIdx = ppwPlaced[slot];
+      const val = chipIdx === null ? '' : chips[chipIdx];
+      const cls = [
+        'ppw-slot',
+        slot === 'whole' ? 'ppw-slot-whole' : 'ppw-slot-part',
+        val ? 'is-filled' : 'is-empty',
+        val === '?' ? 'is-q' : '',
+        ppwPickedSlot === slot ? 'is-picked' : '',
+        ppwPickedChip !== null && !ppwSolved ? 'is-target' : '',
+        slot === 'whole' && ppwWrongWhole ? 'is-wrong' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      return `<button type="button" class="${cls}" data-ppw-slot="${slot}" aria-label="${tag}: ${val || 'empty'}" ${ppwSolved ? 'disabled' : ''}>
+        <span class="ppw-slot-tag">${tag}</span>
+        <span class="ppw-slot-val tabular-num">${val || '&nbsp;'}</span>
+      </button>`;
+    };
+    const placedChips = new Set(PPW_SLOTS.map((s) => ppwPlaced[s]).filter((i): i is number => i !== null));
+    const chipTray = chips
+      .map((c, i) => {
+        const cls = [
+          'ppw-chip',
+          'tabular-num',
+          c === '?' ? 'is-q' : '',
+          placedChips.has(i) ? 'is-placed' : '',
+          ppwPickedChip === i ? 'is-picked' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        return `<button type="button" class="${cls}" data-ppw-chip="${i}" aria-pressed="${ppwPickedChip === i}" ${ppwSolved ? 'disabled' : ''}>${c}</button>`;
+      })
+      .join('');
+    const ppwIdle =
+      ppwPickedChip !== null
+        ? `Now tap a spot on the bar for ${chips[ppwPickedChip]}.`
+        : ppwPickedSlot !== null
+          ? 'Now tap a number for that spot.'
+          : 'Tap a number, then tap its spot on the bar. Then Check.';
 
     const friendlyTarget = friendlyTenTarget(st, nlCurrent);
     const friendlyDelta = friendlyTarget - nlCurrent;
@@ -654,43 +701,23 @@ export function mountArena3NumberQuarry(
           coachUnlocked
             ? ''
             : `
-        <section class="ppw-gate-box locked ${pip.ladder.level >= 2 ? 'pip-glow-whole' : ''}">
-          <div class="card-tag">PARTS AND WHOLE</div>
-          ${`
-            <p class="muted-note">Which number is the <strong>whole</strong>? Which are the <strong>parts</strong>? Use <code>?</code> for the number we need.</p>
-            <div class="ppw-diagram">
-              <div class="ppw-whole-bar">
-                <span>WHOLE</span>
-                <select data-ppw="whole">
-                  <option value="">Choose...</option>
-                  ${numChoices.map((c) => `<option value="${c}" ${ppwSelected.whole === c ? 'selected' : ''}>${c}</option>`).join('')}
-                </select>
-              </div>
-              <div class="ppw-parts-row">
-                <div class="ppw-part-box">
-                  <span>PART 1</span>
-                  <select data-ppw="p1">
-                    <option value="">Choose...</option>
-                    ${numChoices.map((c) => `<option value="${c}" ${ppwSelected.p1 === c ? 'selected' : ''}>${c}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="ppw-part-box">
-                  <span>PART 2</span>
-                  <select data-ppw="p2">
-                    <option value="">Choose...</option>
-                    ${numChoices.map((c) => `<option value="${c}" ${ppwSelected.p2 === c ? 'selected' : ''}>${c}</option>`).join('')}
-                  </select>
-                </div>
-              </div>
+        <section class="ppw-gate-box ppw-bar-gate ${ppwSolved ? 'is-solved' : ''} ${pip.ladder.level >= 2 ? 'pip-glow-whole' : ''}" data-pk="ppw-${storyIdx}">
+          <p class="ppw-bar-title">Build the story bar — put <span class="ppw-q-inline">?</span> on what we need to find</p>
+          <div class="ppw-bar-model">
+            ${slotHtml('whole', 'ALL TOGETHER (Whole)')}
+            <div class="ppw-bar-parts">
+              ${slotHtml('p1', 'PART')}
+              <span class="ppw-plus" aria-hidden="true">+</span>
+              ${slotHtml('p2', 'PART')}
             </div>
-            <div class="row-actions">
-              <button type="button" class="pill-btn primary" data-action="check-ppw">Check</button>
-              <button type="button" class="big-btn gold" data-action="coach-unlock" ${ppwVerified ? '' : 'disabled'}>
-                ${icon('check', 16)}
-                <span>I told Coach my plan</span>
-              </button>
-            </div>
-          `}
+          </div>
+          <div class="ppw-chip-row">
+            <div class="ppw-chip-tray" role="group" aria-label="Story numbers">${chipTray}</div>
+            <button type="button" class="big-btn primary ppw-check-btn" data-action="check-ppw" ${ppwSolved ? 'disabled' : ''}>
+              ${icon('check', 18)}
+              <span>Check</span>
+            </button>
+          </div>
         </section>
         `
         }
@@ -700,7 +727,7 @@ export function mountArena3NumberQuarry(
             ? `
           <div class="nl-workspace">
             <div class="nl-left">
-              ${buildNumberLineSvg(st.startValue, nlHops)}
+              ${buildNumberLineSvg(st.startValue, nlHops, nlSize)}
               <div class="hop-buttons-row">
                 <button type="button" class="hop-btn tabular-num" data-hop="-10" ${nlCurrent < 10 ? 'disabled' : ''}>-10</button>
                 <button type="button" class="hop-btn tabular-num" data-hop="-1" ${nlCurrent < 1 ? 'disabled' : ''}>-1</button>
@@ -722,7 +749,7 @@ export function mountArena3NumberQuarry(
           </div>
         `
             : renderPipStrip({
-                message: nlFeedback || 'Pick the whole and the parts, then tell Coach your plan.',
+                message: nlFeedback || ppwIdle,
                 tone: nlTone,
                 ladder: pip.ladder,
                 hints: ppwHints(st),
@@ -760,7 +787,32 @@ export function mountArena3NumberQuarry(
     bJustShattered = false;
 
     syncKeypads();
+    syncNumberLineSize();
   };
+
+  /**
+   * The number line is laid out in real screen pixels: measure the SVG's CSS box and, if it differs
+   * from the size it was drawn for, redraw it at exactly that size (same frame — no visible jump).
+   */
+  const syncNumberLineSize = () => {
+    const svg = container.querySelector<SVGSVGElement>('.number-line-svg');
+    if (!svg) return;
+    // Inner (content) box: the viewBox maps onto it, so 1 unit = 1 CSS px exactly.
+    const w = Math.round(svg.clientWidth);
+    const h = Math.round(svg.clientHeight);
+    if (w < 120 || h < 60) return; // not laid out (jsdom / hidden): keep the default box
+    if (Math.abs(w - nlSize.w) <= 1 && Math.abs(h - nlSize.h) <= 1) return;
+    nlSize = { w, h };
+    const st = data.storyProblems[storyIdx];
+    if (!st) return;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = buildNumberLineSvg(st.startValue, nlHops, nlSize).trim();
+    const fresh = tpl.content.firstElementChild;
+    if (fresh) svg.replaceWith(fresh);
+  };
+  const resizeObserver =
+    typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => syncNumberLineSize());
+  resizeObserver?.observe(container);
 
   /** Solved prompt: input locks for a calm beat, then `advance` runs and the next prompt glides in. */
   const solveWithBeat = (advance: () => void) => {
@@ -1133,57 +1185,82 @@ export function mountArena3NumberQuarry(
     render();
   });
 
-  kit.on('change', '[data-ppw]', (el) => {
-    const sel = el as unknown as HTMLSelectElement;
-    const key = sel.dataset.ppw as 'whole' | 'p1' | 'p2';
-    ppwSelected[key] = sel.value;
-    ppwVerified = false;
+  /** Put chip `chipIdx` on `slot`; a chip already there swaps back to wherever the moved chip came from. */
+  const placeChip = (chipIdx: number, slot: PpwSlot) => {
+    const from = PPW_SLOTS.find((s) => ppwPlaced[s] === chipIdx) ?? null;
+    const displaced = ppwPlaced[slot];
+    if (from) ppwPlaced[from] = displaced !== chipIdx ? displaced : null;
+    ppwPlaced[slot] = chipIdx;
+    ppwPickedChip = null;
+    ppwPickedSlot = null;
+  };
+  const ppwTouched = () => {
+    ppwWrongWhole = false;
+    nlFeedback = '';
+    nlTone = 'neutral';
     sfx.playTap();
     render();
+  };
+
+  kit.on('click', '[data-ppw-chip]', (btn) => {
+    if (coachUnlocked || ppwSolved || kit.beat.busy) return;
+    const chipIdx = Number(btn.dataset.ppwChip);
+    if (!Number.isInteger(chipIdx)) return;
+    if (ppwPickedSlot) placeChip(chipIdx, ppwPickedSlot);
+    else ppwPickedChip = ppwPickedChip === chipIdx ? null : chipIdx;
+    ppwTouched();
+  });
+
+  kit.on('click', '[data-ppw-slot]', (btn) => {
+    if (coachUnlocked || ppwSolved || kit.beat.busy) return;
+    const slot = btn.dataset.ppwSlot as PpwSlot;
+    if (!PPW_SLOTS.includes(slot)) return;
+    if (ppwPickedChip !== null) placeChip(ppwPickedChip, slot);
+    else if (ppwPlaced[slot] !== null) ppwPlaced[slot] = null; // tap a filled spot = take the chip back
+    else ppwPickedSlot = ppwPickedSlot === slot ? null : slot;
+    ppwTouched();
   });
 
   kit.on('click', '[data-action="check-ppw"]', () => {
     const st = data.storyProblems[storyIdx];
-    if (!st || kit.beat.busy) return;
-    const expectedWhole = st.missingRole === 'whole' ? '?' : String(st.whole);
-    const expectedParts =
-      st.missingRole === 'whole'
-        ? [String(st.part1), String(st.part2)].sort()
-        : [String(st.part1), '?'].sort();
-    const chosenParts = [ppwSelected.p1, ppwSelected.p2].sort();
-
-    if (
-      ppwSelected.whole === expectedWhole &&
-      chosenParts[0] === expectedParts[0] &&
-      chosenParts[1] === expectedParts[1]
-    ) {
-      sfx.playSparkle();
-      ppwVerified = true;
-      nlTone = 'good';
-      nlFeedback = `Yes! Now tell Coach your plan.`;
+    if (!st || coachUnlocked || ppwSolved || kit.beat.busy) return;
+    const chips = ppwChips(st);
+    if (PPW_SLOTS.some((s) => ppwPlaced[s] === null)) {
+      sfx.playSoftBoing();
+      nlTone = 'neutral';
+      nlFeedback = 'Put a chip on every spot of the bar first.';
       render();
-    } else {
-      sfx.playRewindShield();
-      ppwVerified = false;
-      nlTone = 'warn';
-      pip.ladder.recordMiss();
-      nlFeedback =
-        st.missingRole === 'whole'
-          ? `Putting two groups together? Then the whole is "?".`
-          : `We know the whole (${st.whole}), so one part is "?".`;
-      kit.beat.run(BEAT_MS.slip);
-      render();
-      replayClass(container.querySelector('.ppw-gate-box'), 'wobble');
+      replayClass(container.querySelector('.ppw-bar-model'), 'wobble');
+      return;
     }
-  });
-
-  kit.on('click', '[data-action="coach-unlock"]', () => {
-    if (!ppwVerified || kit.beat.busy) return;
-    sfx.playBeaconIgnite();
-    coachUnlocked = true;
-    nlTone = 'good';
-    nlFeedback = `Hop on the number line, then type the answer.`;
+    const onWhole = chips[ppwPlaced.whole!];
+    if (onWhole === ppwExpectedWhole(st)) {
+      sfx.playSparkle();
+      ppwSolved = true;
+      ppwPickedChip = null;
+      ppwPickedSlot = null;
+      nlTone = 'good';
+      const p1 = chips[ppwPlaced.p1!];
+      const p2 = chips[ppwPlaced.p2!];
+      nlFeedback = `Yes! ${p1} + ${p2} = ${onWhole}. Part + Part = Whole.`;
+      kit.beat.run(BEAT_MS.advance, () => {
+        sfx.playBeaconIgnite();
+        coachUnlocked = true;
+        nlTone = 'good';
+        nlFeedback = 'Hop on the number line, then type the answer.';
+        render();
+      });
+      render();
+      return;
+    }
+    sfx.playRewindShield();
+    ppwWrongWhole = true;
+    nlTone = 'warn';
+    pip.ladder.recordMiss();
+    nlFeedback = ppwWholeFeedback(st, onWhole);
+    kit.beat.run(BEAT_MS.slip);
     render();
+    replayClass(container.querySelector('.ppw-bar-model'), 'wobble');
   });
 
   kit.on('click', '[data-hop]', (btn) => {
@@ -1212,8 +1289,9 @@ export function mountArena3NumberQuarry(
       const st = data.storyProblems[storyIdx];
       if (!st) return;
       if (!coachUnlocked) {
-        ppwSelected = { ...ppwSelected, whole: st.missingRole === 'whole' ? '?' : String(st.whole) };
-        ppwVerified = false;
+        if (ppwSolved) return;
+        placeChip(ppwChips(st).indexOf(ppwExpectedWhole(st)), 'whole');
+        ppwWrongWhole = false;
       } else {
         const next = friendlyTenTarget(st, nlCurrent);
         const delta = next - nlCurrent;
@@ -1258,6 +1336,7 @@ export function mountArena3NumberQuarry(
 
   return {
     destroy: () => {
+      resizeObserver?.disconnect();
       keypad.destroy();
       pip.destroy();
       kit.destroy();

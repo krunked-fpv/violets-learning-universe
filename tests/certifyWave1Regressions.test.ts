@@ -110,9 +110,9 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     const mounted = mountArena3NumberQuarry(h.host, h.ctx);
 
     const pick = (role: string, value: string) => {
-      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
-      sel.value = value;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      // Tap-to-place bar model: tap the story chip, then tap its spot on the bar
+      [...h.host.querySelectorAll<HTMLButtonElement>('[data-ppw-chip]')].find((b) => b.textContent!.trim() === value)!.click();
+      h.host.querySelector<HTMLButtonElement>(`[data-ppw-slot="${role}"]`)!.click();
     };
 
     const expectedLandings = [40, 60, 40];
@@ -128,7 +128,7 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
         pick('p2', '?');
       }
       h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
-      h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+      vi.advanceTimersByTime(800); // the single Check opens the number line after a calm beat
 
       // Clue 1 -> Clue 2 -> Clue 3
       const askPip = () => h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
@@ -307,16 +307,16 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     );
     const mounted = mountArena3NumberQuarry(h.host, h.ctx);
     const pick = (role: string, value: string) => {
-      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
-      sel.value = value;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      // Tap-to-place bar model: tap the story chip, then tap its spot on the bar
+      [...h.host.querySelectorAll<HTMLButtonElement>('[data-ppw-chip]')].find((b) => b.textContent!.trim() === value)!.click();
+      h.host.querySelector<HTMLButtonElement>(`[data-ppw-slot="${role}"]`)!.click();
     };
     // Story 1 starts at 37 (add)
     pick('whole', '?');
     pick('p1', '37');
     pick('p2', '25');
     h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+    vi.advanceTimersByTime(800); // the single Check opens the number line after a calm beat
 
     // Climb to 117 (37 + 8*10 = 117)
     for (let i = 0; i < 8; i++) {
@@ -356,15 +356,15 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     );
     const mounted = mountArena3NumberQuarry(h.host, h.ctx);
     const pick = (role: string, value: string) => {
-      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
-      sel.value = value;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      // Tap-to-place bar model: tap the story chip, then tap its spot on the bar
+      [...h.host.querySelectorAll<HTMLButtonElement>('[data-ppw-chip]')].find((b) => b.textContent!.trim() === value)!.click();
+      h.host.querySelector<HTMLButtonElement>(`[data-ppw-slot="${role}"]`)!.click();
     };
     pick('whole', '?');
     pick('p1', '37');
     pick('p2', '25');
     h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+    vi.advanceTimersByTime(800); // the single Check opens the number line after a calm beat
 
     const ask = () => h.host.querySelector<HTMLButtonElement>('[data-action="ask-pip"]')!.click();
     ask();

@@ -275,8 +275,8 @@ export function ppwHints(st: NumberLineStoryProblem): PipHints {
       st.missingRole === 'whole'
         ? 'Are we putting two groups together? Then the total is the WHOLE we are finding.'
         : 'Do we already know the starting total? That total is the WHOLE, and one PART is missing.',
-    scaffold: 'Pip lit up the WHOLE bar. The WHOLE is the biggest amount in the story.',
-    rescue: 'Pip set the WHOLE for you. Now you choose the two PARTS!',
+    scaffold: 'Pip lit up the ALL TOGETHER bar. The WHOLE is the biggest amount in the story.',
+    rescue: 'Pip put a chip on the ALL TOGETHER bar for you. Now put the other two chips on the PARTS!',
   };
 }
 

@@ -3607,35 +3607,183 @@ code {
   color: #d1fae5;
 }
 
-.ppw-diagram {
+/* Arena 3 · Parts & Whole tap-to-place bar model (no dropdowns, one Check) */
+.ppw-bar-gate {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 440px;
-  margin: 10px 0;
+  gap: 10px;
 }
 
-.ppw-whole-bar,
-.ppw-part-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(216, 180, 254, 0.34);
-  font-weight: 700;
-  font-size: 0.86rem;
+.ppw-bar-title {
+  margin: 0;
+  text-align: center;
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #f4f2ff;
 }
 
-.ppw-parts-row {
+.ppw-q-inline {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 2px dashed rgba(251, 191, 36, 0.85);
+  color: var(--gold, #fbbf24);
+  font-weight: 900;
+  text-align: center;
+}
+
+.ppw-bar-model {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
   gap: 8px;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
 }
 
-.ppw-diagram select,
+.ppw-bar-parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+}
+
+.ppw-plus {
+  font-size: 1.4rem;
+  font-weight: 900;
+  color: rgba(233, 213, 255, 0.8);
+}
+
+.ppw-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+  min-height: 66px;
+  padding: 5px 10px;
+  border-radius: 14px;
+  border: 2px dashed rgba(216, 180, 254, 0.6);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font: inherit;
+  cursor: pointer;
+  transition: box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+
+.ppw-slot-whole {
+  border-color: rgba(192, 132, 252, 0.85);
+  background: linear-gradient(180deg, rgba(168, 85, 247, 0.34), rgba(168, 85, 247, 0.16));
+}
+
+.ppw-slot-part {
+  border-color: rgba(244, 114, 182, 0.75);
+  background: rgba(244, 114, 182, 0.14);
+}
+
+.ppw-slot.is-filled {
+  border-style: solid;
+}
+
+.ppw-slot-tag {
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: rgba(233, 213, 255, 0.88);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+.ppw-slot-val {
+  font-size: 1.75rem;
+  font-weight: 900;
+  line-height: 1.15;
+  min-height: 1.15em;
+  color: #fff;
+}
+
+.ppw-slot.is-q .ppw-slot-val {
+  color: var(--gold, #fbbf24);
+}
+
+.ppw-slot.is-target {
+  box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.45), 0 0 16px rgba(251, 191, 36, 0.2);
+}
+
+.ppw-slot.is-picked {
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.95), 0 0 18px rgba(251, 191, 36, 0.35);
+}
+
+.ppw-slot.is-wrong {
+  border-color: rgba(248, 113, 113, 0.95);
+  box-shadow: 0 0 0 2px rgba(248, 113, 113, 0.35);
+}
+
+.ppw-slot:disabled {
+  cursor: default;
+}
+
+.ppw-bar-gate.is-solved .ppw-slot {
+  border-style: solid;
+  border-color: rgba(52, 211, 153, 0.85);
+}
+
+.ppw-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 16px;
+}
+
+.ppw-chip-tray {
+  display: flex;
+  gap: 10px;
+}
+
+.ppw-chip {
+  min-width: 72px;
+  min-height: 56px;
+  padding: 0 16px;
+  border-radius: 16px;
+  border: 2px solid rgba(251, 191, 36, 0.65);
+  background: rgba(251, 191, 36, 0.16);
+  color: #fef3c7;
+  font: inherit;
+  font-size: 1.6rem;
+  font-weight: 900;
+  cursor: pointer;
+  transition: box-shadow 0.18s ease, opacity 0.18s ease;
+}
+
+.ppw-chip.is-q {
+  border-style: dashed;
+  border-color: rgba(216, 180, 254, 0.85);
+  background: rgba(168, 85, 247, 0.18);
+  color: var(--gold, #fbbf24);
+}
+
+.ppw-chip.is-placed {
+  opacity: 0.36;
+}
+
+.ppw-chip.is-picked {
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.95), 0 0 18px rgba(251, 191, 36, 0.4);
+}
+
+.ppw-chip:disabled {
+  cursor: default;
+}
+
+.ppw-check-btn {
+  min-height: 56px;
+  padding: 0 26px;
+}
+
 .opinion-row select {
   min-height: var(--hit);
   padding: 8px 12px;
@@ -3647,9 +3795,24 @@ code {
 }
 
 .number-line-svg {
+  display: block;
   background: rgba(0, 0, 0, 0.28);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: var(--radius-lg);
+}
+
+/* Dark halo so every label stays legible where an arc passes behind it */
+.number-line-svg text {
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke;
+  stroke: rgba(12, 8, 30, 0.88);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.number-line-svg text.nl-current {
+  stroke: none;
 }
 
 .hop-buttons-row {
@@ -4297,7 +4460,7 @@ code {
 
 /* Input is locked during a transition beat — answer buttons rest instead of reacting */
 .overlay-panel[data-beat='busy'] :is(.hopper-btn, .lever-btn, .comp-choice-btn, .qwerty-key, .kp-btn,
-    .kp-submit-btn, .coin-pick-btn, .placed-coin, .hop-btn, .word-chip, .check-step-btn, .pill-btn[data-action='check-ppw']) {
+    .kp-submit-btn, .coin-pick-btn, .placed-coin, .hop-btn, .word-chip, .check-step-btn, .ppw-check-btn, .ppw-chip, .ppw-slot) {
   pointer-events: none;
   cursor: default;
 }
@@ -4797,13 +4960,8 @@ code {
   margin-bottom: 8px;
 }
 
-.overlay-backdrop.is-focus .ppw-diagram {
-  margin: 6px 0;
-  gap: 6px;
-}
-
 .overlay-backdrop.is-focus .number-line-svg {
-  height: 116px;
+  height: 132px;
 }
 
 .overlay-backdrop.is-focus .hop-buttons-row {
@@ -5947,7 +6105,7 @@ mark.pip-clue-sentence {
 .coin-pick-btn.is-pip-target,
 .hop-btn.is-pip-target,
 .parts-group.is-pip-target,
-.ppw-gate-box.pip-glow-whole .ppw-whole-bar {
+.ppw-gate-box.pip-glow-whole .ppw-slot-whole {
   outline: 2.5px dashed rgba(253, 230, 138, 0.95);
   outline-offset: 3px;
   box-shadow: 0 0 18px rgba(251, 191, 36, 0.4);
@@ -10068,10 +10226,6 @@ mark.pip-clue-sentence {
   border-bottom: 0;
 }
 
-.overlay-backdrop.is-focus .focus-studio :is(.ppw-whole-bar, .ppw-part-box) {
-  background: var(--flat-tint);
-  border-color: transparent;
-}
 /* Arenas 1 & 4: the word IS the hero — no purple pill box around it */
 .overlay-backdrop.is-focus .focus-studio .ore-crystal-block {
   background: transparent;

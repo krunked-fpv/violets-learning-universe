@@ -256,9 +256,9 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
     const h = harness(withBoards({ arena3: { flashcardsDone: true, expandedDone: true, numberLineDone: false } }));
     const mounted = mountArena3NumberQuarry(h.host, h.ctx);
     const pick = (role: string, value: string) => {
-      const sel = h.host.querySelector<HTMLSelectElement>(`[data-ppw="${role}"]`)!;
-      sel.value = value;
-      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      // Tap-to-place bar model: tap the story chip, then tap its spot on the bar
+      [...h.host.querySelectorAll<HTMLButtonElement>('[data-ppw-chip]')].find((b) => b.textContent!.trim() === value)!.click();
+      h.host.querySelector<HTMLButtonElement>(`[data-ppw-slot="${role}"]`)!.click();
     };
     for (const st of CARTRIDGE_2026_12_14.arena3.storyProblems) {
       if (st.missingRole === 'whole') {
@@ -271,7 +271,7 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
         pick('p2', '?');
       }
       h.host.querySelector<HTMLButtonElement>('[data-action="check-ppw"]')!.click();
-      h.host.querySelector<HTMLButtonElement>('[data-action="coach-unlock"]')!.click();
+      vi.advanceTimersByTime(800); // the single Check opens the number line after a calm beat
       keypadSubmit(h.host, String(st.targetAnswer));
       settle();
     }

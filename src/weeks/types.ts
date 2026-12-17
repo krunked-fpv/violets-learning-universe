@@ -100,6 +100,8 @@ export interface NumberLineStoryProblem {
   part1: number;
   part2: number;
   missingRole: 'whole' | 'part2';
+  /** Plural story noun (`lanterns`) for the Parts & Whole bar's kid-plain feedback. */
+  unit?: string;
   startValue: number;
   targetAnswer: number;
   direction: 'add' | 'sub';
