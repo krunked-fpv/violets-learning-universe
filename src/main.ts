@@ -8,7 +8,10 @@ import { sfx } from './audio/sfx';
 import { describeVoiceFailure, voiceEngine, type VoiceDiagnostics } from './audio/voiceEngine';
 import {
   claimVault,
+  alignRestoredState,
   awardHomeworkGems,
+  LESSON_OBJECTIVE_GEMS,
+  READY_CHECK_GEMS,
   buyPrismVault,
   buySanctuaryPet,
   buySanctuaryWonder,
@@ -563,11 +566,13 @@ function bootUniverse(): void {
       cartridge,
       getState: () => state,
       updateState: (updater) => commitState(updater(state)),
-      awardGems: (amount, reason, objective = reason) => {
-        const next = awardHomeworkGems(state, amount, `arena-${arenaIndex}/${objective}`);
+      awardGems: (_amount, reason, objective = reason) => {
+        // v6 scarce economy: lesson objectives are still celebrated once per cartridge, but Gems
+        // only come from the daily ring (station clears, Biome Treasures, the Daily Crown Chest)
+        const next = awardHomeworkGems(state, LESSON_OBJECTIVE_GEMS, `arena-${arenaIndex}/${objective}`);
         if (next === state) return;
         commitState(next);
-        toast(`+${amount} Gems — ${reason}`, 'sparkle');
+        toast(LESSON_OBJECTIVE_GEMS > 0 ? `+${LESSON_OBJECTIVE_GEMS} Gems — ${reason}` : `★ ${reason}`, 'sparkle');
       },
       awardBlocks: (amount, _reason) => {
         commitState({ ...state, blockInventory: state.blockInventory + amount });
@@ -575,8 +580,10 @@ function bootUniverse(): void {
       },
       toggleSfx: () => toggleMasterAudio(),
       completeReadyCheck: () => {
-        const next = awardHomeworkGems(state, 50, 'arena-0/ready-check');
-        if (next !== state) toast('+50 Gems · Ready Check', 'gold');
+        const next = awardHomeworkGems(state, READY_CHECK_GEMS, 'arena-0/ready-check');
+        if (next !== state) {
+          toast(READY_CHECK_GEMS > 0 ? `+${READY_CHECK_GEMS} Gems · Ready Check` : 'Ready Check done! Clear any station to light its bridges.', 'gold');
+        }
         commitState({ ...next, readyCheckDone: true });
         // Let the launchpad finish its input handler before unmounting.
         queueMicrotask(() => {
@@ -859,10 +866,9 @@ function bootUniverse(): void {
         toast('Fresh adventure started with Pip and 40 Gems.', 'gold');
       },
       onApplyImportedState: (next) => {
-        const aligned =
-          next.weekId === cartridge.weekId
-            ? next
-            : migrateStateToActiveWeek(next, cartridge.weekId);
+        // Same rules as a boot: an older backup is rolled to today (bridges re-frosted, unopened
+        // Crown Chest gone) before it touches the world, then lined up with the active cartridge
+        const aligned = alignRestoredState(next, cartridge.weekId);
         commitState(aligned);
         engine.setSkyMood(aligned.skyMood);
         engine.setSkyMode(aligned.skyMode);
@@ -919,7 +925,7 @@ function bootUniverse(): void {
           sfx.playWardrobeUnlock();
           toast(`Unlocked: ${WARDROBE_LABELS[result.unlocked]}!`, 'gold');
         }
-        toast(`Sky-Crate smashed  ·  +${result.gems} Gems  ·  +${result.blocks} Blocks`, 'sparkle');
+        toast(`Sky-Crate smashed  ·  ${result.gems ? `+${result.gems} Gems  ·  ` : ''}+${result.blocks} Blocks`, 'sparkle');
       },
       onHearth: () => sfx.playHearth(),
       onCollect: ({ blocks, gems }) => {

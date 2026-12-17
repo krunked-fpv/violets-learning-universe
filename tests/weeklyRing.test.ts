@@ -4,12 +4,18 @@ import {
   DAILY_CROWN_GEMS,
   DAILY_STATION_GEMS,
   DAILY_TREASURE_GEMS,
+  LESSON_OBJECTIVE_GEMS,
   MAX_DAILY_RING_GEMS,
+  MAX_WEEKLY_TROPHIES,
+  READY_CHECK_GEMS,
   SHOP_COLLECTIBLES,
   SHOP_COMPANION_IDS,
   SHOP_DECOR_IDS,
   SHOP_WEARABLE_IDS,
+  SKY_CRATE_GEMS,
+  alignRestoredState,
   applyCalendarDayRollover,
+  awardHomeworkGems,
   applyStartNewWeek,
   applyStartNextDay,
   availableBiomeTreasures,
@@ -22,12 +28,14 @@ import {
   resolveWeeklyMonument,
   sanitizeState,
   setWeeklyMonument,
+  smashSkyCrate,
   toggleShopWearable,
   trophyPlaque,
   tryAwardArenaStar,
   type UniverseState,
+  type WeeklyTrophyRecord,
 } from '../src/state/storage';
-import { decodeSyncCode, encodeSyncCode } from '../src/state/syncCode';
+import { decodeSyncCode, encodeSyncCode, exportStateJson, importStateJson } from '../src/state/syncCode';
 import { CARTRIDGE_2026_12_14 } from '../src/weeks/2026-12-14';
 import { MONUMENT_LIBRARY } from '../src/weeks/monuments';
 import { MONUMENT_IDS } from '../src/weeks/types';
@@ -230,7 +238,8 @@ describe('v6 scarce economy lock', () => {
     const farmed = fullDay(relocked);
     expect(farmed.gems).toBe(crowned.gems);
     expect(farmed.blockInventory).toBe(crowned.blockInventory);
-    expect(farmed.weeklyMonumentStage).toBe(2); // the plaza still grows, just no Gem farm
+    expect(farmed.dailyCrownClaimed).toBe(true); // the chest still opens for fun...
+    expect(farmed.weeklyMonumentStage).toBe(1); // ...but one Monument Day Charge per calendar day
 
     // The next real day pays again in full
     const tomorrow = fullDay(applyCalendarDayRollover(crowned, '2026-12-15'));
@@ -283,6 +292,90 @@ describe('v6 scarce economy lock', () => {
     const forged = sanitizeState({ ...s, shopOwned: ['nova', 'gold_yacht'], shopWorn: ['aurora_wings'] });
     expect(forged.shopOwned).toEqual(['nova']);
     expect(forged.shopWorn).toEqual([]);
+  });
+});
+
+describe('v6 sniper-audit blockers stay closed', () => {
+  it('legacy reward paths pay 0 Gems: Sky-Crates, Ready Check and lesson objectives', () => {
+    expect(SKY_CRATE_GEMS).toBe(0);
+    expect(READY_CHECK_GEMS).toBe(0);
+    expect(LESSON_OBJECTIVE_GEMS).toBe(0);
+    // A first full day: five first-clear Sky-Crates smashed + the whole ring = the ring payout only
+    const start = createDefaultState(WEEK, MON);
+    let s = fullDay(start, [4, 1, 5, 2, 3]);
+    expect(s.skyCrates).toEqual([1, 2, 3, 4, 5]);
+    for (const crate of [1, 2, 3, 4, 5]) s = smashSkyCrate(s, crate).state;
+    s = awardHomeworkGems(s, READY_CHECK_GEMS, 'arena-0/ready-check');
+    s = awardHomeworkGems(s, LESSON_OBJECTIVE_GEMS, 'arena-1/sort/pause');
+    expect(s.gems - start.gems).toBe(MAX_DAILY_RING_GEMS);
+    expect(s.wardrobeUnlocked).toEqual(['cape', 'hat', 'wings']); // the crates still give their prizes
+  });
+
+  it('repeated same-day Start Next Day can never pour more than one Monument charge (no Monday trophy)', () => {
+    let s = fullDay(createDefaultState(WEEK, MON));
+    for (let i = 0; i < 3; i++) s = fullDay(applyStartNextDay(s, MON));
+    expect(s.weeklyMonumentStage).toBe(1);
+    expect(s.monumentChargeDay).toBe(MON);
+    expect(claimWeeklyTrophy(s, MON).claimed).toBe(false);
+    // The charge day survives a reload + a Sync Code round trip, so a reload cannot reopen the tap
+    const reloaded = sanitizeState(JSON.parse(JSON.stringify(s)));
+    expect(reloaded.monumentChargeDay).toBe(MON);
+    expect(fullDay(applyStartNextDay(reloaded, MON)).weeklyMonumentStage).toBe(1);
+    const synced = decodeSyncCode(encodeSyncCode(s));
+    expect(synced.ok && synced.state.monumentChargeDay).toBe(MON);
+    // A forged charge day is dropped
+    expect(sanitizeState({ ...s, monumentChargeDay: 'tomorrow' }).monumentChargeDay).toBe('');
+    // Start New Week re-plants Stage 0; today's charge is then allowed once for the fresh board
+    const week = fullDay(applyStartNewWeek(s, WEEK, MON));
+    expect(week.weeklyMonumentStage).toBe(1);
+    expect(fullDay(applyStartNextDay(week, MON)).weeklyMonumentStage).toBe(1);
+  });
+
+  it('restoring yesterday\'s 5/5 backup re-frosts the ring and refuses yesterday\'s unopened Crown Chest', () => {
+    const yesterday = clear(createDefaultState(WEEK, MON), 1, 2, 3, 4, 5);
+    expect(computeRingBridgeState(yesterday.dailyCompletedArenas).crownChestReady).toBe(true);
+    const backup = importStateJson(exportStateJson(yesterday));
+    expect(backup.ok).toBe(true);
+    if (!backup.ok) return;
+    const restored = alignRestoredState(backup.state, WEEK, '2026-12-15');
+    expect(restored.lastActiveDate).toBe('2026-12-15');
+    expect(restored.dailyCompletedArenas).toEqual([]);
+    expect(computeRingBridgeState(restored.dailyCompletedArenas).openIslands).toEqual([]);
+    expect(claimDailyCrownChest(restored).claimed).toBe(false);
+    expect(restored.weeklyMonumentStage).toBe(yesterday.weeklyMonumentStage);
+    expect(restored.gems).toBe(yesterday.gems);
+    // A same-day backup is restored as-is
+    expect(alignRestoredState(yesterday, WEEK, MON).dailyCompletedArenas).toEqual([1, 2, 3, 4, 5]);
+    // A backup from another cartridge AND another day is re-frosted too
+    const otherWeek = alignRestoredState({ ...yesterday, weekId: '2026-12-07' }, WEEK, '2026-12-15');
+    expect(otherWeek.weekId).toBe(WEEK);
+    expect(otherWeek.dailyCompletedArenas).toEqual([]);
+    expect(claimDailyCrownChest(otherWeek).claimed).toBe(false);
+  });
+
+  it('trophies are permanent: #13 and #53 never evict the first one, from storage or from sanitize', () => {
+    const won = (n: number): WeeklyTrophyRecord => ({
+      weekId: WEEK, monumentId: MONUMENT_IDS[n % 2], trophyName: MONUMENT_LIBRARY[MONUMENT_IDS[n % 2]].trophyName,
+      completedDate: `2026-12-${String((n % 28) + 1).padStart(2, '0')}`,
+    });
+    const shelf = Array.from({ length: 52 }, (_, n) => won(n));
+    const finale = { ...createDefaultState(WEEK, MON), weeklyMonumentStage: 4, weeklyTrophies: shelf };
+    const got = claimWeeklyTrophy(finale, '2026-12-17');
+    expect(got.claimed).toBe(true);
+    expect(got.state.weeklyTrophies).toHaveLength(53);
+    expect(got.state.weeklyTrophies[0]).toEqual(shelf[0]);
+    expect(sanitizeState(JSON.parse(JSON.stringify(got.state))).weeklyTrophies).toEqual(got.state.weeklyTrophies);
+    const synced = decodeSyncCode(encodeSyncCode(got.state));
+    expect(synced.ok && synced.state.weeklyTrophies).toEqual(got.state.weeklyTrophies);
+    // At the anti-forgery bound a claim is refused rather than deleting an earned trophy
+    const full = { ...finale, weeklyTrophies: Array.from({ length: MAX_WEEKLY_TROPHIES }, (_, n) => won(n)) };
+    const refused = claimWeeklyTrophy(full, '2026-12-17');
+    expect(refused.claimed).toBe(false);
+    expect(refused.state.weeklyTrophies).toBe(full.weeklyTrophies);
+    // A forged oversize list keeps the earliest trophies
+    const forged = sanitizeState({ ...full, weeklyTrophies: [...full.weeklyTrophies, won(999)] });
+    expect(forged.weeklyTrophies).toHaveLength(MAX_WEEKLY_TROPHIES);
+    expect(forged.weeklyTrophies[0]).toEqual(full.weeklyTrophies[0]);
   });
 });
 
@@ -438,7 +531,11 @@ describe('v6 Weekly Ring — live engine at crowned 5/5 Ultra 4K stays <= 80 dra
       step(120);
       const qa = engine.getWeeklyRingQa();
       expect(qa.monument).toMatchObject({ id, stage: 4, claimable: true });
-      expect(qa.trophies).toHaveLength(12);
+      // All 14 trophies stay in the world: 12 seats, trophies 13 + 14 stack onto seats 0 + 1
+      expect(qa.trophies).toHaveLength(trophies.length);
+      expect(qa.trophies.map((t) => t.plaque)).toEqual(trophies.map((t) => t.plaque));
+      expect(new Set(qa.trophies.map((t) => t.seat)).size).toBe(12);
+      expect(qa.trophies.slice(12).map((t) => [t.seat, t.tier])).toEqual([[0, 1], [1, 1]]);
       expect(new Set(qa.trophies.map((t) => t.plaque.split(' · ')[0]))).toEqual(
         new Set(['Frostcrystal Heart-Tree', 'Giant Glitter Snowman']),
       );

@@ -534,7 +534,31 @@ export function monumentSignature(id: MonumentId, stage: number): string {
 const TROPHY_RADIUS = 4.0;
 /** 0.35 rad at r=4 → ~1.39u between neighbouring seats; 12 seats span ±110° about +x. */
 const TROPHY_STEP = 0.35;
+/** Pedestal seats on the Trophy Walk arc (trophy 13+ stacks onto seat 1+ — nothing ever leaves the world). */
 export const TROPHY_WALK_MAX = 12;
+/** Height of one earlier trophy's memory layer under a seat's newest miniature. */
+export const TROPHY_MEMORY_LAYER_H = 0.12;
+
+/**
+ * Every claimed trophy keeps a place in the world: trophy `i` (oldest first) sits on seat
+ * `i % TROPHY_WALK_MAX` at tier `floor(i / TROPHY_WALK_MAX)`. A seat's newest trophy wears the full
+ * miniature; the earlier ones on that seat stay as glowing memory layers in its column.
+ */
+export function trophyWalkSlot(index: number): { seat: number; tier: number } {
+  const i = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
+  return { seat: i % TROPHY_WALK_MAX, tier: Math.floor(i / TROPHY_WALK_MAX) };
+}
+
+/** Trophy indices (oldest first) resting on each seat, for a collection of `count` trophies. */
+export function trophyWalkStacks(count: number): number[][] {
+  const n = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+  const stacks: number[][] = [];
+  for (let i = 0; i < n; i++) {
+    const { seat } = trophyWalkSlot(i);
+    (stacks[seat] ??= []).push(i);
+  }
+  return stacks;
+}
 
 /**
  * Pedestal seats on an arc around the monument, on the side away from the plaza (-x).
@@ -552,7 +576,11 @@ export function trophyWalkSeats(count: number, site: Site): { x: number; z: numb
   return seats;
 }
 
-/** Low stone memory pedestal with a ~0.6u miniature of the monument's Finale on top. */
+/**
+ * Low stone memory pedestal with a ~0.6u miniature of the monument's Finale on top. `earlier` lists
+ * the older trophies sharing this seat (oldest first): each stays as one glowing memory layer
+ * (1 box) in the column under the newest miniature, so a trophy never leaves the world.
+ */
 export function drawTrophyPedestal(
   pen: MonumentPen,
   monumentId: MonumentId,
@@ -563,16 +591,22 @@ export function drawTrophyPedestal(
   t: number,
   camera: Camera,
   flash = 0,
+  earlier: readonly MonumentId[] = [],
 ): void {
   const fl = clamp01(flash);
   const f = frame(pen, camera, x, y, z, yaw, 1, 1 + 1.4 * fl);
-  const mood = MONUMENT_LIBRARY[monumentId]?.plazaMood.glow ?? HEART_TREE_PALETTE.auraBeam;
+  const moodOf = (id: MonumentId): number => MONUMENT_LIBRARY[id]?.plazaMood.glow ?? HEART_TREE_PALETTE.auraBeam;
+  const mood = moodOf(monumentId);
   f.part(STONE, 0, 0.08, 0, 0.8, 0.16, 0.8);
   f.part(STONE_CAP, 0, 0.33, 0, 0.6, 0.34, 0.6, 1, 0, QUARTER);
   f.part(STONE_CAP, 0, 0.55, 0, 0.78, 0.1, 0.78);
   f.part(mood, 0, 0.6, 0, 0.7, 0.02, 0.7, 1.4);
   f.part(0xffd54a, 0, 0.3, 0.32, 0.3, 0.1, 0.03, 1.5); // gold name plate on the front
-  const y0 = 0.61;
+  earlier.forEach((id, j) => {
+    f.part(moodOf(id), 0, 0.61 + TROPHY_MEMORY_LAYER_H * (j + 0.5), 0, 0.62, TROPHY_MEMORY_LAYER_H - 0.02, 0.62,
+      j % 2 ? 1.15 : 1.35, 0, j % 2 ? QUARTER : 0);
+  });
+  const y0 = 0.61 + TROPHY_MEMORY_LAYER_H * earlier.length;
   const m = f.child(0, y0, 0, 0.35 * Math.sin(t * 0.5));
   if (monumentId === 'glitter-snowman') {
     const S = SNOWMAN_PALETTE;

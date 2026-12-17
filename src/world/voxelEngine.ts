@@ -28,6 +28,7 @@ import {
 } from '../state/storage';
 import {
   MONUMENT_FOOTPRINT_RADIUS,
+  TROPHY_MEMORY_LAYER_H,
   TROPHY_WALK_MAX,
   drawBiomeTreasure,
   drawRingLinkGlow,
@@ -37,6 +38,8 @@ import {
   drawTrophyPedestal,
   drawWeeklyMonument,
   trophyWalkSeats,
+  trophyWalkSlot,
+  trophyWalkStacks,
 } from './weeklyMonuments';
 import {
   CLOCK_GEAR_SPEED,
@@ -140,7 +143,7 @@ export interface WeeklyRingView {
   readonly stageLabel: string;
   /** Thursday Finale reached and this week's trophy not yet claimed. */
   readonly trophyClaimable: boolean;
-  /** Permanent Weekly Trophies, oldest first (the Trophy Walk shows the newest 12). */
+  /** Permanent Weekly Trophies, oldest first (all shown: 12 Trophy Walk seats, trophy 13+ stacks as memory layers). */
   readonly trophies: readonly { readonly monumentId: MonumentId; readonly plaque: string }[];
 }
 
@@ -169,7 +172,8 @@ const RING_LINK_GLOW = 0xffe6a3;
 /** v6 read-only QA view of the Weekly Ring world props. */
 export interface WeeklyRingQa {
   readonly monument: { readonly id: MonumentId; readonly stage: number; readonly x: number; readonly y: number; readonly z: number; readonly claimable: boolean } | null;
-  readonly trophies: readonly { readonly x: number; readonly z: number; readonly plaque: string }[];
+  /** Every claimed trophy (oldest first) with the Trophy Walk seat + stack tier it rests on. */
+  readonly trophies: readonly { readonly x: number; readonly z: number; readonly seat: number; readonly tier: number; readonly plaque: string }[];
   readonly treasures: readonly { readonly island: number; readonly x: number; readonly y: number; readonly z: number }[];
   readonly litLinks: readonly string[];
   readonly shoreGates: readonly { readonly link: string; readonly island: number; readonly x: number; readonly z: number }[];
@@ -1788,6 +1792,8 @@ export class VoxelEngine {
   private ringSitesFor?: FrostcrystalIslandSpec;
   private monumentFlash = 0;
   private trophyFlash: number[] = [];
+  /** Per Trophy Walk seat: how many taps so far (steps newest → oldest through a stacked seat). */
+  private trophyBrowse: number[] = [];
   private companionCheer = new Map<string, number>();
   // v5.0 Phase 1 — Bridge Gates + biome playground toys (every visual rides the shared Meadow pens / particle pool)
   private gateBumpAt = -Infinity;
@@ -5557,9 +5563,12 @@ export class VoxelEngine {
     if (ring) {
       drawWeeklyMonument(pen, ring.monumentId, ring.monumentStage, sites.monument, t, camera,
         { claimable: ring.trophyClaimable, flash: this.monumentFlash });
-      ring.trophies.slice(-TROPHY_WALK_MAX).forEach((trophy, i) => {
-        const s = sites.trophySeats[i];
-        drawTrophyPedestal(pen, trophy.monumentId, s.x, s.y, s.z, s.yaw, t, camera, this.trophyFlash[i] ?? 0);
+      // Every trophy stays in the world: a seat's newest wears the miniature, earlier ones stack as memory layers
+      trophyWalkStacks(ring.trophies.length).forEach((stack, seat) => {
+        const s = sites.trophySeats[seat];
+        const top = ring.trophies[stack[stack.length - 1]];
+        const earlier = stack.slice(0, -1).map(i => ring.trophies[i].monumentId);
+        drawTrophyPedestal(pen, top.monumentId, s.x, s.y, s.z, s.yaw, t, camera, this.trophyFlash[seat] ?? 0, earlier);
       });
       for (const isl of ring.treasures) {
         const p = sites.treasures[isl - 1];
@@ -5610,12 +5619,18 @@ export class VoxelEngine {
           : `${ring.monumentName} · Day ${ring.monumentStage}/4 · ${ring.stageLabel}`;
         return { label, point: m.clone().setY(m.y + 1.6), reach: 2.6, act: () => this.useMonument() };
       }
-      const shown = ring.trophies.slice(-TROPHY_WALK_MAX);
-      for (let i = 0; i < shown.length; i++) {
-        const s = sites.trophySeats[i];
+      const stacks = trophyWalkStacks(ring.trophies.length);
+      for (let seat = 0; seat < stacks.length; seat++) {
+        const s = sites.trophySeats[seat];
+        const stack = stacks[seat];
         if (near(s.x, s.z, 1.15)) {
-          const plaque = shown[i].plaque;
-          return { label: plaque, point: new THREE.Vector3(s.x, s.y + 0.7, s.z), reach: 1.0, act: () => this.tapTrophy(i, plaque) };
+          // Newest first; each tap steps down the column so every older plaque can still be read
+          const k = (this.trophyBrowse[seat] ?? 0) % stack.length;
+          const index = stack[stack.length - 1 - k];
+          const plaque = ring.trophies[index].plaque;
+          const label = stack.length > 1 ? `${plaque} · ${k + 1}/${stack.length}` : plaque;
+          const top = s.y + 0.7 + TROPHY_MEMORY_LAYER_H * (stack.length - 1);
+          return { label, point: new THREE.Vector3(s.x, top, s.z), reach: 1.0, act: () => this.tapTrophy(seat, index, plaque) };
         }
       }
     }
@@ -5658,11 +5673,12 @@ export class VoxelEngine {
     this.callbacks.onTapMonument?.();
   }
 
-  private tapTrophy(index: number, plaque: string): void {
+  private tapTrophy(seat: number, index: number, plaque: string): void {
     const island = this.island;
     if (!island) return;
-    const s = this.getRingSites(island).trophySeats[index];
-    this.trophyFlash[index] = 1;
+    const s = this.getRingSites(island).trophySeats[seat];
+    this.trophyFlash[seat] = 1;
+    this.trophyBrowse[seat] = (this.trophyBrowse[seat] ?? 0) + 1;
     this.ringSparkle(new THREE.Vector3(s.x, s.y + 0.9, s.z), [0xffd45e, 0xfff3b3, 0xffffff], 18);
     this.callbacks.onTapTrophy?.(index, plaque);
   }
@@ -5687,9 +5703,10 @@ export class VoxelEngine {
         id: ring.monumentId, stage: ring.monumentStage, claimable: ring.trophyClaimable,
         x: sites.monument.x, y: sites.monument.y, z: sites.monument.z,
       } : null,
-      trophies: (ring?.trophies ?? []).slice(-TROPHY_WALK_MAX).map((tr, i) => ({
-        x: sites.trophySeats[i].x, z: sites.trophySeats[i].z, plaque: tr.plaque,
-      })),
+      trophies: (ring?.trophies ?? []).map((tr, i) => {
+        const { seat, tier } = trophyWalkSlot(i);
+        return { x: sites.trophySeats[seat].x, z: sites.trophySeats[seat].z, seat, tier, plaque: tr.plaque };
+      }),
       treasures: (ring?.treasures ?? []).flatMap((isl) => {
         const p = sites.treasures[isl - 1];
         return p ? [{ island: isl, x: p.x, y: p.y, z: p.z }] : [];

@@ -42,8 +42,11 @@ export const WARDROBE_LABELS: Record<WardrobeId, string> = {
   hat: 'Star-Wizard Hat',
   wings: 'Crystal Wings',
 };
-/** What every smashed Sky-Crate pays on top of a wardrobe unlock. */
-export const SKY_CRATE_GEMS = 20;
+/**
+ * What every smashed Sky-Crate pays on top of a wardrobe unlock. v6 scarce economy: 0 Gems — the
+ * crate's prize is the Wardrobe cosmetic + bonus blocks, so Gems only come from the daily ring.
+ */
+export const SKY_CRATE_GEMS = 0;
 export const SKY_CRATE_BLOCKS = 12;
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
 
@@ -62,10 +65,21 @@ export const DAILY_CROWN_GEMS = 8;
 export const DAILY_CROWN_BLOCKS = 12;
 /** Best possible Gem day from the ring: 5 × 3 + 5 × 2 + 8 = 33 (Mon–Thu = 132). */
 export const MAX_DAILY_RING_GEMS = 5 * DAILY_STATION_GEMS + 5 * DAILY_TREASURE_GEMS + DAILY_CROWN_GEMS;
+/**
+ * v6 scarce economy: the Ready Check, the Daily Affirmation and individual lesson objectives are
+ * celebrated (toast + once-per-cartridge record) but pay 0 Gems — the ring above is the only daily
+ * Gem source (plus the small capped harvest trickle), so a full day tops out near 33.
+ */
+export const READY_CHECK_GEMS = 0;
+export const LESSON_OBJECTIVE_GEMS = 0;
 /** Weekly Monument stages: 0 = plinth + clue … 4 = Thursday Finale. */
 export const WEEKLY_MONUMENT_MAX_STAGE = 4;
-/** Trophy shelf ceiling (sanitizer bound; the 3D Trophy Walk shows the newest 12). */
-export const MAX_WEEKLY_TROPHIES = 52;
+/**
+ * Anti-forgery sanitizer bound only (10 years of weekly trophies; each needs 4 distinct crowned
+ * calendar days). A real trophy is never discarded: claims past the bound are refused instead.
+ */
+export const MAX_WEEKLY_TROPHIES = 520;
+/** Trophy Walk pedestal seats in the 3D world; trophy 13+ stacks onto the seats as memory layers. */
 export const TROPHY_WALK_SLOTS = 12;
 export const HOMEWORK_ISLANDS = [1, 2, 3, 4, 5] as const;
 
@@ -312,6 +326,11 @@ export interface UniverseState extends ChapterProgress {
   // --- v6 Weekly Ring (weekly) ---
   /** Mon–Thu Weekly Monument growth: 0 = plinth + clue … 4 = Thursday Finale. */
   weeklyMonumentStage: number;
+  /**
+   * Calendar day (YYYY-MM-DD) the last Monument Day Charge was poured ('' = none this week).
+   * At most one charge per real calendar day, however often `Start Next Day` re-locks the ring.
+   */
+  monumentChargeDay: string;
   /** Parent Hub monument preview / swap (null = the active cartridge's default monument). */
   weeklyMonumentId: MonumentId | null;
   /** This week's Permanent Trophy was already claimed (reset by Start New Week). */
@@ -492,6 +511,7 @@ export function createDefaultState(
     gemLedgerDay: todayStr,
     gemLedger: [],
     weeklyMonumentStage: 0,
+    monumentChargeDay: '',
     weeklyMonumentId: null,
     weeklyTrophyClaimed: false,
     weeklyTrophies: [],
@@ -622,19 +642,27 @@ export interface CrownChestResult {
   finale: boolean;
 }
 
-/** Island #6's Daily Crown Chest: needs 5/5 today, once per day, +1 Monument Day Charge (max 4). */
+/**
+ * Island #6's Daily Crown Chest: needs 5/5 today, once per day, +1 Monument Day Charge (max 4).
+ * The charge is keyed to the real calendar day (`monumentChargeDay`), exactly like the Gem ledger:
+ * a same-day `Start Next Day` re-run still opens the chest for fun but never pours a second charge,
+ * so the Thursday Finale always takes 4 distinct crowned days.
+ */
 export function claimDailyCrownChest(state: UniverseState): CrownChestResult {
   if (!computeRingBridgeState(state.dailyCompletedArenas, state.dailyCrownClaimed).crownChestReady) {
     return { state, claimed: false, gems: 0, blocks: 0, stage: state.weeklyMonumentStage, finale: false };
   }
   const paid = payDailyGems(state, 'crown', DAILY_CROWN_GEMS);
-  const stage = Math.min(WEEKLY_MONUMENT_MAX_STAGE, state.weeklyMonumentStage + 1);
+  const today = state.lastActiveDate;
+  const charged = state.monumentChargeDay !== today;
+  const stage = charged ? Math.min(WEEKLY_MONUMENT_MAX_STAGE, state.weeklyMonumentStage + 1) : state.weeklyMonumentStage;
   const blocks = paid.paid ? DAILY_CROWN_BLOCKS : 0;
   return {
     state: {
       ...paid.state,
       dailyCrownClaimed: true,
       weeklyMonumentStage: stage,
+      monumentChargeDay: charged ? today : state.monumentChargeDay,
       blockInventory: state.blockInventory + blocks,
     },
     claimed: true,
@@ -672,6 +700,8 @@ export interface WeeklyTrophyResult {
 /** Thursday Finale reward: one Permanent Miniature 3D Voxel Trophy for the Sanctuary Trophy Walk. */
 export function claimWeeklyTrophy(state: UniverseState, today = state.lastActiveDate): WeeklyTrophyResult {
   if (!canClaimWeeklyTrophy(state)) return { state, claimed: false, trophy: null };
+  // Permanent means permanent: an earned trophy is never evicted to make room for a new one
+  if (state.weeklyTrophies.length >= MAX_WEEKLY_TROPHIES) return { state, claimed: false, trophy: null };
   const def = resolveWeeklyMonument(state);
   const trophy: WeeklyTrophyRecord = {
     weekId: state.weekId,
@@ -683,7 +713,7 @@ export function claimWeeklyTrophy(state: UniverseState, today = state.lastActive
     state: {
       ...state,
       weeklyTrophyClaimed: true,
-      weeklyTrophies: [...state.weeklyTrophies, trophy].slice(-MAX_WEEKLY_TROPHIES),
+      weeklyTrophies: [...state.weeklyTrophies, trophy],
     },
     claimed: true,
     trophy,
@@ -1147,8 +1177,10 @@ export function sanitizeState(raw: unknown): UniverseState {
         if (typeof t.weekId !== 'string' || !SAFE_ID_RE.test(t.weekId) || !isMonumentId(t.monumentId) ||
             !SAFE_TROPHY_RE.test(name) || typeof t.completedDate !== 'string' || !SAFE_DATE_RE.test(t.completedDate)) return [];
         return [{ weekId: t.weekId, monumentId: t.monumentId, trophyName: name, completedDate: t.completedDate }];
-      }).slice(-MAX_WEEKLY_TROPHIES)
+      }).slice(0, MAX_WEEKLY_TROPHIES) // forged oversize lists only: the earliest (real) trophies always survive
     : [];
+  const monumentChargeDay = typeof r.monumentChargeDay === 'string' && SAFE_DATE_RE.test(r.monumentChargeDay)
+    ? r.monumentChargeDay : '';
   const shopOwned = Array.isArray(r.shopOwned)
     ? SHOP_COLLECTIBLES.map(i => i.id).filter(id => (r.shopOwned as unknown[]).includes(id))
     : [];
@@ -1206,6 +1238,7 @@ export function sanitizeState(raw: unknown): UniverseState {
     gemLedgerDay,
     gemLedger,
     weeklyMonumentStage: sanitizeBoundedInt(r.weeklyMonumentStage, 0, WEEKLY_MONUMENT_MAX_STAGE, 0),
+    monumentChargeDay,
     weeklyMonumentId: isMonumentId(r.weeklyMonumentId) ? r.weeklyMonumentId : null,
     weeklyTrophyClaimed: r.weeklyTrophyClaimed === true,
     weeklyTrophies,
@@ -1298,6 +1331,8 @@ export function applyFullWeeklyReset(
     // Gems, Pets, Wardrobe, Shop collectibles and builds are untouched
     ...createFreshDailyRing(),
     weeklyMonumentStage: 0,
+    // The fresh board may take today's charge; the reset to Stage 0 means re-pressing gains nothing
+    monumentChargeDay: '',
     weeklyTrophyClaimed: false,
     updatedAt: Date.now(),
   });
@@ -1325,10 +1360,27 @@ export function migrateStateToActiveWeek(
   return archiveActiveChapter({
     ...archived,
     ...progress,
+    // A save from an earlier day never carries its unlocked bridges / unopened Crown Chest into today
+    ...(state.lastActiveDate === todayStr ? {} : createFreshDailyRing()),
     weekId: activeWeekId,
     lastActiveDate: todayStr,
     updatedAt: Date.now(),
   });
+}
+
+/**
+ * Parent Hub backup restore: line an imported save up with today and the active cartridge exactly
+ * like a boot would. A backup from another day gets the calendar rollover first (bridges re-frosted,
+ * Crown Chest + Biome Treasures reset, Weekly Monument / Trophies / Gems kept), so restoring
+ * yesterday's 5/5 save can never re-open yesterday's ring or its unclaimed Crown Chest today.
+ */
+export function alignRestoredState(
+  imported: UniverseState,
+  activeWeekId = ACTIVE_WEEK_ID,
+  todayStr = getLocalDateString(),
+): UniverseState {
+  const rolled = applyCalendarDayRollover(imported, todayStr);
+  return rolled.weekId === activeWeekId ? rolled : migrateStateToActiveWeek(rolled, activeWeekId, todayStr);
 }
 
 export function resetAdventure(state: UniverseState): UniverseState {

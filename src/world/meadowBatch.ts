@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAX_PLACED_BLOCKS, type PlacedBlock } from '../state/storage';
+import { MAX_PLACED_BLOCKS, MAX_WEEKLY_TROPHIES, type PlacedBlock } from '../state/storage';
 import { cellCenter, type BuildPickHit } from './buildTerrace';
 import type { HarvestField, ResourceNode } from './harvest';
 
@@ -18,7 +18,8 @@ export class MeadowBatch {
     // + v5.0 playground pens (gate gems, sky hoops, goggle buddies, swarms) and three more harvest sites
     // + v6 Weekly Ring: Stage 4 monument (<= 260), 12 Trophy Walk pedestals, 5 Biome Treasures,
     //   Shore Gates and the Shop decor / companions (all immediate-mode: capacity only, 0 new batches)
-    MAX_PLACED_BLOCKS * 27 + 2800 + 1400,
+    // + one 1-box memory layer per stacked trophy beyond the 12 seats (MAX_WEEKLY_TROPHIES is the bound)
+    MAX_PLACED_BLOCKS * 27 + 2800 + 1400 + MAX_WEEKLY_TROPHIES,
   );
   private readonly lights = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(),

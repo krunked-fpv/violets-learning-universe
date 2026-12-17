@@ -9,6 +9,7 @@ import {
   MONUMENT_FOOTPRINT_RADIUS,
   MONUMENT_GLOW_BUDGET,
   SNOWMAN_PALETTE,
+  TROPHY_MEMORY_LAYER_H,
   createRecordingPen,
   drawBiomeTreasure,
   drawRingLinkGlow,
@@ -19,6 +20,8 @@ import {
   drawWeeklyMonument,
   monumentSignature,
   trophyWalkSeats,
+  trophyWalkSlot,
+  trophyWalkStacks,
   type RecordingPen,
 } from '../src/world/weeklyMonuments';
 
@@ -160,6 +163,29 @@ describe('trophy walk', () => {
     // Seats are stable as the collection grows
     expect(trophyWalkSeats(3, SITE)).toEqual(seats.slice(0, 3));
     expect(trophyWalkSeats(12, SITE)).toEqual(seats);
+  });
+
+  it('trophy 13+ stacks onto the seats as memory layers: every trophy keeps a voxel in the world', () => {
+    expect(trophyWalkSlot(0)).toEqual({ seat: 0, tier: 0 });
+    expect(trophyWalkSlot(11)).toEqual({ seat: 11, tier: 0 });
+    expect(trophyWalkSlot(12)).toEqual({ seat: 0, tier: 1 });
+    expect(trophyWalkSlot(52)).toEqual({ seat: 4, tier: 4 });
+    expect(trophyWalkStacks(0)).toEqual([]);
+    expect(trophyWalkStacks(3)).toEqual([[0], [1], [2]]);
+    const stacks = trophyWalkStacks(53);
+    expect(stacks).toHaveLength(12);
+    expect(stacks.flat().sort((a, b) => a - b)).toEqual(Array.from({ length: 53 }, (_, i) => i));
+    expect(stacks[0]).toEqual([0, 12, 24, 36, 48]);
+
+    // Each earlier trophy adds exactly one memory-layer box and lifts the miniature
+    const single = createRecordingPen();
+    drawTrophyPedestal(single, 'glitter-snowman', 0, 0, 0, 0, 0, camera);
+    const stacked = createRecordingPen();
+    drawTrophyPedestal(stacked, 'glitter-snowman', 0, 0, 0, 0, 0, camera, 0, ['frostcrystal-heart-tree', 'glitter-snowman']);
+    expect(stacked.boxes.length).toBe(single.boxes.length + 2);
+    expect(stacked.glows.length).toBe(single.glows.length);
+    const hatY = (pen: RecordingPen): number => Math.max(...pen.boxes.filter(b => b.hex === SNOWMAN_PALETTE.hat).map(b => b.y));
+    expect(hatY(stacked) - hatY(single)).toBeCloseTo(2 * TROPHY_MEMORY_LAYER_H, 5);
   });
 
   it('pedestal miniatures differ per monument and respect budgets', () => {
