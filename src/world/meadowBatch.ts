@@ -16,12 +16,14 @@ export class MeadowBatch {
     new THREE.BoxGeometry(),
     new THREE.MeshStandardMaterial({ roughness: 0.42 }),
     // + v5.0 playground pens (gate gems, sky hoops, goggle buddies, swarms) and three more harvest sites
-    MAX_PLACED_BLOCKS * 27 + 2800,
+    // + v6 Weekly Ring: Stage 4 monument (<= 260), 12 Trophy Walk pedestals, 5 Biome Treasures,
+    //   Shore Gates and the Shop decor / companions (all immediate-mode: capacity only, 0 new batches)
+    MAX_PLACED_BLOCKS * 27 + 2800 + 1400,
   );
   private readonly lights = new THREE.InstancedMesh(
     new THREE.PlaneGeometry(),
     new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }),
-    MAX_PLACED_BLOCKS + 256,
+    MAX_PLACED_BLOCKS + 256 + 160,
   );
   private readonly face = new THREE.InstancedBufferAttribute(new Float32Array(this.lights.count),1);
 

@@ -57,21 +57,73 @@ export const VIOLET_PALETTE = {
   hatLavender: 0xb79cff,
   hatDeep: 0x8f6fe6,
   hatStar: 0xfff6b0,
+  // Sanctuary Shop saving-goal wearables (distinct hexes again: base outfit + Sky-Crate counts stay exact)
+  berryBow: 0xe0367a,
+  berryBowDeep: 0xb8235f,
+  berryBowHi: 0xff86b9,
+  scarfIce: 0x8fd3f4,
+  scarfDeep: 0x5aaedc,
+  scarfFlake: 0xf0f9ff,
+  mageBlue: 0x7fb2f0,
+  mageDeep: 0x4f7fd0,
+  mageBand: 0xdff4ff,
+  mageCrystal: 0xb8f6ff,
+  mageCrystalCore: 0xe8fdff,
+  auroraTeal: 0x2dd4bf,
+  auroraGreen: 0x6ee7a0,
+  auroraViolet: 0xa58bfa,
+  auroraPink: 0xf9a8d4,
 } as const;
 
 const P = VIOLET_PALETTE;
 const WING_SHIMMER = new THREE.Color(0xffffff);
+/** Cyclic Aurora Wings gradient: teal → green → violet → pink → teal. */
+const AURORA_STOPS = [P.auroraTeal, P.auroraGreen, P.auroraViolet, P.auroraPink].map(hex => new THREE.Color(hex));
 
-/** v3.0 Pillar 3 — which Sky-Crate cosmetics Violet is wearing (the Crown keeps its own flag). */
+/** Writes the aurora gradient colour at `phase` (any real number, wraps every 1.0) into `out`. */
+export function auroraWingColor(phase: number, out: THREE.Color): THREE.Color {
+  const n = AURORA_STOPS.length;
+  const p = (((phase % 1) + 1) % 1) * n;
+  const i = Math.floor(p) % n;
+  return out.copy(AURORA_STOPS[i]).lerp(AURORA_STOPS[(i + 1) % n], p - Math.floor(p));
+}
+
+/**
+ * Which cosmetics Violet is wearing (the Crown keeps its own flag). v3.0 Pillar 3 Sky-Crate prizes
+ * (`cape`, `hat`, `wings`) plus the Sanctuary Shop saving-goal wearables (`bow`, `scarf`, `mageHat`,
+ * `auroraWings`). Always fully populated in state; `setWardrobe` accepts any subset.
+ */
 export interface WardrobeLook {
   cape: boolean;
   hat: boolean;
   wings: boolean;
+  /** Berry-Pink Bow (shop id `berry_bow`). */
+  bow: boolean;
+  /** Snowflake Scarf (shop id `snowflake_scarf`). */
+  scarf: boolean;
+  /** Frost Mage Hat (shop id `frost_mage_hat`) — replaces the Star-Wizard Hat while both are on. */
+  mageHat: boolean;
+  /** Aurora Wings (shop id `aurora_wings`) — the worn wings, tinted with a slow aurora gradient. */
+  auroraWings: boolean;
 }
 
-/** Wearable parts actually drawn on the last update (QA + tests). */
-export interface WardrobeShown extends WardrobeLook {
+/** The Sanctuary Shop wearables (keys only appear in `wardrobeShown` while actually drawn). */
+export type ShopWardrobePart = 'bow' | 'scarf' | 'mageHat' | 'auroraWings';
+
+/**
+ * Wearable parts actually drawn on the last update (QA + tests). The four original flags are always
+ * present; a shop wearable's flag is present (`true`) only while it is drawn, so pre-shop snapshots
+ * keep their exact shape.
+ */
+export interface WardrobeShown {
   crown: boolean;
+  cape: boolean;
+  hat: boolean;
+  wings: boolean;
+  bow?: boolean;
+  scarf?: boolean;
+  mageHat?: boolean;
+  auroraWings?: boolean;
 }
 
 /** Chibi head: an oversized skin block the hair, face and crown hug. Spans y 12..21, z ±4.5. */
@@ -203,6 +255,51 @@ function buildWizardHat(cube: Cube, hat: THREE.Object3D, star: THREE.Object3D): 
   cube(star, P.hatStar, 0, 0, 0, 0.6, 2.9, 0.6);
 }
 
+/**
+ * Berry-Pink Bow: a big bow clipped to the side of her hair above the right ear (pivot-local; the
+ * loops spread front/back along z so it reads clearly from the front and in profile). Distinct from
+ * her small lavender bow at the back.
+ */
+function buildBerryBow(cube: Cube, bow: THREE.Object3D): void {
+  cube(bow, P.berryBow, 0, 0, 0, 1.4, 1.8, 1.8); // knot
+  for (const side of [-1, 1]) {
+    cube(bow, P.berryBow, 0, 0.1, side * 2.4, 1.2, 2.8, 3.0); // loop
+    cube(bow, P.berryBowDeep, 0, 0, side * 1.3, 1.25, 1.5, 0.8); // pinched inner fold
+    cube(bow, P.berryBowHi, 0.62, 0.6, side * 2.7, 0.2, 0.9, 1.2); // glossy highlight
+    cube(bow, P.berryBowDeep, 0, -1.8, side * 0.8, 0.9, 2.0, 0.9); // ribbon tail
+  }
+}
+
+/** Snowflake Scarf: an ice-blue wrap at the neck with a deeper stripe and white snowflake specks. */
+function buildScarf(cube: Cube, scarf: THREE.Object3D, tail: THREE.Object3D): void {
+  cube(scarf, P.scarfIce, 0, 12.0, 0, 7.4, 1.4, 5.8);
+  cube(scarf, P.scarfDeep, 0, 12.45, 0, 7.5, 0.35, 5.9);
+  cube(scarf, P.scarfFlake, -2.2, 11.85, 2.95, 0.6, 0.6, 0.2);
+  cube(scarf, P.scarfFlake, 0.4, 12.0, 2.95, 0.45, 0.45, 0.2);
+  cube(scarf, P.scarfFlake, -3.75, 12.0, 0.8, 0.2, 0.55, 0.55);
+  cube(scarf, P.scarfFlake, 3.75, 11.9, -1.0, 0.2, 0.55, 0.55);
+  // Hanging tail (its own pivot so it sways over her chest)
+  cube(tail, P.scarfIce, 0, -2.0, 0.2, 1.8, 4.0, 0.7);
+  cube(tail, P.scarfDeep, 0, -4.2, 0.2, 1.9, 0.5, 0.75); // fringe
+  cube(tail, P.scarfFlake, 0, -1.6, 0.6, 0.55, 0.55, 0.2);
+}
+
+/** Frost Mage Hat: a wide frost-blue brim, pale band and a tall stacked cone, topped by an ice crystal. */
+function buildMageHat(cube: Cube, hat: THREE.Object3D, tip: THREE.Object3D): void {
+  cube(hat, P.mageDeep, 0, 0.35, 0, 12.6, 0.7, 11.6);
+  cube(hat, P.mageBand, 0, 1.3, 0, 8.6, 1.0, 8.0);
+  cube(hat, P.mageBlue, 0, 2.9, 0, 7.6, 2.2, 7.2);
+  cube(hat, P.mageDeep, 0.2, 5.0, 0, 6.0, 2.2, 5.8);
+  cube(hat, P.mageBlue, 0.4, 7.1, 0, 4.6, 2.2, 4.4);
+  cube(hat, P.mageDeep, 0.6, 9.1, 0, 3.2, 2.0, 3.2);
+  cube(hat, P.mageBlue, 0.8, 10.9, 0, 2.0, 1.8, 2.0);
+  cube(hat, P.mageBand, -1.6, 3.2, 3.65, 0.7, 0.7, 0.2); // frost specks
+  cube(hat, P.mageBand, 1.3, 5.6, 2.95, 0.6, 0.6, 0.2);
+  cube(tip, P.mageCrystal, 0, 0, 0, 1.4, 2.6, 1.4);
+  cube(tip, P.mageCrystal, 0, 0, 0, 2.4, 0.6, 0.6);
+  cube(tip, P.mageCrystalCore, 0, 0, 0, 0.6, 0.6, 2.4);
+}
+
 /** First-person chibi sleeve + hand + glowing miniature Frostcrystal Lantern (lower-left). */
 function buildFpLeftArm(cube: Cube, arm: THREE.Object3D): void {
   // Puffy pastel-pink sleeve + cuff + chibi forearm/hand reaching forward into the 88 deg FoV
@@ -286,8 +383,16 @@ export class CharacterBatch {
   private capeLower = new THREE.Group();
   private hat = new THREE.Group();
   private hatStar = new THREE.Group();
+  // Sanctuary Shop wearables: also boxes of the same shared batch (still 0 new batches)
+  private berryBow = new THREE.Group();
+  private scarf = new THREE.Group();
+  private scarfTail = new THREE.Group();
+  private mageHat = new THREE.Group();
+  private mageTip = new THREE.Group();
   private wear = new Map<THREE.Object3D, keyof WardrobeLook>();
-  private look: WardrobeLook = { cape: false, hat: false, wings: false };
+  private look: WardrobeLook = {
+    cape: false, hat: false, wings: false, bow: false, scarf: false, mageHat: false, auroraWings: false,
+  };
   private partyBuddy?: string;
   private iridescentWings = false;
   private readonly partyAccessories = new Map<THREE.Object3D, string>();
@@ -353,6 +458,22 @@ export class CharacterBatch {
     buildWizardHat(cube, this.hat, this.hatStar);
     for (const pivot of [this.capeMantle, this.cape, this.capeLower]) this.wear.set(pivot, 'cape');
     for (const pivot of [this.hat, this.hatStar]) this.wear.set(pivot, 'hat');
+    // Sanctuary Shop wearables: side Berry-Pink Bow, Snowflake Scarf (+ swaying tail), Frost Mage Hat
+    body.add(this.berryBow, this.scarf, this.mageHat);
+    this.berryBow.position.set(5.8 * unit, 20.4 * unit, 0.4 * unit);
+    this.berryBow.rotation.set(0.35, 0, 0);
+    buildBerryBow(cube, this.berryBow);
+    this.scarf.add(this.scarfTail);
+    this.scarfTail.position.set(2.0 * unit, 11.6 * unit, 2.8 * unit);
+    buildScarf(cube, this.scarf, this.scarfTail);
+    this.mageHat.add(this.mageTip);
+    this.mageHat.position.set(0, 22.3 * unit, -0.4 * unit);
+    this.mageHat.rotation.set(-0.08, 0, 0.12);
+    this.mageTip.position.set(0.8 * unit, 12.6 * unit, 0);
+    buildMageHat(cube, this.mageHat, this.mageTip);
+    this.wear.set(this.berryBow, 'bow');
+    for (const pivot of [this.scarf, this.scarfTail]) this.wear.set(pivot, 'scarf');
+    for (const pivot of [this.mageHat, this.mageTip]) this.wear.set(pivot, 'mageHat');
     const hand = this.limbs[1];
     hand.add(this.pickaxe);
     buildPickaxe(cube,this.pickaxe);
@@ -445,8 +566,14 @@ export class CharacterBatch {
   /** v3.0 Pillar 3 — put Sky-Crate cosmetics on / take them off (applied on the next update). */
   setWardrobe(look: Partial<WardrobeLook>): void {
     const hadWings = this.look.wings;
-    this.look = { ...this.look, ...look };
-    if (hadWings && !this.look.wings) {
+    const hadAurora = this.look.auroraWings;
+    const next = { ...this.look };
+    // Only known keys with real booleans are taken (older callers pass just { cape, hat, wings })
+    for (const key of Object.keys(next) as (keyof WardrobeLook)[]) {
+      if (typeof look[key] === 'boolean') next[key] = look[key] as boolean;
+    }
+    this.look = next;
+    if ((hadWings && !this.look.wings) || (hadAurora && !this.look.auroraWings)) {
       // Hand the shimmer back: glide-only wings keep their plain sculpted colours
       const color = new THREE.Color();
       this.wingBoxes.forEach((b, i) => this.wingsMesh.setColorAt(i, color.setHex(b.color)));
@@ -541,9 +668,27 @@ export class CharacterBatch {
       this.hatStar.rotation.z = t * 1.6;
       this.hatStar.scale.setScalar(1 + 0.22 * Math.sin(t * 5.2));
     }
+    // The Frost Mage Hat wins over the Star-Wizard Hat when both are switched on
+    const showHat = look.hat && !look.mageHat;
+    if (look.mageHat) {
+      this.mageHat.position.y = (crowned ? 23.5 : 22.3) * unit;
+      this.mageHat.rotation.z = 0.12 + (walker.moving ? Math.sin(t * 11 + 0.6) * 0.025 : 0);
+      this.mageTip.rotation.y = t * 1.2;
+      this.mageTip.scale.setScalar(1 + 0.18 * Math.sin(t * 4.4));
+    }
+    if (look.scarf) {
+      // The scarf tail swings with her stride and lifts back on a jump or glide
+      const lift = gliding || wingOpen > 0.3 ? 0.55 : walker.lift > 0 ? 0.35 : 0;
+      this.scarfTail.rotation.x = lift + (walker.moving ? Math.sin(t * 11 + 0.4) * 0.16 : Math.sin(t * 1.9) * 0.03);
+      this.scarfTail.rotation.z = walker.moving ? Math.sin(t * 5.5) * 0.08 : 0;
+    }
+    if (look.bow) this.berryBow.rotation.z = walker.moving ? Math.sin(t * 11) * 0.04 : 0;
     this.shown.crown = crowned && !first;
     this.shown.cape = look.cape && !first;
-    this.shown.hat = look.hat && !first;
+    this.shown.hat = showHat && !first;
+    this.setShopShown('bow', look.bow && !first);
+    this.setShopShown('scarf', look.scarf && !first);
+    this.setShopShown('mageHat', look.mageHat && !first);
     this.root.updateMatrixWorld();
     this.hearth.updateMatrixWorld();
     for (const pet of this.pets) if (pet.root.visible) pet.root.updateMatrixWorld();
@@ -553,7 +698,7 @@ export class CharacterBatch {
       const worn = this.wear.get(pivot);
       const accessory = this.partyAccessories.get(pivot);
       if ((pivot === this.held && heldColor === undefined) || (pivot === this.pickaxe && !equipped) || !parent.visible || (parent === this.root && (first || (pivot === this.crown && !crowned))) ||
-          (worn !== undefined && !look[worn]) ||
+          (worn !== undefined && (worn === 'hat' ? !showHat : !look[worn])) ||
           (accessory !== undefined && accessory !== this.partyBuddy) ||
           (parent === this.hearth && !home)) this.matrix.makeScale(0,0,0);
       else this.matrix.multiplyMatrices(pivot.matrixWorld,local);
@@ -630,7 +775,7 @@ export class CharacterBatch {
     // --- Update translucent glowing purple-pink Crystal Wings ---
     // Wardrobe Crystal Wings are always worn (half-folded, shimmering) and flare wider on a glide;
     // without the cosmetic they only unfold in mid-air, exactly as before.
-    const wornWings = look.wings || this.iridescentWings;
+    const wornWings = look.wings || look.auroraWings || this.iridescentWings;
     const firstPersonView = first && !building;
     if (wornWings ? !first || firstPersonView : wingOpen > 0.01 && !building) {
       this.wingsMesh.visible = true;
@@ -670,8 +815,13 @@ export class CharacterBatch {
       this.wingBoxes.forEach(({ pivot, local, color }, i) => {
         this.matrix.multiplyMatrices(pivot.matrixWorld, local);
         this.wingsMesh.setMatrixAt(i, this.matrix);
-        // A slow violet-pink shimmer runs along the worn wings
-        if (this.iridescentWings) {
+        // Aurora Wings: a slow teal → green → violet → pink gradient drifts along each wing
+        if (look.auroraWings) {
+          const feather = i % (this.wingBoxes.length / 2);
+          auroraWingColor(t * 0.09 + feather * 0.07, this.wingTint);
+          this.wingsMesh.setColorAt(i, this.wingTint.lerp(WING_SHIMMER, 0.12 * (0.5 + 0.5 * Math.sin(t * 2.6 + feather))));
+        } else if (this.iridescentWings) {
+          // A slow violet-pink shimmer runs along the worn wings
           const hue = (t * 0.17 + (i % (this.wingBoxes.length / 2)) * 0.043) % 1;
           this.wingsMesh.setColorAt(i, this.wingTint.setHSL(hue, 0.82, 0.72));
         } else if (wornWings) {
@@ -686,5 +836,12 @@ export class CharacterBatch {
       this.wingsMesh.count = 0;
     }
     this.shown.wings = this.wingsMesh.visible;
+    this.setShopShown('auroraWings', look.auroraWings && this.wingsMesh.visible);
+  }
+
+  /** Shop wearable flags only exist in `wardrobeShown` while drawn (pre-shop snapshots keep their shape). */
+  private setShopShown(part: ShopWardrobePart, drawn: boolean): void {
+    if (drawn) this.shown[part] = true;
+    else delete this.shown[part];
   }
 }

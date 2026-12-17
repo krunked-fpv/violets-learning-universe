@@ -97,7 +97,8 @@ describe('v2.5 Wave B — Sanctuary glass shelf (Pets | Blocks | Crown & Decor)'
     const { host } = shop(createDefaultState());
     const t = tabs(host, 'data-shop-tab');
     expect(t.map((b) => b.dataset.shopTab)).toEqual(['pets', 'blocks', 'crown']);
-    expect(SHOP_TABS.map((x) => x.label)).toEqual(['Pets', 'Blocks', 'Crown & Decor']);
+    // v6: the 4th Saving Goals shelf only renders when the host wires onBuyCollectible (not here)
+    expect(SHOP_TABS.map((x) => x.label)).toEqual(['Pets', 'Blocks', 'Crown & Decor', 'Saving Goals']);
     expect(t[2].textContent).toContain('Crown & Decor');
     expect(selected(host, 'data-shop-tab').map((b) => b.dataset.shopTab)).toEqual(['pets']);
     expect(t.map((b) => b.tabIndex)).toEqual([0, -1, -1]);

@@ -4,6 +4,7 @@ import {
   SKY_MOOD_LABELS,
   createEmptyCoachRadar,
   isSkyMood,
+  resolveWeeklyMonument,
   type CoachRadarData,
   type QualityTierSetting,
   type RenderDistanceSetting,
@@ -13,7 +14,16 @@ import {
   type UniverseState,
 } from '../state/storage';
 import { exportStateJson, importStateJson } from '../state/syncCode';
-import { EVENT_OVERLAY_LABELS, isEventOverlay, type EventOverlay, type WeeklyCartridge } from '../weeks/types';
+import { MONUMENT_LIBRARY } from '../weeks/monuments';
+import {
+  EVENT_OVERLAY_LABELS,
+  MONUMENT_IDS,
+  isEventOverlay,
+  isMonumentId,
+  type EventOverlay,
+  type MonumentId,
+  type WeeklyCartridge,
+} from '../weeks/types';
 import { icon } from './icons';
 
 export type ParentHubTab = 'coach' | 'print' | 'system' | 'signoff' | 'sync';
@@ -38,8 +48,13 @@ export interface ParentHubCallbacks {
   onToggleMusic?: () => void;
   onToggleSfxChannel?: () => void;
   onClearCoachRadar: () => void;
+  /** `Start Next Day (Re-Lock Bridges)`: daily boards + today's ring re-frost (permanent progress kept). */
   onResetDaily?: () => void;
+  /** `Start New Week (Reset Monument Board)` (armed confirmation in the sheet). */
   onFullWeeklyReset: () => void;
+  /** v6 Weekly Monument / Theme Switcher: current Parent pick (null = Auto · Chapter default). */
+  getMonumentChoice?: () => MonumentId | null;
+  onSelectMonument?: (id: MonumentId | null) => void;
   onResetAdventure?: () => void;
   onApplyImportedState: (next: UniverseState) => void;
   onPrintMats: () => void;
@@ -461,15 +476,30 @@ export function mountParentHub(
               }
 
               <div class="reset-divider"></div>
+              <p class="muted-note weekly-ring-status" data-role="weekly-ring-status">
+                Today: ${state.dailyCompletedArenas.length}/5 bridges${state.dailyCrownClaimed ? ' · Crown Chest opened' : ''}
+                · ${escapeHtml(resolveWeeklyMonument(state).name)} ${state.weeklyMonumentStage}/4
+                · ${state.weeklyTrophies.length} Trophies
+              </p>
+              ${cb.onSelectMonument ? `
+                <label class="event-overlay-field monument-switch-field">
+                  <span>Weekly Monument / Theme</span>
+                  <select data-monument-choice>
+                    <option value="auto" ${(cb.getMonumentChoice?.() ?? state.weeklyMonumentId) === null ? 'selected' : ''}>Auto · Chapter (${escapeHtml(resolveWeeklyMonument({ weekId: state.weekId, weeklyMonumentId: null }).name)})</option>
+                    ${MONUMENT_IDS.map((id) =>
+                      `<option value="${id}" ${state.weeklyMonumentId === id ? 'selected' : ''}>${escapeHtml(MONUMENT_LIBRARY[id].name)}</option>`).join('')}
+                  </select>
+                </label>` : ''}
               <div class="row-actions">
                 <button type="button" class="pill-btn secondary" data-action="reset-daily">
                   ${icon('refresh', 15)}
-                  <span>Start Fresh Today</span>
+                  <span>Start Next Day (Re-Lock Bridges)</span>
                 </button>
                 <button type="button" class="pill-btn ${fullResetArm ? 'danger-armed' : 'danger'}" data-action="full-weekly-reset">
                   ${icon('trash', 15)}
-                  <span>${fullResetArm ? 'Tap Again to Reset Chapter' : 'Reset Chapter Progress'}</span>
+                  <span>${fullResetArm ? 'Tap Again to Start New Week' : 'Start New Week (Reset Monument Board)'}</span>
                 </button>
+                ${fullResetArm ? `<p class="muted-note" role="status">Resets this week's stars and the Monument to Stage 0. Trophies, Gems, Pets, Wardrobe, Decor and builds stay.</p>` : ''}
                 ${cb.onResetAdventure ? `
                   <button type="button" class="pill-btn adventure-reset ${adventureResetArm ? 'danger-armed' : 'danger'}" data-action="reset-adventure">
                     ${icon('trash', 15)}
@@ -622,7 +652,14 @@ export function mountParentHub(
       sfx.playSparkle();
       cb.onResetDaily?.();
       backupTone = 'good';
-      backupNotice = 'Daily practice boards refreshed! Gems, Pets, 3D Builds, and Stars stayed safe.';
+      backupNotice = 'New day started! Bridges re-frosted and Biome Treasures respawned. Gems, Pets, 3D Builds, Monument progress and Trophies stayed safe.';
+      render();
+    });
+
+    container.querySelector<HTMLSelectElement>('[data-monument-choice]')?.addEventListener('change', (event) => {
+      const value = (event.currentTarget as HTMLSelectElement).value;
+      cb.onSelectMonument?.(isMonumentId(value) ? value : null);
+      sfx.playSparkle();
       render();
     });
 
@@ -638,7 +675,7 @@ export function mountParentHub(
       sfx.playSparkle();
       cb.onFullWeeklyReset();
       backupTone = 'good';
-      backupNotice = 'Chapter stars reset! Permanent Sanctuary progression stayed safe.';
+      backupNotice = 'New week started! Monument re-planted at Stage 0. Trophies and all permanent Sanctuary progression stayed safe.';
       render();
     });
 

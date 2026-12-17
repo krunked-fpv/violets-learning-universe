@@ -1,6 +1,14 @@
 import { ACTIVE_WEEK_ID, CARTRIDGES, getChapterEntry } from '../weeks';
 import { CARTRIDGE_2026_12_14 } from '../weeks/2026-12-14';
-import { isEventOverlay, type EventOverlay, type SanctuaryPetSpec } from '../weeks/types';
+import { DEFAULT_MONUMENT_ID, getMonumentDef } from '../weeks/monuments';
+import {
+  isEventOverlay,
+  isMonumentId,
+  type EventOverlay,
+  type MonumentId,
+  type SanctuaryPetSpec,
+  type WeeklyMonumentDef,
+} from '../weeks/types';
 import {
   STORAGE_KEY,
   healLocalStorageFromCookies,
@@ -38,6 +46,67 @@ export const WARDROBE_LABELS: Record<WardrobeId, string> = {
 export const SKY_CRATE_GEMS = 20;
 export const SKY_CRATE_BLOCKS = 12;
 export type SignOffDay = 'Mon' | 'Tue' | 'Wed' | 'Thu';
+
+// ---------------------------------------------------------------------------
+// v6 WEEKLY RING — daily any-order bridge unlocks, Daily Crown Chest, Biome Treasures,
+// Mon–Thu Weekly Monument and Permanent Weekly Trophies (scarce, farm-proof Gem economy)
+// ---------------------------------------------------------------------------
+
+/** First clear of a homework station on a calendar day (replays the same day pay 0). */
+export const DAILY_STATION_GEMS = 3;
+/** Each island's once-a-day Biome Treasure. */
+export const DAILY_TREASURE_GEMS = 2;
+export const DAILY_TREASURE_BLOCKS = 6;
+/** North Crown Citadel's Daily Crown Chest (opens after 5/5 stations today). */
+export const DAILY_CROWN_GEMS = 8;
+export const DAILY_CROWN_BLOCKS = 12;
+/** Best possible Gem day from the ring: 5 × 3 + 5 × 2 + 8 = 33 (Mon–Thu = 132). */
+export const MAX_DAILY_RING_GEMS = 5 * DAILY_STATION_GEMS + 5 * DAILY_TREASURE_GEMS + DAILY_CROWN_GEMS;
+/** Weekly Monument stages: 0 = plinth + clue … 4 = Thursday Finale. */
+export const WEEKLY_MONUMENT_MAX_STAGE = 4;
+/** Trophy shelf ceiling (sanitizer bound; the 3D Trophy Walk shows the newest 12). */
+export const MAX_WEEKLY_TROPHIES = 52;
+export const TROPHY_WALK_SLOTS = 12;
+export const HOMEWORK_ISLANDS = [1, 2, 3, 4, 5] as const;
+
+export interface WeeklyTrophyRecord {
+  weekId: string;
+  monumentId: MonumentId;
+  trophyName: string;
+  /** Local YYYY-MM-DD the trophy was claimed. */
+  completedDate: string;
+}
+
+/** Expanded Sanctuary Shop collectibles (real Mon–Thu saving goals, 15–110 Gems). */
+export type ShopCollectibleKind = 'wearable' | 'decor' | 'companion';
+export const SHOP_COLLECTIBLES = [
+  { id: 'berry_bow', kind: 'wearable', name: 'Berry-Pink Bow', cost: 15, tint: '#f472b6', bio: 'A big berry-pink bow for Violet’s hair.' },
+  { id: 'snowflake_scarf', kind: 'wearable', name: 'Snowflake Scarf', cost: 25, tint: '#7dd3fc', bio: 'A cozy ice-blue scarf stitched with snowflakes.' },
+  { id: 'glow_mushroom_ring', kind: 'decor', name: 'Glowing Mushroom Ring', cost: 30, tint: '#a7f3d0', bio: 'A fairy ring of glowing mushrooms on the plaza lawn.' },
+  { id: 'crystal_harp', kind: 'decor', name: 'Crystal Harp', cost: 40, tint: '#c4b5fd', bio: 'A shimmering harp that hums with the aurora.' },
+  { id: 'frost_mage_hat', kind: 'wearable', name: 'Frost Mage Hat', cost: 45, tint: '#93c5fd', bio: 'A tall frost-blue mage hat with an ice-crystal tip.' },
+  { id: 'snowflake_windmill', kind: 'decor', name: 'Snowflake Windmill', cost: 60, tint: '#e0f2fe', bio: 'A little windmill whose sails are giant snowflakes.' },
+  { id: 'mittens', kind: 'companion', name: 'Mittens', species: 'Starlight Kitten', cost: 75, tint: '#fde68a', bio: 'A starlight kitten who loves a cheer and a bounce.' },
+  { id: 'aurora_wings', kind: 'wearable', name: 'Aurora Wings', cost: 90, tint: '#a78bfa', bio: 'Wings that shimmer through every aurora colour.' },
+  { id: 'nova', kind: 'companion', name: 'Nova', species: 'Mini Pegasus', cost: 110, tint: '#f9a8d4', bio: 'A tiny pegasus with a rainbow mane.' },
+] as const satisfies readonly {
+  id: string; kind: ShopCollectibleKind; name: string; cost: number; tint: string; bio: string; species?: string;
+}[];
+export type ShopCollectibleId = (typeof SHOP_COLLECTIBLES)[number]['id'];
+export type ShopWearableId = Extract<(typeof SHOP_COLLECTIBLES)[number], { kind: 'wearable' }>['id'];
+export type ShopDecorId = Extract<(typeof SHOP_COLLECTIBLES)[number], { kind: 'decor' }>['id'];
+export type ShopCompanionId = Extract<(typeof SHOP_COLLECTIBLES)[number], { kind: 'companion' }>['id'];
+export const SHOP_WEARABLE_IDS = SHOP_COLLECTIBLES.filter(i => i.kind === 'wearable').map(i => i.id) as ShopWearableId[];
+export const SHOP_DECOR_IDS = SHOP_COLLECTIBLES.filter(i => i.kind === 'decor').map(i => i.id) as ShopDecorId[];
+export const SHOP_COMPANION_IDS = SHOP_COLLECTIBLES.filter(i => i.kind === 'companion').map(i => i.id) as ShopCompanionId[];
+
+export function isShopCollectibleId(v: unknown): v is ShopCollectibleId {
+  return typeof v === 'string' && SHOP_COLLECTIBLES.some(i => i.id === v);
+}
+
+export function isShopWearableId(v: unknown): v is ShopWearableId {
+  return typeof v === 'string' && (SHOP_WEARABLE_IDS as readonly string[]).includes(v);
+}
 
 export const CROWN_BLOCKS = ['rainbow_prism', 'star_bounce', 'chime_note'] as const;
 export const BUILD_BLOCK_IDS = [
@@ -229,6 +298,31 @@ export interface UniverseState extends ChapterProgress {
   sfxMuted: boolean;
   /** Compact 256-char palette index string for 16x16 Voxel Mosaic easel */
   mosaicPixels: string;
+  // --- v6 Weekly Ring (daily) ---
+  /** Stations (1–5) cleared TODAY, in any order: each opens its island's Inner Spoke + outer-ring links. */
+  dailyCompletedArenas: number[];
+  /** Island #6's Daily Crown Chest opened today (needs 5/5 today; pours +1 Monument Day Charge). */
+  dailyCrownClaimed: boolean;
+  /** Islands (1–5) whose sparkling Biome Treasure was already collected today. */
+  dailyBiomeTreasuresClaimed: number[];
+  /** Calendar day the Gem ledger belongs to (payouts are once per key per calendar day). */
+  gemLedgerDay: string;
+  /** Daily payout keys already paid on `gemLedgerDay` (`station-3`, `treasure-2`, `crown`). */
+  gemLedger: string[];
+  // --- v6 Weekly Ring (weekly) ---
+  /** Mon–Thu Weekly Monument growth: 0 = plinth + clue … 4 = Thursday Finale. */
+  weeklyMonumentStage: number;
+  /** Parent Hub monument preview / swap (null = the active cartridge's default monument). */
+  weeklyMonumentId: MonumentId | null;
+  /** This week's Permanent Trophy was already claimed (reset by Start New Week). */
+  weeklyTrophyClaimed: boolean;
+  // --- v6 permanent ---
+  /** Permanent Weekly Trophies shown on the 3D Sanctuary Trophy Walk (never reset). */
+  weeklyTrophies: WeeklyTrophyRecord[];
+  /** Expanded Sanctuary Shop collectibles owned (permanent). */
+  shopOwned: ShopCollectibleId[];
+  /** Shop wearables Violet has on right now (always a subset of owned wearables). */
+  shopWorn: ShopWearableId[];
   updatedAt: number;
 }
 
@@ -394,7 +488,237 @@ export function createDefaultState(
     mosaicPixels: createStarterMosaic(),
     dailyBoards: createEmptyDailyBoards(),
     coachRadar: createEmptyCoachRadar(),
+    ...createFreshDailyRing(),
+    gemLedgerDay: todayStr,
+    gemLedger: [],
+    weeklyMonumentStage: 0,
+    weeklyMonumentId: null,
+    weeklyTrophyClaimed: false,
+    weeklyTrophies: [],
+    shopOwned: [],
+    shopWorn: [],
     updatedAt: Date.now(),
+  };
+}
+
+/** Every morning all 5 biome bridges + North Crown Citadel (#6) start frosted again. */
+export function createFreshDailyRing(): Pick<UniverseState, 'dailyCompletedArenas' | 'dailyCrownClaimed' | 'dailyBiomeTreasuresClaimed'> {
+  return { dailyCompletedArenas: [], dailyCrownClaimed: false, dailyBiomeTreasuresClaimed: [] };
+}
+
+// ---------------------------------------------------------------------------
+// v6 Weekly Ring — pure rules (shared by storage, the 3D world, the Sky-Map and the tests)
+// ---------------------------------------------------------------------------
+
+/** Outer-ring order clockwise from North: Citadel(6) → 1 → 3 → 5 → 4 → 2 → Citadel(6). */
+export const RING_ISLAND_ORDER = [6, 1, 3, 5, 4, 2] as const;
+export const CITADEL_ISLAND = 6;
+
+export interface RingBridgeState {
+  /** Inner Spokes: Central Sanctuary ↔ island i (index 0..4 = island 1..5). */
+  readonly spokes: readonly boolean[];
+  /** North spoke: Central Sanctuary ↔ North Crown Citadel (#6). */
+  readonly citadelSpoke: boolean;
+  /** Islands Violet may stand on today (1–5 cleared today, 6 once 5/5). */
+  readonly openIslands: readonly number[];
+  /** One entry per outer-ring span, in RING_ISLAND_ORDER: from → to. */
+  readonly outerLinks: readonly {
+    readonly from: number;
+    readonly to: number;
+    /** Glowing/active: either neighbour is open (Citadel links: only at 5/5). */
+    readonly lit: boolean;
+    /** Fully walkable end to end: both neighbours open today. */
+    readonly open: boolean;
+    /** Still-locked neighbours guarded by a shimmer Shore Gate at their end of the span. */
+    readonly shoreGates: readonly number[];
+  }[];
+  readonly crownChestReady: boolean;
+}
+
+/** The 2-bridge daily unlock model: what today's cleared stations open on the hex ring. */
+export function computeRingBridgeState(
+  dailyCompletedArenas: readonly number[],
+  dailyCrownClaimed = false,
+): RingBridgeState {
+  const done = new Set(dailyCompletedArenas.filter(i => Number.isInteger(i) && i >= 1 && i <= 5));
+  const all = done.size === 5;
+  const isOpen = (island: number): boolean => island === CITADEL_ISLAND ? all : done.has(island);
+  const outerLinks = RING_ISLAND_ORDER.map((from, i) => {
+    const to = RING_ISLAND_ORDER[(i + 1) % RING_ISLAND_ORDER.length];
+    const citadel = from === CITADEL_ISLAND || to === CITADEL_ISLAND;
+    const lit = citadel ? all : isOpen(from) || isOpen(to);
+    return {
+      from,
+      to,
+      lit,
+      open: isOpen(from) && isOpen(to),
+      shoreGates: lit ? [from, to].filter(n => !isOpen(n)) : [],
+    };
+  });
+  return {
+    spokes: HOMEWORK_ISLANDS.map(i => done.has(i)),
+    citadelSpoke: all,
+    openIslands: [...HOMEWORK_ISLANDS.filter(i => done.has(i)), ...(all ? [CITADEL_ISLAND] : [])],
+    outerLinks,
+    crownChestReady: all && !dailyCrownClaimed,
+  };
+}
+
+/** Pays `amount` Gems once per `key` per calendar day (`state.lastActiveDate`); repeats pay 0. */
+function payDailyGems(state: UniverseState, key: string, amount: number): { state: UniverseState; paid: number } {
+  const day = state.lastActiveDate;
+  const ledger = state.gemLedgerDay === day ? state.gemLedger : [];
+  if (ledger.includes(key)) return { state: { ...state, gemLedgerDay: day, gemLedger: ledger }, paid: 0 };
+  return {
+    state: { ...state, gems: state.gems + amount, gemLedgerDay: day, gemLedger: [...ledger, key] },
+    paid: amount,
+  };
+}
+
+/** The monument the plaza is growing this week (Parent Hub swap, else the cartridge's default). */
+export function resolveWeeklyMonument(state: Pick<UniverseState, 'weeklyMonumentId' | 'weekId'>): WeeklyMonumentDef {
+  if (state.weeklyMonumentId) return getMonumentDef(state.weeklyMonumentId);
+  return CARTRIDGES[state.weekId]?.monument ?? getMonumentDef(DEFAULT_MONUMENT_ID);
+}
+
+export interface BiomeTreasureResult {
+  state: UniverseState;
+  claimed: boolean;
+  gems: number;
+  blocks: number;
+}
+
+/** Biome Treasure crystals: one per unlocked island per day (only islands cleared today). */
+export function availableBiomeTreasures(state: Pick<UniverseState, 'dailyCompletedArenas' | 'dailyBiomeTreasuresClaimed'>): number[] {
+  return HOMEWORK_ISLANDS.filter(i =>
+    state.dailyCompletedArenas.includes(i) && !state.dailyBiomeTreasuresClaimed.includes(i));
+}
+
+export function claimBiomeTreasure(state: UniverseState, island: number): BiomeTreasureResult {
+  if (!availableBiomeTreasures(state).includes(island)) return { state, claimed: false, gems: 0, blocks: 0 };
+  const paid = payDailyGems(state, `treasure-${island}`, DAILY_TREASURE_GEMS);
+  // A treasure re-spawned by a same-day parent "Start Next Day" still sparkles, but pays nothing twice
+  const blocks = paid.paid ? DAILY_TREASURE_BLOCKS : 0;
+  return {
+    state: {
+      ...paid.state,
+      dailyBiomeTreasuresClaimed: [...state.dailyBiomeTreasuresClaimed, island].sort((a, b) => a - b),
+      blockInventory: state.blockInventory + blocks,
+    },
+    claimed: true,
+    gems: paid.paid,
+    blocks,
+  };
+}
+
+export interface CrownChestResult {
+  state: UniverseState;
+  claimed: boolean;
+  gems: number;
+  blocks: number;
+  /** Weekly Monument stage after this chest (unchanged when nothing was claimed). */
+  stage: number;
+  /** True when this chest pushed the monument to its Thursday Finale. */
+  finale: boolean;
+}
+
+/** Island #6's Daily Crown Chest: needs 5/5 today, once per day, +1 Monument Day Charge (max 4). */
+export function claimDailyCrownChest(state: UniverseState): CrownChestResult {
+  if (!computeRingBridgeState(state.dailyCompletedArenas, state.dailyCrownClaimed).crownChestReady) {
+    return { state, claimed: false, gems: 0, blocks: 0, stage: state.weeklyMonumentStage, finale: false };
+  }
+  const paid = payDailyGems(state, 'crown', DAILY_CROWN_GEMS);
+  const stage = Math.min(WEEKLY_MONUMENT_MAX_STAGE, state.weeklyMonumentStage + 1);
+  const blocks = paid.paid ? DAILY_CROWN_BLOCKS : 0;
+  return {
+    state: {
+      ...paid.state,
+      dailyCrownClaimed: true,
+      weeklyMonumentStage: stage,
+      blockInventory: state.blockInventory + blocks,
+    },
+    claimed: true,
+    gems: paid.paid,
+    blocks,
+    stage,
+    finale: stage === WEEKLY_MONUMENT_MAX_STAGE && state.weeklyMonumentStage < WEEKLY_MONUMENT_MAX_STAGE,
+  };
+}
+
+export function canClaimWeeklyTrophy(state: Pick<UniverseState, 'weeklyMonumentStage' | 'weeklyTrophyClaimed'>): boolean {
+  return state.weeklyMonumentStage >= WEEKLY_MONUMENT_MAX_STAGE && !state.weeklyTrophyClaimed;
+}
+
+/** "Week of Dec 14" from a cartridge week id (falls back to the raw id). */
+export function weekOfLabel(weekId: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(weekId);
+  if (!m) return weekId;
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = months[Number(m[2]) - 1];
+  return month ? `Week of ${month} ${Number(m[3])}` : weekId;
+}
+
+/** Victory plaque on a Trophy Walk pedestal. */
+export function trophyPlaque(trophy: WeeklyTrophyRecord): string {
+  return `${trophy.trophyName} · ${weekOfLabel(trophy.weekId)} · 4/4 Days!`;
+}
+
+export interface WeeklyTrophyResult {
+  state: UniverseState;
+  claimed: boolean;
+  trophy: WeeklyTrophyRecord | null;
+}
+
+/** Thursday Finale reward: one Permanent Miniature 3D Voxel Trophy for the Sanctuary Trophy Walk. */
+export function claimWeeklyTrophy(state: UniverseState, today = state.lastActiveDate): WeeklyTrophyResult {
+  if (!canClaimWeeklyTrophy(state)) return { state, claimed: false, trophy: null };
+  const def = resolveWeeklyMonument(state);
+  const trophy: WeeklyTrophyRecord = {
+    weekId: state.weekId,
+    monumentId: def.monumentId,
+    trophyName: def.trophyName,
+    completedDate: today,
+  };
+  return {
+    state: {
+      ...state,
+      weeklyTrophyClaimed: true,
+      weeklyTrophies: [...state.weeklyTrophies, trophy].slice(-MAX_WEEKLY_TROPHIES),
+    },
+    claimed: true,
+    trophy,
+  };
+}
+
+/** Parent Hub Weekly Monument / Theme Switcher (keeps the stage, so a swap previews live). */
+export function setWeeklyMonument(state: UniverseState, id: MonumentId | null): UniverseState {
+  const next = id && isMonumentId(id) ? id : null;
+  return next === state.weeklyMonumentId ? state : { ...state, weeklyMonumentId: next };
+}
+
+/** Buy an expanded Sanctuary Shop collectible (wearables are put on straight away). */
+export function buyShopCollectible(state: UniverseState, id: ShopCollectibleId): UniverseState {
+  const item = SHOP_COLLECTIBLES.find(i => i.id === id);
+  if (!item || state.shopOwned.includes(item.id) || state.gems < item.cost) return state;
+  return {
+    ...state,
+    gems: state.gems - item.cost,
+    shopOwned: [...state.shopOwned, item.id],
+    shopWorn: isShopWearableId(item.id)
+      ? SHOP_WEARABLE_IDS.filter(w => w === item.id || state.shopWorn.includes(w))
+      : state.shopWorn,
+  };
+}
+
+/** Put an owned shop wearable on or take it off. */
+export function toggleShopWearable(state: UniverseState, id: ShopWearableId): UniverseState {
+  if (!isShopWearableId(id) || !state.shopOwned.includes(id)) return state;
+  const wearing = state.shopWorn.includes(id);
+  return {
+    ...state,
+    shopWorn: wearing
+      ? state.shopWorn.filter(w => w !== id)
+      : SHOP_WEARABLE_IDS.filter(w => w === id || state.shopWorn.includes(w)),
   };
 }
 
@@ -807,6 +1131,30 @@ export function sanitizeState(raw: unknown): UniverseState {
     const saved = r.savedBuilds?.[id] ?? unpackCookieDeck(packedDecks[id]);
     if (id !== buildPlan && Array.isArray(saved)) savedBuilds[id] = cleanDeck(saved);
   }
+  // v6 Weekly Ring: a treasure can only have been claimed on an island cleared today, and the
+  // Crown Chest only after a full 5/5 day.
+  const dailyCompletedArenas = sanitizeStations(r.dailyCompletedArenas);
+  const dailyBiomeTreasuresClaimed = sanitizeStations(r.dailyBiomeTreasuresClaimed)
+    .filter(i => dailyCompletedArenas.includes(i));
+  const dailyCrownClaimed = r.dailyCrownClaimed === true && dailyCompletedArenas.length === 5;
+  const gemLedgerDay = typeof r.gemLedgerDay === 'string' && SAFE_DATE_RE.test(r.gemLedgerDay) ? r.gemLedgerDay : lastActiveDate;
+  const gemLedger = Array.isArray(r.gemLedger)
+    ? [...new Set(r.gemLedger.filter((k): k is string => typeof k === 'string' && /^(?:station-[1-5]|treasure-[1-5]|crown)$/.test(k)))]
+    : [];
+  const weeklyTrophies: WeeklyTrophyRecord[] = Array.isArray(r.weeklyTrophies)
+    ? r.weeklyTrophies.filter(isRecord).flatMap((t): WeeklyTrophyRecord[] => {
+        const name = typeof t.trophyName === 'string' ? t.trophyName.trim() : '';
+        if (typeof t.weekId !== 'string' || !SAFE_ID_RE.test(t.weekId) || !isMonumentId(t.monumentId) ||
+            !SAFE_TROPHY_RE.test(name) || typeof t.completedDate !== 'string' || !SAFE_DATE_RE.test(t.completedDate)) return [];
+        return [{ weekId: t.weekId, monumentId: t.monumentId, trophyName: name, completedDate: t.completedDate }];
+      }).slice(-MAX_WEEKLY_TROPHIES)
+    : [];
+  const shopOwned = Array.isArray(r.shopOwned)
+    ? SHOP_COLLECTIBLES.map(i => i.id).filter(id => (r.shopOwned as unknown[]).includes(id))
+    : [];
+  const shopWorn = Array.isArray(r.shopWorn)
+    ? SHOP_WEARABLE_IDS.filter(id => shopOwned.includes(id) && (r.shopWorn as unknown[]).includes(id))
+    : [];
   return archiveActiveChapter({
     ...activeProgress,
     version: 1,
@@ -852,6 +1200,17 @@ export function sanitizeState(raw: unknown): UniverseState {
     renderDistance,
     sfxMuted: Boolean(r.sfxMuted),
     mosaicPixels: mosaic,
+    dailyCompletedArenas,
+    dailyCrownClaimed,
+    dailyBiomeTreasuresClaimed,
+    gemLedgerDay,
+    gemLedger,
+    weeklyMonumentStage: sanitizeBoundedInt(r.weeklyMonumentStage, 0, WEEKLY_MONUMENT_MAX_STAGE, 0),
+    weeklyMonumentId: isMonumentId(r.weeklyMonumentId) ? r.weeklyMonumentId : null,
+    weeklyTrophyClaimed: r.weeklyTrophyClaimed === true,
+    weeklyTrophies,
+    shopOwned,
+    shopWorn,
     updatedAt:
       typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) && r.updatedAt > 0
         ? r.updatedAt
@@ -879,15 +1238,20 @@ export function applyCalendarDayRollover(
     readyCheckDone: false,
     affirmationClaimed: false,
     dailyBoards: createEmptyDailyBoards(),
+    // v6 Weekly Ring: a new morning re-frosts every bridge + the Citadel and respawns the treasures
+    // (Weekly Monument stage, Trophies, Gems, Pets, Wardrobe, Shop Decor and builds all stay)
+    ...createFreshDailyRing(),
     streak: state.streak + 1,
     updatedAt: Date.now(),
   };
 }
 
 /**
- * Start Fresh Today / Reset Daily clears daily exercise boards & ready-check
- * while KEEPING permanent Gems, Unlocked Pets/Decor, Block Inventory, Placed Builds,
- * Mosaic Art, Arena Stars, Completed Chapters, Trophies, Mon-Thu Sign-Offs, and Coach Radar.
+ * Start Next Day (Re-Lock Bridges) — the parent's manual new-morning button: clears daily exercise
+ * boards & ready-check and re-freezes today's bridges / Crown Chest / Biome Treasures while KEEPING
+ * permanent Gems, Unlocked Pets/Decor, Block Inventory, Placed Builds, Mosaic Art, Arena Stars,
+ * Weekly Monument progress, Weekly Trophies, Shop collectibles, Mon-Thu Sign-Offs, and Coach Radar.
+ * Gem payouts stay keyed to the real calendar day, so a same-day re-run can never farm Gems.
  */
 export function applyResetDaily(
   state: UniverseState,
@@ -899,10 +1263,14 @@ export function applyResetDaily(
     readyCheckDone: false,
     affirmationClaimed: false,
     dailyBoards: createEmptyDailyBoards(),
+    ...createFreshDailyRing(),
     streak: state.streak + 1,
     updatedAt: Date.now(),
   };
 }
+
+/** Alias used by the Parent Hub's `Start Next Day (Re-Lock Bridges)` button. */
+export const applyStartNextDay = applyResetDaily;
 
 /**
  * Full Weekly / Chapter Reset clears weekly stars, sign-offs, radar, and daily boards,
@@ -926,9 +1294,17 @@ export function applyFullWeeklyReset(
     signOffs: { Mon: false, Tue: false, Wed: false, Thu: false },
     dailyBoards: createEmptyDailyBoards(),
     coachRadar: createEmptyCoachRadar(),
+    // v6: a fresh week re-plants the Monument plinth and re-frosts today's ring; Weekly Trophies,
+    // Gems, Pets, Wardrobe, Shop collectibles and builds are untouched
+    ...createFreshDailyRing(),
+    weeklyMonumentStage: 0,
+    weeklyTrophyClaimed: false,
     updatedAt: Date.now(),
   });
 }
+
+/** `Start New Week (Reset Monument Board)` in the Parent Hub. */
+export const applyStartNewWeek = applyFullWeeklyReset;
 
 /**
  * Save the departing chapter and restore the destination's weekly state.
@@ -1051,8 +1427,16 @@ export function tryAwardArenaStar(
   if (!status.complete) {
     return { state, eligible: false, newlyAwarded: false, missingStages: status.missingStages };
   }
-  if (state.completedArenas.includes(arenaIndex)) {
+  // v6 Weekly Ring: any order, once per day. A replay of a station already cleared today is
+  // welcome practice but changes nothing (0 Gems, no new bridge).
+  if (state.dailyCompletedArenas.includes(arenaIndex)) {
     return { state, eligible: true, newlyAwarded: false, missingStages: [] };
+  }
+  const dailyCompletedArenas = [...state.dailyCompletedArenas, arenaIndex].sort((a, b) => a - b);
+  const daily = payDailyGems({ ...state, dailyCompletedArenas }, `station-${arenaIndex}`, DAILY_STATION_GEMS);
+  if (state.completedArenas.includes(arenaIndex)) {
+    // Already starred this week: today's clear only opens its island's bridges (+ the daily Gems)
+    return { state: daily.state, eligible: true, newlyAwarded: true, missingStages: [] };
   }
   const completedArenas = [...state.completedArenas, arenaIndex].sort((a, b) => a - b);
   const firstClear = !state.rewardedArenas.includes(arenaIndex);
@@ -1069,13 +1453,13 @@ export function tryAwardArenaStar(
   }
   return {
     state: {
-      ...state,
+      ...daily.state,
       completedArenas,
       rewardedArenas: firstClear ? [...state.rewardedArenas, arenaIndex] : state.rewardedArenas,
       yardStations: [...new Set([...getYardStations(state), arenaIndex])],
       completedChapters,
       chapterTrophies,
-      gems: state.gems + (firstClear ? 35 : 0),
+      // v6 scarce economy: Gems come only from the once-a-day station payout above
       blockInventory: state.blockInventory + (firstClear ? 25 : 0),
       // v3.0 Pillar 3: every newly earned Star drops one Sky-Crate on the plaza. It waits there,
       // across reloads and weekly resets, until Violet smashes it with her pickaxe.

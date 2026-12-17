@@ -8,6 +8,7 @@ import {
   buySanctuaryWonder,
   collectHarvest,
   createDefaultState,
+  DAILY_STATION_GEMS,
   getArenaStageStatus,
   loadUniverseState,
   logClockSlip,
@@ -280,7 +281,7 @@ describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
     expect(tryAwardArenaStar(partialAll, 0, requiredWords).eligible).toBe(false);
     expect(tryAwardArenaStar(partialAll, 6, requiredWords).eligible).toBe(false);
 
-    // Completing all stages in each arena awards the star + 35 gems exactly once
+    // Completing all stages in each arena awards the star + the scarce v6 daily station Gems exactly once
     const completeAll = {
       ...base,
       dailyBoards: {
@@ -307,7 +308,8 @@ describe('Reset Daily Retention, Full Weekly Reset & Coach Radar', () => {
       expect(second.state.gems).toBe(current.gems);
     }
     expect(current.completedArenas).toEqual([1, 2, 3, 4, 5]);
-    expect(current.gems).toBe(base.gems + 35 * 5);
+    expect(current.dailyCompletedArenas).toEqual([1, 2, 3, 4, 5]);
+    expect(current.gems).toBe(base.gems + DAILY_STATION_GEMS * 5);
   });
 });
 

@@ -7809,6 +7809,67 @@ mark.pip-clue-sentence {
   outline-offset: 2px;
 }
 
+/* Expanded shop: Saving Goals tab (4th tab) — one hint line + a flat 3x3 grid of compact tiles,
+   zero-scroll at 1280x720 (3 rows of ~58px tiles sit inside the 272px shelf panel) */
+.shelf-tabs.has-goals {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.goals-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.goals-hint svg {
+  flex: none;
+}
+
+.goals-shelf {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.goals-tile {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 6px 8px 6px 10px;
+  gap: 8px;
+}
+
+.goals-tile .shop-emblem {
+  width: 36px;
+  height: 36px;
+}
+
+.goals-tile .shelf-tile-text strong {
+  font-size: 0.88rem;
+}
+
+.goals-tile > .owned-badge {
+  grid-column: auto;
+  width: auto;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.goals-buy-btn {
+  min-height: var(--hit);
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.goals-tile.is-worn {
+  border-color: rgba(196, 181, 253, 0.8);
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.2), rgba(125, 211, 252, 0.13));
+}
+
 .shelf-subhead {
   display: flex;
   align-items: center;
@@ -8726,6 +8787,14 @@ mark.pip-clue-sentence {
 
   .wardrobe-shelf {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .goals-shelf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .goals-hint {
+    white-space: normal;
   }
 
   .crown-badge-tile {

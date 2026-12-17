@@ -1,7 +1,9 @@
 import { sfx } from '../audio/sfx';
 import {
-  PET_BRIDGE, PRISM_VAULT, SANCTUARY_PETS, SANCTUARY_WONDERS, WARDROBE_LABELS, WARDROBE_ORDER,
-  meetsSanctuaryMilestone, nextWardrobeUnlock, type UniverseState, type WardrobeId, type WonderId,
+  MAX_DAILY_RING_GEMS, PET_BRIDGE, PRISM_VAULT, SANCTUARY_PETS, SANCTUARY_WONDERS, SHOP_COLLECTIBLES,
+  WARDROBE_LABELS, WARDROBE_ORDER, isShopCollectibleId, isShopWearableId, meetsSanctuaryMilestone,
+  nextWardrobeUnlock, type ShopCollectibleId, type ShopCollectibleKind, type ShopWearableId,
+  type UniverseState, type WardrobeId, type WonderId,
 } from '../state/storage';
 import { CHAPTER_REGISTRY } from '../weeks/registry';
 import type { WeeklyCartridge } from '../weeks/types';
@@ -11,12 +13,39 @@ export const BLOCK_PACK_COST = 25;
 export const BLOCK_PACK_AMOUNT = 20;
 
 /** v2.5 Wave B: the Sanctuary is a flat horizontal-tab glass shelf. */
-export type ShopTab = 'pets' | 'blocks' | 'crown';
+export type ShopTab = 'pets' | 'blocks' | 'crown' | 'goals';
 export const SHOP_TABS: readonly { id: ShopTab; label: string; iconName: IconName }[] = [
   { id: 'pets', label: 'Pets', iconName: 'paw' },
   { id: 'blocks', label: 'Blocks', iconName: 'cube' },
   { id: 'crown', label: 'Crown & Decor', iconName: 'crown' },
+  // Expanded shop: real Mon–Thu saving goals (shown when the host wires onBuyCollectible)
+  { id: 'goals', label: 'Saving Goals', iconName: 'sparkle' },
 ];
+
+/** Saving Goals sorted cheapest first (15 → 110 Gems). */
+export const SAVING_GOALS = [...SHOP_COLLECTIBLES].sort((a, b) => a.cost - b.cost);
+
+/** The one-line savings hint at the top of the Saving Goals panel. */
+export const SAVING_GOALS_HINT =
+  `Save up Mon–Thu: up to ${MAX_DAILY_RING_GEMS} Gems a day from stations, treasures & the Crown Chest`;
+
+const COLLECTIBLE_ICON: Record<ShopCollectibleId, IconName> = {
+  berry_bow: 'heart',
+  snowflake_scarf: 'snowflake',
+  glow_mushroom_ring: 'sparkle',
+  crystal_harp: 'gem',
+  frost_mage_hat: 'wizardHat',
+  snowflake_windmill: 'snowflake',
+  mittens: 'paw',
+  aurora_wings: 'wings',
+  nova: 'feather',
+};
+
+const KIND_LABEL: Record<ShopCollectibleKind, string> = {
+  wearable: 'Wearable',
+  decor: 'Plaza Decor',
+  companion: 'Companion',
+};
 
 export interface SanctuaryShopCallbacks {
   cartridge: WeeklyCartridge;
@@ -31,6 +60,13 @@ export interface SanctuaryShopCallbacks {
   onToggleCrown?: () => void;
   /** v3.0 Pillar 3: put on / take off a Wardrobe cosmetic won from a Sky-Crate. */
   onToggleWardrobe?: (id: WardrobeId) => void;
+  /**
+   * Expanded shop: buy a Saving Goal collectible (host applies `buyShopCollectible`). Providing it
+   * also turns on the Saving Goals tab.
+   */
+  onBuyCollectible?: (id: ShopCollectibleId) => void;
+  /** Expanded shop: put on / take off an owned shop wearable (host applies `toggleShopWearable`). */
+  onToggleShopWearable?: (id: ShopWearableId) => void;
   /** Which shelf tab opens first (defaults to Pets). */
   initialTab?: ShopTab;
   onClose: () => void;
@@ -66,7 +102,9 @@ export function mountSanctuaryShop(
   container: HTMLElement,
   cb: SanctuaryShopCallbacks,
 ): void {
-  let activeTab: ShopTab = SHOP_TABS.some((t) => t.id === cb.initialTab) ? (cb.initialTab as ShopTab) : 'pets';
+  // Saving Goals only appears once the host wires the purchase callback (older hosts keep 3 tabs)
+  const tabs = SHOP_TABS.filter((t) => t.id !== 'goals' || Boolean(cb.onBuyCollectible));
+  let activeTab: ShopTab = tabs.some((t) => t.id === cb.initialTab) ? (cb.initialTab as ShopTab) : 'pets';
   let showingWonders = false;
 
   const renderPets = (state: UniverseState): string => `
@@ -280,10 +318,57 @@ export function mountSanctuaryShop(
     `;
   };
 
+  // Expanded shop: a flat 3×3 grid of every Saving Goal, cheapest first (zero-scroll at 1280×720)
+  const renderGoals = (state: UniverseState): string => {
+    const owned = state.shopOwned ?? [];
+    const worn = state.shopWorn ?? [];
+    const tiles = SAVING_GOALS.map((item) => {
+      const has = owned.includes(item.id);
+      const sub = item.kind === 'companion' && 'species' in item ? item.species : KIND_LABEL[item.kind];
+      let action: string;
+      if (!has) {
+        const canBuy = state.gems >= item.cost;
+        action = `<button type="button" class="pill-btn goals-buy-btn ${canBuy ? 'primary' : 'disabled-btn'}" data-buy-collectible="${item.id}" data-cost="${item.cost}" aria-label="Buy ${escapeAttr(item.name)} for ${item.cost} Gems" ${canBuy ? '' : 'disabled'}>
+            ${icon('gem', 14)} <span class="tabular-num">${item.cost}</span>
+          </button>`;
+      } else if (isShopWearableId(item.id)) {
+        const on = worn.includes(item.id);
+        action = `<button type="button" class="wardrobe-toggle" role="switch" aria-checked="${on}" aria-label="Wear the ${escapeAttr(item.name)}" data-shop-wear="${item.id}">
+            <span class="toggle-switch ${on ? 'is-on' : ''}" aria-hidden="true"><span class="toggle-knob"></span></span>
+          </button>`;
+      } else {
+        action = `<span class="owned-badge">${icon('check', 14)} ${item.kind === 'decor' ? 'On the Plaza' : 'Companion'}</span>`;
+      }
+      const isWorn = has && isShopWearableId(item.id) && worn.includes(item.id);
+      return `
+        <div class="shelf-tile goals-tile ${has ? 'owned' : ''} ${isWorn ? 'is-worn' : ''}" data-collectible-tile="${item.id}" data-kind="${item.kind}" title="${escapeAttr(item.bio)}">
+          <span class="shop-emblem" style="--emblem-color:${item.tint};">${icon(COLLECTIBLE_ICON[item.id], 18)}</span>
+          <span class="shelf-tile-text">
+            <strong>${item.name}</strong>
+            <small class="shop-sub">${sub}</small>
+          </span>
+          <span class="sr-only">${item.bio}</span>
+          ${action}
+        </div>`;
+    }).join('');
+    return `
+      <div class="goals-hint">${icon('calendar', 14, 'icon-gold')} <span>${SAVING_GOALS_HINT.replace(/&/g, '&amp;')}</span></div>
+      <div class="shelf-grid goals-shelf" role="group" aria-label="Saving goals">${tiles}</div>
+    `;
+  };
+
   const tabCount = (tab: ShopTab, state: UniverseState): string => {
     if (tab === 'pets') return `${state.unlockedPets.length}/${SANCTUARY_PETS.length}`;
     if (tab === 'blocks') return `${state.blockInventory}`;
+    if (tab === 'goals') return `${(state.shopOwned ?? []).length}/${SHOP_COLLECTIBLES.length}`;
     return `${state.unlockedDecor.length}/${cb.cartridge.decor.length}`;
+  };
+
+  const renderPanel = (state: UniverseState): string => {
+    if (activeTab === 'pets') return renderPets(state);
+    if (activeTab === 'blocks') return renderBlocks(state);
+    if (activeTab === 'goals') return renderGoals(state);
+    return renderCrownAndDecor(state);
   };
 
   const render = (focusTab = false) => {
@@ -311,8 +396,8 @@ export function mountSanctuaryShop(
           </div>
         </div>
 
-        <div class="shelf-tabs" role="tablist" aria-label="Sanctuary shelf">
-          ${SHOP_TABS.map((t) => {
+        <div class="shelf-tabs ${tabs.length > 3 ? 'has-goals' : ''}" role="tablist" aria-label="Sanctuary shelf">
+          ${tabs.map((t) => {
             const on = t.id === activeTab;
             return `
             <button type="button" class="seg-tab shelf-tab ${on ? 'active' : ''}" role="tab" id="shop-tab-${t.id}" data-shop-tab="${t.id}" aria-selected="${on}" aria-controls="shop-panel-${t.id}" tabindex="${on ? '0' : '-1'}">
@@ -325,7 +410,7 @@ export function mountSanctuaryShop(
         </div>
 
         <section class="shelf-panel" role="tabpanel" id="shop-panel-${activeTab}" aria-labelledby="shop-tab-${activeTab}" data-shop-panel="${activeTab}">
-          ${activeTab === 'pets' ? renderPets(state) : activeTab === 'blocks' ? renderBlocks(state) : renderCrownAndDecor(state)}
+          ${renderPanel(state)}
         </section>
       </div>
     `;
@@ -347,11 +432,11 @@ export function mountSanctuaryShop(
       btn.addEventListener('keydown', (e: KeyboardEvent) => {
         if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
         e.preventDefault();
-        const idx = SHOP_TABS.findIndex((t) => t.id === activeTab);
-        const n = SHOP_TABS.length;
+        const idx = tabs.findIndex((t) => t.id === activeTab);
+        const n = tabs.length;
         const nextIdx =
           e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : (idx + (e.key === 'ArrowRight' ? 1 : -1) + n) % n;
-        selectTab(SHOP_TABS[nextIdx].id);
+        selectTab(tabs[nextIdx].id);
       });
     });
 
@@ -427,6 +512,31 @@ export function mountSanctuaryShop(
         cb.onToggleWardrobe?.(id);
         render();
         container.querySelector<HTMLButtonElement>(`[data-wardrobe="${id}"]`)?.focus();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-buy-collectible]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.buyCollectible;
+        if (!isShopCollectibleId(id)) return;
+        const item = SHOP_COLLECTIBLES.find((i) => i.id === id)!;
+        const now = cb.getState();
+        if ((now.shopOwned ?? []).includes(id) || now.gems < item.cost) return;
+        sfx.playStarFanfare();
+        cb.onBuyCollectible?.(id);
+        render();
+        container.querySelector<HTMLButtonElement>(`[data-shop-wear="${id}"]`)?.focus();
+      });
+    });
+
+    container.querySelectorAll<HTMLButtonElement>('[data-shop-wear]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.shopWear;
+        if (!isShopWearableId(id) || !(cb.getState().shopOwned ?? []).includes(id)) return;
+        sfx.playSparkle();
+        cb.onToggleShopWearable?.(id);
+        render();
+        container.querySelector<HTMLButtonElement>(`[data-shop-wear="${id}"]`)?.focus();
       });
     });
 

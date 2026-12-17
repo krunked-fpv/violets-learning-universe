@@ -182,8 +182,43 @@ export interface SanctuaryDecorSpec {
   bio: string;
 }
 
+/** Bespoke weekly centerpiece monuments (sculpts live in world/weeklyMonuments.ts, keyed by id). */
+export const MONUMENT_IDS = ['frostcrystal-heart-tree', 'glitter-snowman'] as const;
+export type MonumentId = (typeof MONUMENT_IDS)[number];
+
+export function isMonumentId(value: unknown): value is MonumentId {
+  return typeof value === 'string' && (MONUMENT_IDS as readonly string[]).includes(value);
+}
+
+/** The light the plaza takes on around a monument (tints its aura + Trophy Walk glow). */
+export interface MonumentPlazaMood {
+  label: string;
+  /** Main aura glow colour (0xRRGGBB). */
+  glow: number;
+  /** Sparkle mote colours that swirl round the finished monument. */
+  sparkles: readonly number[];
+}
+
+/**
+ * Pluggable Weekly Monument contract: each cartridge names the centerpiece Violet grows on Central
+ * Sanctuary Plaza, Mon–Thu, one Daily Crown Chest charge at a time (Stage 0 -> 4).
+ */
+export interface WeeklyMonumentDef {
+  monumentId: MonumentId;
+  name: string;
+  /** One-line Stage 0 clue shown before the first charge. */
+  teaser: string;
+  /** Exactly five labels: Stage 0 (plinth + clue) .. Stage 4 (Thursday Finale). */
+  stageLabels: readonly [string, string, string, string, string];
+  /** Name stamped on the Permanent Weekly Trophy (letters, digits, spaces, ' and - only). */
+  trophyName: string;
+  plazaMood: MonumentPlazaMood;
+}
+
 export interface WeeklyCartridge {
   weekId: string;
+  /** v6 Weekly Ring: the bespoke centerpiece monument this week's plaza grows (Mon–Thu). */
+  monument?: WeeklyMonumentDef;
   chapterNumber: number;
   chapterTitle: string;
   dateRange: string;

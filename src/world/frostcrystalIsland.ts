@@ -1,4 +1,4 @@
-import { GATE_ALL, WalkMap, Walker, gateBit, walkCellCenter, walkCellIndex, type PlayZone } from './violetWalk';
+import { GATE_ALL, GATE_ANY, WalkMap, Walker, gateBit, walkCellCenter, walkCellIndex, type PlayZone } from './violetWalk';
 import type { InteriorZone } from './livingWorld';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -419,6 +419,13 @@ const SPIRIT_TREE = { x: B_FOREST.cx - 7.75, z: B_FOREST.cz + 6.0 };
 const RINK = { x: B_FOREST.cx + 10.0, z: B_FOREST.cz + 9.0, rx: 8.0, rz: 7.0 };
 const EASEL_POS = { x: B_CANDY.cx + 8.5, z: B_CANDY.cz - 1.5 };
 const FOUNTAIN_POS = { x: -11.0, z: 2.0 };
+/**
+ * v6 Weekly Monument plinth on Central Sanctuary's east lawn (mirrors the Wishing Fountain across the
+ * North-South axis, between the NE and SE bridge walks). The Sanctuary Trophy Walk curves round its
+ * far (east) side; nothing else may stand on this lawn.
+ */
+export const MONUMENT_SITE = { x: 12.5, z: 0.5 } as const;
+export const MONUMENT_LAWN_RADIUS = 6.5;
 const PIPS_YARD_DECK = (BUILD_GRID_X * BLOCK_SIZE) / 2; // 6.0u half-width around TERRACE_CENTER
 /** Strawberry-wafer forecourt centre (south of the dollhouse cafe porch). */
 const FORECOURT = { x: B_CANDY.cx + 0.5, z: B_CANDY.cz + 0.5 };
@@ -2743,6 +2750,28 @@ function ringLinkIndexAt(x: number, z: number): number {
   return -1;
 }
 
+/**
+ * v6 Weekly Ring: length of the shimmer Shore Gate band at each end of an outer-ring span. The deck
+ * reaches BRIDGE_INSET (2.5u) onto each island, so a 6u band puts the gate ~3.5u off a locked
+ * island's shore and keeps its whole cliff apron sealed.
+ */
+export const SHORE_GATE_BAND = 6.0;
+
+/**
+ * Bridge-Gate mask of outer-ring span `link` at distance `proj` along its deck (v6 Weekly Ring):
+ * the span lights up as soon as EITHER neighbour is unlocked today (an any-of middle), while a
+ * Shore Gate band at each end keeps Violet off a still-locked island. Citadel (#6) spans stay
+ * sealed end to end until 5/5.
+ */
+export function ringLinkCellGate(link: RingLinkSpec, proj: number): number {
+  const a = bodyById(link.from).gate;
+  const b = bodyById(link.to).gate;
+  if (a === GATE_ALL || b === GATE_ALL) return GATE_ALL;
+  if (proj < SHORE_GATE_BAND) return a;
+  if (proj > link.len - SHORE_GATE_BAND) return b;
+  return GATE_ANY | a | b;
+}
+
 function ringLinkHeightAt(i: number, x: number, z: number): number {
   const l = RING_LINKS[i];
   return ringLinkSlabY(l, Math.floor((x - l.ax) * l.ux + (z - l.az) * l.uz));
@@ -3591,6 +3620,7 @@ function treeAllowed(x: number, z: number): boolean {
   if (inRect(x, z, -8.0, 8.0, -34.0, -14.0)) return false; // Grand North Stairs + North Bridgehead + Aurora Arch
   if (Math.hypot(x - FOUNTAIN_POS.x, z - FOUNTAIN_POS.z) < 3.4) return false;
   if (Math.hypot(x + 11.0, z + 7.0) < 3.6) return false; // Snowman Trio glade
+  if (Math.hypot(x - MONUMENT_SITE.x, z - MONUMENT_SITE.z) < MONUMENT_LAWN_RADIUS) return false; // v6 Monument + Trophy Walk lawn
   if (Math.hypot(x - FORGE.x, z - FORGE.z) < STADIUM_R + 3.2) return false;
   if (Math.hypot(x - DOME.x, z - DOME.z) < 5.5) return false;
   if (Math.hypot(x - SPIRIT_TREE.x, z - SPIRIT_TREE.z) < 12.5) return false;
@@ -5094,7 +5124,10 @@ export function buildFrostcrystalIsland(
     const bridge = archBridgeIndexAt(x, z);
     if (bridge >= 0) return gateBit(ARCH_BRIDGES[bridge].station);
     const link = ringLinkIndexAt(x, z);
-    if (link >= 0) return RING_LINKS[link].gate;
+    if (link >= 0) {
+      const l = RING_LINKS[link];
+      return ringLinkCellGate(l, (x - l.ax) * l.ux + (z - l.az) * l.uz);
+    }
     // 2.0u macro blocks overhang the organic outline by up to a block, so a rim cell belongs to
     // whichever landmass it is nearest to (never "nobody": that would leave an unsealed fringe).
     let gate = 0;

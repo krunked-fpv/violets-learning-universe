@@ -15,8 +15,6 @@ import {
   collectHarvest,
   switchDeck,
   enterBuilder,
-  applyFullWeeklyReset,
-  applyResetDaily,
   createEmptyCoachRadar,
   loadUniverseState,
   migrateStateToActiveWeek,
@@ -29,6 +27,23 @@ import {
   smashSkyCrate,
   toggleSkyMode,
   toggleWardrobe,
+  applyCalendarDayRollover,
+  applyStartNewWeek,
+  applyStartNextDay,
+  availableBiomeTreasures,
+  buyShopCollectible,
+  canClaimWeeklyTrophy,
+  claimBiomeTreasure,
+  claimDailyCrownChest,
+  claimWeeklyTrophy,
+  computeRingBridgeState,
+  getLocalDateString,
+  resolveWeeklyMonument,
+  setWeeklyMonument,
+  toggleShopWearable,
+  trophyPlaque,
+  SHOP_COLLECTIBLES,
+  WEEKLY_MONUMENT_MAX_STAGE,
   SKY_MOOD_LABELS,
   SANCTUARY_PETS,
   SANCTUARY_WONDERS,
@@ -63,6 +78,8 @@ import {
   type SkyCrateQa,
   type MegaWorldQa,
   type VoxelEngineQaSceneSnapshot,
+  type WeeklyRingQa,
+  type WeeklyRingView,
 } from './world/voxelEngine';
 import {
   BLUEPRINT_GEM_BONUS,
@@ -138,6 +155,18 @@ export interface VioletQaSnapshot {
   readonly microCount: number;
   readonly batchCount: number;
   readonly audioFallbackReady: boolean;
+  /** v6 Weekly Ring: today's any-order unlocks, the Daily Crown Chest, Monument stage + Trophies. */
+  readonly weeklyRing: {
+    readonly dailyCompletedArenas: readonly number[];
+    readonly dailyCrownClaimed: boolean;
+    readonly dailyBiomeTreasuresClaimed: readonly number[];
+    readonly monumentId: string;
+    readonly monumentStage: number;
+    readonly weeklyTrophyClaimed: boolean;
+    readonly weeklyTrophies: number;
+    readonly shopOwned: readonly string[];
+    readonly shopWorn: readonly string[];
+  };
 }
 
 export interface KrunkedQaSnapshot extends VioletQaSnapshot {
@@ -213,6 +242,8 @@ declare global {
       readonly whackSkyCrate: (arena?: number) => number;
       /** v5.0 Phase 1 — read-only: the 60° biome table, Bridge Gates and Cozy Walk camera distances. */
       readonly getWorld: () => MegaWorldQa;
+      /** v6 — read-only: Monument, Trophy Walk, Biome Treasures, lit spans + Shore Gates, Shop props. */
+      readonly getWeeklyRing: () => WeeklyRingQa;
     };
     __KRUNKED_QA__?: {
       readonly getState: () => KrunkedQaSnapshot;
@@ -327,7 +358,8 @@ function bootUniverse(): void {
   });
   const refreshPipNudge = () => {
     pipNudge.update(
-      state.completedArenas,
+      // v6 Weekly Ring: Pip points at a bridge still frosted TODAY (any order is fine)
+      state.dailyCompletedArenas,
       shouldShowPipNudge({
         buildMode,
         focusMode: activeArena !== null,
@@ -379,7 +411,30 @@ function bootUniverse(): void {
     yardStations: getYardStations(state),
     wonders: state.unlockedWonders,
     eventOverlay: state.eventOverlay ?? cartridge.eventOverlay ?? 'classic',
+    ring: weeklyRingView(),
+    shopOwned: state.shopOwned,
+    shopWorn: state.shopWorn,
   });
+
+  /** v6 Weekly Ring view for the 3D world (all derived from the persisted state). */
+  const weeklyRingView = (): WeeklyRingView => {
+    const def = resolveWeeklyMonument(state);
+    const stage = Math.max(0, Math.min(WEEKLY_MONUMENT_MAX_STAGE, state.weeklyMonumentStage));
+    return {
+      dailyCompletedArenas: state.dailyCompletedArenas,
+      treasures: availableBiomeTreasures(state),
+      crownChestReady: computeRingBridgeState(state.dailyCompletedArenas, state.dailyCrownClaimed).crownChestReady,
+      monumentId: def.monumentId,
+      monumentName: def.name,
+      monumentStage: stage,
+      stageLabel: stage === 0 ? def.teaser : def.stageLabels[stage],
+      trophyClaimable: canClaimWeeklyTrophy(state),
+      trophies: state.weeklyTrophies.map((t) => ({ monumentId: t.monumentId, plaque: trophyPlaque(t) })),
+    };
+  };
+
+  /** Bridges, the Citadel Vault and the Golden Beacon follow TODAY's any-order clears. */
+  const todaysArenas = () => state.dailyCompletedArenas;
 
   const revealVault = () => {
     const claimed = claimVault(state);
@@ -410,15 +465,16 @@ function bootUniverse(): void {
     sfx.setMuted(state.sfxMuted);
     engine.syncProgress({
       ...worldRewards(),
-      completedArenas: state.completedArenas,
+      completedArenas: todaysArenas(),
       unlockedPets: state.unlockedPets,
       unlockedDecor: state.unlockedDecor,
       readyCheckDone: state.readyCheckDone,
       mosaicPixels: state.mosaicPixels,
       placedBlocks: state.placedBlocks,
     });
-    // Bridge spans, Crown Vault lock, dormant/awakened stations, Station Pins + Golden Beacon
-    engine.syncProgression(state.completedArenas, firstUnfinishedArena(state.completedArenas));
+    // v6 Weekly Ring: today's Inner Spokes, the Citadel Vault (5/5 today), dormant/awakened stations,
+    // Station Pins + Golden Beacon all follow the stations cleared TODAY, in any order
+    engine.syncProgression(todaysArenas(), firstUnfinishedArena(todaysArenas()));
     engine.setBuildBlueprint(getBlueprint(state.buildPlan)?.slots ?? []);
     hud.render();
     refreshPipNudge();
@@ -529,7 +585,7 @@ function bootUniverse(): void {
           sfx.playAuroraSwell();
           engine.igniteBeacon(() => {
             stageEl.classList.remove('flying');
-            openArena(firstUnfinishedArena(state.completedArenas) ?? 1);
+            openArena(firstUnfinishedArena(todaysArenas()) ?? 1);
           });
           stageEl.classList.toggle('flying', engine.inFlight);
           refreshPipNudge();
@@ -547,15 +603,18 @@ function bootUniverse(): void {
         }
         engine.regrowResources();
         if (res.newlyAwarded) {
+          const gemsEarned = res.state.gems - state.gems;
           pendingIslandBlocksToast += res.state.blockInventory - state.blockInventory;
           commitState(reclaimToyOccupiedBlocks(res.state));
           pendingStarCelebrations.push(idx);
           engine.triggerFireworks();
-          if (res.state.completedArenas.length >= 5) {
+          if (gemsEarned > 0) toast(`+${gemsEarned} Gems · Station ${idx} cleared today!`, 'sparkle');
+          if (res.state.dailyCompletedArenas.length >= 5) {
             sfx.playCrownFinale();
-            toast('Frostcrystal Crown Ignited! 30+ Min Free Creative Time Unlocked!', 'gold');
+            toast('All 5 bridges glow today! North Crown Citadel is open — go open the Daily Crown Chest!', 'gold');
           } else {
             sfx.playStarFanfare();
+            toast(`Island ${idx}'s bridges are glowing! A Biome Treasure is waiting there today.`, 'gold');
           }
         }
         return {
@@ -688,6 +747,23 @@ function bootUniverse(): void {
         const wearing = next.wardrobeEquipped.includes(id);
         toast(`${WARDROBE_LABELS[id]} ${wearing ? 'on — looking magical, Violet!' : 'tucked away in the wardrobe.'}`, 'sparkle');
       },
+      // v6 expanded Sanctuary Shop: Mon–Thu saving goals (wearables, plaza decor, companions)
+      onBuyCollectible: (id) => {
+        const next = buyShopCollectible(state, id);
+        if (next === state) return;
+        commitState(next);
+        engine.triggerFireworks();
+        const item = SHOP_COLLECTIBLES.find((i) => i.id === id);
+        const where = item?.kind === 'wearable' ? 'Violet is wearing it!' : item?.kind === 'companion' ? 'waiting by the plaza pet pads!' : 'placed on the Sanctuary lawn!';
+        toast(`${item?.name ?? id} — ${where}`, 'gold');
+      },
+      onToggleShopWearable: (id) => {
+        const next = toggleShopWearable(state, id);
+        if (next === state) return;
+        commitState(next);
+        const item = SHOP_COLLECTIBLES.find((i) => i.id === id);
+        toast(`${item?.name ?? id} ${next.shopWorn.includes(id) ? 'on — looking magical, Violet!' : 'tucked away.'}`, 'sparkle');
+      },
       onClose: () => closeOverlay(false),
     });
   };
@@ -760,12 +836,19 @@ function bootUniverse(): void {
         toast('Coach Radar cleared.', 'sparkle');
       },
       onResetDaily: () => {
-        commitState(applyResetDaily(state));
-        toast('Daily practice boards refreshed.', 'gold');
+        // `Start Next Day (Re-Lock Bridges)`: re-frosts the ring + respawns Biome Treasures
+        commitState(applyStartNextDay(state));
+        toast('New day! Bridges re-frosted & Biome Treasures respawned (Monument, Gems & Trophies kept).', 'gold');
       },
       onFullWeeklyReset: () => {
-        commitState(applyFullWeeklyReset(state, cartridge.weekId));
-        toast('Chapter stars reset (Gems, Pets, Builds & Trophies kept safe).', 'gold');
+        // `Start New Week (Reset Monument Board)`
+        commitState(applyStartNewWeek(state, cartridge.weekId));
+        toast('New week! Monument plinth re-planted (Trophies, Gems, Pets & Builds kept safe).', 'gold');
+      },
+      getMonumentChoice: () => state.weeklyMonumentId,
+      onSelectMonument: (id) => {
+        commitState(setWeeklyMonument(state, id));
+        toast(`Weekly Monument: ${resolveWeeklyMonument(state).name}`, 'sparkle');
       },
       onResetAdventure: () => {
         buildUndoStack = [];
@@ -861,7 +944,40 @@ function bootUniverse(): void {
       },
       onGateBump: (station, biomeName) => {
         sfx.playWindBarrier();
-        toast(`A wind gate guards ${biomeName}. Finish Bridge #${station} at its glowing pedestal to cross!`, 'sparkle');
+        toast(`A frost gate guards ${biomeName} today. Clear Station ${station} (any order!) to open its bridges.`, 'sparkle');
+      },
+      // v6 Weekly Ring — Biome Treasures, the Monument plinth, Trophy Walk pedestals, Shop companions
+      onClaimBiomeTreasure: (island) => {
+        const res = claimBiomeTreasure(state, island);
+        if (!res.claimed) return;
+        commitState(res.state);
+        sfx.playSparkle();
+        toast(res.gems ? `Biome Treasure!  ·  +${res.gems} Gems  ·  +${res.blocks} Blocks` : 'Biome Treasure sparkles! (Already collected today)', 'gold');
+      },
+      onTapMonument: () => {
+        const res = claimWeeklyTrophy(state, getLocalDateString());
+        const def = resolveWeeklyMonument(state);
+        if (res.claimed && res.trophy) {
+          commitState(res.state);
+          sfx.playCrownFinale();
+          engine.triggerFireworks();
+          toast(`Weekly Trophy earned! ${trophyPlaque(res.trophy)}`, 'gold');
+          return;
+        }
+        sfx.playSparkle();
+        const stage = state.weeklyMonumentStage;
+        toast(stage >= WEEKLY_MONUMENT_MAX_STAGE
+          ? `${def.name} · Thursday Finale complete!`
+          : `${def.name} · ${stage}/4 Day Charges · Open the Daily Crown Chest on Island #6 to grow it!`, 'sparkle');
+      },
+      onTapTrophy: (_index, plaque) => {
+        sfx.playSparkle();
+        toast(plaque, 'gold');
+      },
+      onTapCompanion: (id) => {
+        sfx.playPetChirp();
+        const item = SHOP_COLLECTIBLES.find((i) => i.id === id);
+        toast(`${item?.name ?? id} did a happy cheer-bounce!`, 'sparkle');
       },
       onSelectLandmark: (arenaIdx) => openArena(arenaIdx),
       onTapPet: (petId, petName) => {
@@ -898,6 +1014,16 @@ function bootUniverse(): void {
       onVaultOpened: () => sfx.playSparkle(),
       onTapVault: (unlocked, builtCount) => {
         if (unlocked) {
+          // v6: 5/5 today opens Island #6's Daily Crown Chest (+1 Weekly Monument Day Charge)
+          const chest = claimDailyCrownChest(state);
+          if (chest.claimed) {
+            commitState(chest.state);
+            engine.triggerFireworks();
+            const name = resolveWeeklyMonument(state).name;
+            toast(`Daily Crown Chest!${chest.gems ? `  ·  +${chest.gems} Gems` : ''}  ·  ${name} Day ${chest.stage}/4`, 'gold');
+            if (chest.finale) toast(`Thursday Finale! The ${name} is blazing — claim this week's Trophy at the plinth!`, 'gold');
+            if (state.vaultClaimed) return; // the permanent Crown is already Violet's: no extra reveal
+          }
           revealVault();
         } else {
           sfx.playTap();
@@ -982,7 +1108,7 @@ function bootUniverse(): void {
       renderDistance: state.renderDistance,
       skyMode: state.skyMode,
       skyMood: state.skyMood,
-      completedArenas: state.completedArenas,
+      completedArenas: todaysArenas(),
       unlockedPets: state.unlockedPets,
       unlockedDecor: state.unlockedDecor,
       readyCheckDone: state.readyCheckDone,
@@ -1112,8 +1238,28 @@ function bootUniverse(): void {
       microCount: tel.microCount,
       batchCount: tel.batchCount,
       audioFallbackReady: voiceEngine.isAudioFallbackReady(),
+      weeklyRing: Object.freeze({
+        dailyCompletedArenas: Object.freeze([...state.dailyCompletedArenas]),
+        dailyCrownClaimed: state.dailyCrownClaimed,
+        dailyBiomeTreasuresClaimed: Object.freeze([...state.dailyBiomeTreasuresClaimed]),
+        monumentId: resolveWeeklyMonument(state).monumentId,
+        monumentStage: state.weeklyMonumentStage,
+        weeklyTrophyClaimed: state.weeklyTrophyClaimed,
+        weeklyTrophies: state.weeklyTrophies.length,
+        shopOwned: Object.freeze([...state.shopOwned]),
+        shopWorn: Object.freeze([...state.shopWorn]),
+      }),
     });
   };
+
+  // v6 Weekly Ring auto-rollover: a tab left open overnight re-frosts the bridges on the next visit
+  const rollIntoToday = () => {
+    if (document.visibilityState === 'hidden') return;
+    const today = getLocalDateString();
+    if (state.lastActiveDate !== today) commitState(applyCalendarDayRollover(state, today));
+  };
+  document.addEventListener('visibilitychange', rollIntoToday);
+  window.addEventListener('focus', rollIntoToday);
 
   // QA telemetry hooks are read-only (NO cheat methods). v3.0 Pillar 3 adds one demo action,
   // `whackSkyCrate`: a single real pickaxe swing at a crate that is already waiting. It runs the
@@ -1124,6 +1270,7 @@ function bootUniverse(): void {
     getSkyCrates: () => Object.freeze(engine.getSkyCrates()),
     whackSkyCrate: (arena?: number) => engine.whackSkyCrate(arena),
     getWorld: () => Object.freeze(engine.getMegaWorldQa()),
+    getWeeklyRing: () => Object.freeze(engine.getWeeklyRingQa()),
   });
 
   window.__KRUNKED_QA__ = Object.freeze({

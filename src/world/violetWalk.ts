@@ -20,6 +20,19 @@ const ZONE_CELL = 8;
 /** Bit `n` of a gate mask = "needs homework Station n + 1" (bits 0..4). `GATE_ALL` = all five (Crown Citadel). */
 export const GATE_ALL = 31;
 export const gateBit = (station: number): number => 1 << (station - 1);
+/**
+ * v6 Weekly Ring: flag bit for an "any-of" cell (the middle of an outer-ring span). The cell is
+ * open as soon as ANY of its station bits is finished today; plain masks still need ALL of them.
+ */
+export const GATE_ANY = 128;
+
+/** Station bits of a gate mask that still lock it, given the bits of unfinished stations. */
+export function gateLockedBits(mask: number, locked: number): number {
+  if (!mask) return 0;
+  const need = mask & GATE_ALL;
+  if (mask & GATE_ANY) return (need & ~locked) ? 0 : need & locked;
+  return need & locked;
+}
 
 interface SkyRoute {
   path: Vector3[];
@@ -207,7 +220,7 @@ export class WalkMap {
 
   terrainHeight(x: number, z: number): number {
     const i = index(x, z);
-    if (i < 0 || (this.span[i] && (this.span[i] & this.lockedBits()))) return VOID;
+    if (i < 0 || gateLockedBits(this.span[i], this.lockedBits())) return VOID;
     return this.pockets.has(i) ? VOID : this.floor[i];
   }
 
@@ -245,7 +258,7 @@ export class WalkMap {
   lockedGateAt(x: number, z: number): number {
     const i = index(x, z);
     if (i < 0 || this.floor[i] === VOID) return 0;
-    const locked = this.span[i] & this.lockedBits();
+    const locked = gateLockedBits(this.span[i], this.lockedBits());
     if (!locked) return 0;
     for (let n = 0; n < 5; n++) if (locked & (1 << n)) return n + 1;
     return 0;
@@ -284,7 +297,7 @@ export class WalkMap {
     const locked = this.lockedBits();
     for (let i = 0; i < COUNT; i++) {
       if (this.floor[i] === VOID || this.pockets.has(i)) continue;
-      if (!includeLockedSpans && this.span[i] && (this.span[i] & locked)) continue;
+      if (!includeLockedSpans && gateLockedBits(this.span[i], locked)) continue;
       const x = xAt(i);
       const z = zAt(i);
       if (x < minX) minX = x;

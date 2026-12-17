@@ -1,7 +1,10 @@
+import { MONUMENT_LIBRARY } from './monuments';
 import type { WeeklyCartridge } from './types';
 
 export const CARTRIDGE_2026_12_14: WeeklyCartridge = {
   weekId: '2026-12-14',
+  // Week 1 centerpiece: the Frostcrystal Heart-Tree grows one stage per Daily Crown Chest (Mon–Thu)
+  monument: MONUMENT_LIBRARY['frostcrystal-heart-tree'],
   chapterNumber: 1,
   chapterTitle: 'Frostcrystal Winter',
   dateRange: 'Dec 14 – Dec 18',

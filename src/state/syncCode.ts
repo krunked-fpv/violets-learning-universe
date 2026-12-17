@@ -101,6 +101,18 @@ export function encodeSyncCode(state: UniverseState): string {
       ],
     },
     cr: state.coachRadar,
+    // v6 Weekly Ring: today's ring, the Gem ledger, the Monument board, Trophies and Shop collectibles
+    dca: state.dailyCompletedArenas,
+    dcc: state.dailyCrownClaimed ? 1 : 0,
+    dbt: state.dailyBiomeTreasuresClaimed,
+    gld: state.gemLedgerDay,
+    gl: state.gemLedger,
+    wms: state.weeklyMonumentStage,
+    wmi: state.weeklyMonumentId,
+    wtc: state.weeklyTrophyClaimed ? 1 : 0,
+    wt: state.weeklyTrophies,
+    so2: state.shopOwned,
+    sw: state.shopWorn,
     ts: state.updatedAt,
   };
   const json = JSON.stringify(compact);
@@ -231,6 +243,18 @@ export function decodeSyncCode(code: string): DecodeSyncResult | DecodeSyncError
       mosaicPixels: typeof parsed.mx === 'string' ? parsed.mx : undefined,
       dailyBoards,
       coachRadar: parsed.cr as UniverseState['coachRadar'],
+      // Older codes carry none of these: sanitizeState defaults them (frosted ring, Stage 0, no trophies)
+      dailyCompletedArenas: parsed.dca as UniverseState['dailyCompletedArenas'],
+      dailyCrownClaimed: parsed.dcc === 1,
+      dailyBiomeTreasuresClaimed: parsed.dbt as UniverseState['dailyBiomeTreasuresClaimed'],
+      gemLedgerDay: parsed.gld as UniverseState['gemLedgerDay'],
+      gemLedger: parsed.gl as UniverseState['gemLedger'],
+      weeklyMonumentStage: parsed.wms as UniverseState['weeklyMonumentStage'],
+      weeklyMonumentId: parsed.wmi as UniverseState['weeklyMonumentId'],
+      weeklyTrophyClaimed: parsed.wtc === 1,
+      weeklyTrophies: parsed.wt as UniverseState['weeklyTrophies'],
+      shopOwned: parsed.so2 as UniverseState['shopOwned'],
+      shopWorn: parsed.sw as UniverseState['shopWorn'],
       updatedAt: typeof parsed.ts === 'number' ? parsed.ts : Date.now(),
     };
     return { ok: true, state: sanitizeState(reconstructed) };

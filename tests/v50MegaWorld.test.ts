@@ -5,6 +5,7 @@ import {
   ARCHIPELAGO_ANCHORS,
   BIOME_ANCHORS,
   BIOME_RADIUS,
+  SHORE_GATE_BAND,
   BRIDGE_GATE_NAMES,
   GLIDE_LEDGES,
   HEX_RING_RADIUS,
@@ -459,17 +460,39 @@ describe('v5.0 Phase 1 — 60° landmass and Bridge Gate progression', () => {
     map.solid.fill(true);
     expect(biomeCells(island, crown, true, -1)).toBeGreaterThan(2000);
 
-    // Outer-ring links open only once BOTH of their neighbouring biomes are unlocked
+    // v6 Weekly Ring: an outer-ring span lights up as soon as EITHER neighbour is unlocked today, while
+    // a Shore Gate band at the still-locked neighbour's end keeps Violet off that island; Citadel (#6)
+    // spans stay sealed end to end until 5/5. Both neighbours open = 100% walkable.
     for (const link of RING_LINKS) {
-      const mx = link.ax + link.ux * link.len * 0.5;
-      const mz = link.az + link.uz * link.len * 0.5;
+      const at = (d: number) => ({ x: link.ax + link.ux * d, z: link.az + link.uz * d });
+      const mid = at(link.len * 0.5);
+      const fromShore = at(1.0);
+      const toShore = at(link.len - 1.0);
+      expect(link.len, `${link.id} long enough for two Shore Gates and a lit middle`).toBeGreaterThan(2 * SHORE_GATE_BAND + 4);
       const needs = [1, 2, 3, 4, 5].filter((s) => link.gate & gateBit(s));
       expect(needs.length, `${link.id} gate`).toBeGreaterThanOrEqual(2);
       map.solid.fill(false);
-      map.solid[needs[0] - 1] = true;
-      expect(map.height(mx, mz), `${link.id} sealed with one neighbour`).toBeLessThan(VOID_Y);
-      for (const s of needs) map.solid[s - 1] = true;
-      expect(map.height(mx, mz), `${link.id} open with both neighbours`).toBeGreaterThan(VOID_Y);
+      expect(map.height(mid.x, mid.z), `${link.id} sealed at 0/5`).toBeLessThan(VOID_Y);
+      if (link.gate === GATE_ALL) {
+        for (let missing = 0; missing < 5; missing++) {
+          map.solid.fill(true);
+          map.solid[missing] = false;
+          expect(map.height(mid.x, mid.z), `${link.id} Citadel span sealed below 5/5`).toBeLessThan(VOID_Y);
+        }
+        map.solid.fill(true);
+        expect(map.height(mid.x, mid.z), `${link.id} Citadel span open at 5/5`).toBeGreaterThan(VOID_Y);
+        continue;
+      }
+      // Every non-Citadel span joins two homework islands
+      const fromStation = BIOME_ANCHORS.find((b) => b.id === link.from)!.station!;
+      const toStation = BIOME_ANCHORS.find((b) => b.id === link.to)!.station!;
+      map.solid[fromStation - 1] = true;
+      expect(map.height(mid.x, mid.z), `${link.id} lit with one neighbour`).toBeGreaterThan(VOID_Y);
+      expect(map.height(fromShore.x, fromShore.z), `${link.id} open neighbour's shore`).toBeGreaterThan(VOID_Y);
+      expect(map.height(toShore.x, toShore.z), `${link.id} Shore Gate guards the locked island`).toBeLessThan(VOID_Y);
+      expect(map.lockedGateAt(toShore.x, toShore.z), `${link.id} Shore Gate names its station`).toBe(toStation);
+      map.solid[toStation - 1] = true;
+      expect(map.height(toShore.x, toShore.z), `${link.id} open with both neighbours`).toBeGreaterThan(VOID_Y);
     }
   }, 20_000);
 

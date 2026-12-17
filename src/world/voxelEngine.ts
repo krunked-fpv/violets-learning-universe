@@ -1,7 +1,7 @@
 import { HarvestField, REACH, type ChopKind, type ChopProp, type Harvest, type ResourceNode } from './harvest';
 import { MeadowBatch } from './meadowBatch';
 import { CharacterBatch } from './characterBatch';
-import { Walker, companionTravel, companionTarget, type PlayZone, type PlayZoneKind } from './violetWalk';
+import { Walker, companionTravel, companionTarget, walkCellIndex, type PlayZone, type PlayZoneKind } from './violetWalk';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -15,8 +15,29 @@ import type {
   WardrobeId,
   WonderId,
 } from '../state/storage';
-import type { EventOverlay } from '../weeks/types';
-import { MOSAIC_PALETTE, skyModeForMood } from '../state/storage';
+import type { EventOverlay, MonumentId } from '../weeks/types';
+import {
+  MOSAIC_PALETTE,
+  SHOP_COLLECTIBLES,
+  SHOP_COMPANION_IDS,
+  SHOP_DECOR_IDS,
+  computeRingBridgeState,
+  skyModeForMood,
+  type ShopCompanionId,
+  type ShopDecorId,
+} from '../state/storage';
+import {
+  MONUMENT_FOOTPRINT_RADIUS,
+  TROPHY_WALK_MAX,
+  drawBiomeTreasure,
+  drawRingLinkGlow,
+  drawShopCompanion,
+  drawShopDecor,
+  drawShoreGate,
+  drawTrophyPedestal,
+  drawWeeklyMonument,
+  trophyWalkSeats,
+} from './weeklyMonuments';
 import {
   CLOCK_GEAR_SPEED,
   CLOCK_GOLD,
@@ -48,7 +69,13 @@ import {
   TERRACE_CENTER,
 } from './buildTerrace';
 import { voxelSharedUniforms, type IslandSpec, type IslandToySpec } from './voxelBuilder';
-import { buildFrostcrystalIsland, type FrostcrystalIslandSpec } from './frostcrystalIsland';
+import {
+  MONUMENT_SITE,
+  RING_LINKS,
+  SHORE_GATE_BAND,
+  buildFrostcrystalIsland,
+  type FrostcrystalIslandSpec,
+} from './frostcrystalIsland';
 import {
   PetBedVisit,
   PetZoomies,
@@ -91,6 +118,63 @@ interface WorldRewards {
   wonders?: readonly WonderId[];
   yardStations?: readonly number[];
   eventOverlay?: EventOverlay;
+  /** v6 Weekly Ring: today's ring, the Weekly Monument and the permanent Trophy Walk. */
+  ring?: WeeklyRingView;
+  /** v6 expanded Sanctuary Shop: collectibles owned (decor + companions appear on the plaza). */
+  shopOwned?: readonly string[];
+  /** v6 expanded Sanctuary Shop: wearables Violet has on. */
+  shopWorn?: readonly string[];
+}
+
+/** v6 Weekly Ring view the host pushes into the world (all derived from the persisted state). */
+export interface WeeklyRingView {
+  /** Stations cleared today (any order): each opens its Inner Spoke + lights its outer-ring spans. */
+  readonly dailyCompletedArenas: readonly number[];
+  /** Islands (1–5) whose Biome Treasure is waiting today. */
+  readonly treasures: readonly number[];
+  /** 5/5 today and Island #6's Daily Crown Chest not opened yet. */
+  readonly crownChestReady: boolean;
+  readonly monumentId: MonumentId;
+  readonly monumentName: string;
+  readonly monumentStage: number;
+  readonly stageLabel: string;
+  /** Thursday Finale reached and this week's trophy not yet claimed. */
+  readonly trophyClaimable: boolean;
+  /** Permanent Weekly Trophies, oldest first (the Trophy Walk shows the newest 12). */
+  readonly trophies: readonly { readonly monumentId: MonumentId; readonly plaque: string }[];
+}
+
+/** Where every v6 Weekly Ring prop stands on the built island (seated once per island build). */
+interface RingSites {
+  readonly monument: THREE.Vector3;
+  /** Index = island - 1; null when no clear footing was found. */
+  readonly treasures: readonly (THREE.Vector3 | null)[];
+  readonly trophySeats: readonly { x: number; y: number; z: number; yaw: number }[];
+  /** Per RING_LINKS entry: the Shore Gate posts at its `from` and `to` ends. */
+  readonly shore: readonly { from: THREE.Vector3; to: THREE.Vector3 }[];
+  readonly decor: Readonly<Record<ShopDecorId, THREE.Vector3>>;
+  readonly companions: Readonly<Record<ShopCompanionId, { pos: THREE.Vector3; yaw: number }>>;
+}
+
+/** Plaza-edge decor seats round the Monument lawn (relative to MONUMENT_SITE; the plaza is to the west). */
+const SHOP_DECOR_OFFSETS: Readonly<Record<ShopDecorId, readonly [number, number]>> = {
+  crystal_harp: [-3.4, -3.8],
+  glow_mushroom_ring: [-3.4, 3.8],
+  snowflake_windmill: [5.9, 0],
+};
+/** Shop companions stand just beside these Sanctuary pet pads. */
+const SHOP_COMPANION_PADS: Readonly<Record<ShopCompanionId, string>> = { mittens: 'luna', nova: 'clover' };
+const RING_LINK_GLOW = 0xffe6a3;
+
+/** v6 read-only QA view of the Weekly Ring world props. */
+export interface WeeklyRingQa {
+  readonly monument: { readonly id: MonumentId; readonly stage: number; readonly x: number; readonly y: number; readonly z: number; readonly claimable: boolean } | null;
+  readonly trophies: readonly { readonly x: number; readonly z: number; readonly plaque: string }[];
+  readonly treasures: readonly { readonly island: number; readonly x: number; readonly y: number; readonly z: number }[];
+  readonly litLinks: readonly string[];
+  readonly shoreGates: readonly { readonly link: string; readonly island: number; readonly x: number; readonly z: number }[];
+  readonly decor: readonly string[];
+  readonly companions: readonly string[];
 }
 
 /** One waiting Sky-Crate, as the QA hook reports it. */
@@ -188,6 +272,14 @@ export interface VoxelEngineCallbacks {
   onPlayground?: (kind: PlayZoneKind | 'swarm', zoneId: string, note: number) => void;
   /** v5.0: a sealed Bridge Gate's wind barrier gently bounced Violet back from Biome `station` (1..5) */
   onGateBump?: (station: number, biomeName: string) => void;
+  /** v6: Violet opened island `island`'s sparkling daily Biome Treasure (E / tap / reticle). */
+  onClaimBiomeTreasure?: (island: number) => void;
+  /** v6: the Weekly Monument plinth was used (claims the trophy at the Thursday Finale). */
+  onTapMonument?: () => void;
+  /** v6: a Sanctuary Trophy Walk pedestal was tapped (index into the trophies shown). */
+  onTapTrophy?: (index: number, plaque: string) => void;
+  /** v6: a Sanctuary Shop companion got a cheer. */
+  onTapCompanion?: (id: string) => void;
 }
 
 export function chimePitch(x: number, z: number): number {
@@ -1690,6 +1782,13 @@ export class VoxelEngine {
   private clockSeconds = wallClockSeconds();
   private gearAngle = 0;
   private forgeGlow = 0;
+  // v6 Weekly Ring — Monument, Trophy Walk, Biome Treasures, Shore Gates, Shop decor + companions
+  // (all immediate-mode in the shared Meadow pens: 0 new draw batches)
+  private ringSites?: RingSites;
+  private ringSitesFor?: FrostcrystalIslandSpec;
+  private monumentFlash = 0;
+  private trophyFlash: number[] = [];
+  private companionCheer = new Map<string, number>();
   // v5.0 Phase 1 — Bridge Gates + biome playground toys (every visual rides the shared Meadow pens / particle pool)
   private gateBumpAt = -Infinity;
   private skateAcc = 0;
@@ -5145,13 +5244,19 @@ export class VoxelEngine {
     let label = '';
     this.interact = undefined;
     const room = this.interiorPropInReach(pos);
+    const ringTarget = this.interiorZone ? null : this.ringTargetNear(island, pos);
     if (room) {
       // v5.2: the interactive prop of the walk-in interior she is standing in
       label = room.prop.label;
       this.interact = () => this.useInteriorProp(room);
     } else if (!this.interiorZone && this.vaultOpen > 0.85 && near(island.progression.vault.center,3.5)) {
-      label = 'Frostcrystal Mystery Chest';
+      // v6: at 5/5 today the Vault dais holds Island #6's Daily Crown Chest
+      label = this.rewards.ring?.crownChestReady ? 'Open the Daily Crown Chest' : 'Frostcrystal Mystery Chest';
       this.interact = () => this.tapVault();
+    } else if (ringTarget) {
+      // v6 Weekly Ring: Biome Treasure, Weekly Monument plinth, Trophy Walk pedestal or a Shop companion
+      label = ringTarget.label;
+      this.interact = ringTarget.act;
     } else if (!this.interiorZone && gate) {
       // Bridge Gate Pedestal: opens Station N's arena; once the bridge stands it replays the homework
       label = this.bridgeGateLabel(gate.arenaIndex);
@@ -5298,7 +5403,13 @@ export class VoxelEngine {
   private applyWardrobeAndCrates(animate: boolean): void {
     this.crates.sync(this.rewards.skyCrates ?? [],animate);
     const worn = this.rewards.wardrobe ?? [];
-    this.characters?.setWardrobe({ cape: worn.includes('cape'), hat: worn.includes('hat'), wings: worn.includes('wings') });
+    const shop = this.rewards.shopWorn ?? [];
+    this.characters?.setWardrobe({
+      cape: worn.includes('cape'), hat: worn.includes('hat'), wings: worn.includes('wings'),
+      // v6 Sanctuary Shop wearables (ride the same instanced meshes: 0 new batches)
+      bow: shop.includes('berry_bow'), scarf: shop.includes('snowflake_scarf'),
+      mageHat: shop.includes('frost_mage_hat'), auroraWings: shop.includes('aurora_wings'),
+    });
     const wonders = this.rewards.wonders ?? [];
     this.characters?.setWonders(wonders.includes('pet_party') ? (this.rewards.activePetId ?? 'pip') : undefined,
       wonders.includes('dragon_wings'));
@@ -5312,6 +5423,10 @@ export class VoxelEngine {
     island.clockHands.minutePivot.rotation.z = -minute;
     island.clockHands.hourPivot.rotation.z = -hour;
     this.forgeGlow = forgeBreath(this.elapsed);
+    // v6: monument / trophy / companion sparkle flashes fade out
+    this.monumentFlash = Math.max(0, this.monumentFlash - dt * 1.6);
+    for (let i = 0; i < this.trophyFlash.length; i++) this.trophyFlash[i] = Math.max(0, this.trophyFlash[i] - dt * 1.8);
+    for (const [id, v] of this.companionCheer) this.companionCheer.set(id, Math.max(0, v - dt * 1.4));
     // A new crate waits in the sky until any Star lock-in cinematic is over, so its drop is seen
     if (this.isCelebrating()) return;
     for (const crate of this.crates.advance(dt)) {
@@ -5372,8 +5487,222 @@ export class VoxelEngine {
         pen.glow(0xffa36d, x, y, z, 1.8, camera);
       }
     }
+    this.drawWeeklyRing(pen, island, camera, t);
     this.drawPlayground(pen, island, camera, t);
   };
+
+  // =========================================================================
+  // v6 WEEKLY RING — Monument, Trophy Walk, Biome Treasures, Shore Gates, Shop decor + companions
+  // =========================================================================
+
+  /** Seats every Weekly Ring prop on real footing of this island build (once per build). */
+  private getRingSites(island: FrostcrystalIslandSpec): RingSites {
+    if (this.ringSites && this.ringSitesFor === island) return this.ringSites;
+    const map = island.walkMap;
+    const ground = (x: number, z: number, fallback: number): number => {
+      const y = map.baseHeight(x, z);
+      return y < -100 ? fallback : y;
+    };
+    const monument = new THREE.Vector3(MONUMENT_SITE.x, ground(MONUMENT_SITE.x, MONUMENT_SITE.z, 0), MONUMENT_SITE.z);
+    // The plinth is solid: Violet walks round it, never through it
+    const cells: number[] = [];
+    const r = MONUMENT_FOOTPRINT_RADIUS * 0.8;
+    for (let x = monument.x - r; x <= monument.x + r; x += 0.5) {
+      for (let z = monument.z - r; z <= monument.z + r; z += 0.5) {
+        if (Math.hypot(x - monument.x, z - monument.z) <= r) cells.push(walkCellIndex(x, z));
+      }
+    }
+    map.setObstacle(cells.filter(c => c >= 0), true);
+    // One Biome Treasure per homework island: a few steps in from its Inner Spoke landing, beside the walk
+    const treasures = island.anchors.bridges.map((br) => {
+      const dir = br.end.clone().sub(br.start).setY(0).normalize();
+      const perp = new THREE.Vector3(-dir.z, 0, dir.x);
+      for (const along of [7, 9, 5, 11]) {
+        for (const side of [3, -3, 1.5, -1.5]) {
+          const x = br.end.x + dir.x * along + perp.x * side;
+          const z = br.end.z + dir.z * along + perp.z * side;
+          const y = map.baseHeight(x, z);
+          if (y > -100 && !map.obstacleNear(x, z)) return new THREE.Vector3(x, y, z);
+        }
+      }
+      return null;
+    });
+    const trophySeats = trophyWalkSeats(TROPHY_WALK_MAX, monument).map(s => ({ ...s, y: ground(s.x, s.z, monument.y) }));
+    const shore = RING_LINKS.map((l) => {
+      const at = (d: number, fallback: number): THREE.Vector3 => {
+        const x = l.ax + l.ux * d, z = l.az + l.uz * d;
+        return new THREE.Vector3(x, ground(x, z, fallback), z);
+      };
+      return { from: at(SHORE_GATE_BAND, l.ay), to: at(l.len - SHORE_GATE_BAND, l.by) };
+    });
+    const decor = Object.fromEntries(SHOP_DECOR_IDS.map((id) => {
+      const [dx, dz] = SHOP_DECOR_OFFSETS[id];
+      const x = monument.x + dx, z = monument.z + dz;
+      return [id, new THREE.Vector3(x, ground(x, z, monument.y), z)];
+    })) as Record<ShopDecorId, THREE.Vector3>;
+    const companions = Object.fromEntries(SHOP_COMPANION_IDS.map((id) => {
+      const pad = island.petPads.find(p => p.petId === SHOP_COMPANION_PADS[id]);
+      const base = pad ? pad.position : island.anchors.plaza;
+      const x = base.x + 1.3, z = base.z + 0.9;
+      return [id, { pos: new THREE.Vector3(x, ground(x, z, base.y), z), yaw: (pad?.facingY ?? 0) + 0.4 }];
+    })) as Record<ShopCompanionId, { pos: THREE.Vector3; yaw: number }>;
+    this.ringSites = { monument, treasures, trophySeats, shore, decor, companions };
+    this.ringSitesFor = island;
+    return this.ringSites;
+  }
+
+  private drawWeeklyRing(pen: MeadowBatch, island: FrostcrystalIslandSpec, camera: THREE.Camera, t: number): void {
+    const sites = this.getRingSites(island);
+    const ring = this.rewards.ring;
+    if (ring) {
+      drawWeeklyMonument(pen, ring.monumentId, ring.monumentStage, sites.monument, t, camera,
+        { claimable: ring.trophyClaimable, flash: this.monumentFlash });
+      ring.trophies.slice(-TROPHY_WALK_MAX).forEach((trophy, i) => {
+        const s = sites.trophySeats[i];
+        drawTrophyPedestal(pen, trophy.monumentId, s.x, s.y, s.z, s.yaw, t, camera, this.trophyFlash[i] ?? 0);
+      });
+      for (const isl of ring.treasures) {
+        const p = sites.treasures[isl - 1];
+        if (p) drawBiomeTreasure(pen, isl, p.x, p.y, p.z, t, camera);
+      }
+      // Outer ring: a span glows as soon as either neighbour opens; a Shore Gate guards each locked end
+      const links = computeRingBridgeState(ring.dailyCompletedArenas).outerLinks;
+      links.forEach((link, k) => {
+        const l = RING_LINKS[k];
+        if (!link.lit || !l) return;
+        drawRingLinkGlow(pen, l.ax, l.ay + 0.6, l.az, l.bx, l.by + 0.6, l.bz, t, camera, RING_LINK_GLOW);
+        for (const isl of link.shoreGates) {
+          const g = isl === link.from ? sites.shore[k].from : sites.shore[k].to;
+          drawShoreGate(pen, g.x, g.y, g.z, l.ux, l.uz, l.width, t, camera);
+        }
+      });
+    }
+    const owned = this.rewards.shopOwned ?? [];
+    for (const id of SHOP_DECOR_IDS) {
+      if (!owned.includes(id)) continue;
+      const p = sites.decor[id];
+      drawShopDecor(pen, id, p.x, p.y, p.z, t, camera);
+    }
+    for (const id of SHOP_COMPANION_IDS) {
+      if (!owned.includes(id)) continue;
+      const c = sites.companions[id];
+      drawShopCompanion(pen, id, c.pos.x, c.pos.y, c.pos.z, c.yaw, t, this.companionCheer.get(id) ?? 0, camera);
+    }
+  }
+
+  /** The Weekly Ring prop within reach of Violet (treasure, monument, trophy pedestal, companion). */
+  private ringTargetNear(island: FrostcrystalIslandSpec, pos: THREE.Vector3):
+    { label: string; point: THREE.Vector3; reach: number; act: () => void } | null {
+    const sites = this.getRingSites(island);
+    const ring = this.rewards.ring;
+    const near = (x: number, z: number, radius: number) => Math.hypot(pos.x - x, pos.z - z) < radius;
+    if (ring) {
+      for (const isl of ring.treasures) {
+        const p = sites.treasures[isl - 1];
+        if (p && near(p.x, p.z, 1.9)) {
+          return { label: 'Biome Treasure', point: p.clone().setY(p.y + 0.6), reach: 1.4, act: () => this.openBiomeTreasure(isl, p) };
+        }
+      }
+      const m = sites.monument;
+      if (near(m.x, m.z, MONUMENT_FOOTPRINT_RADIUS + 1.6)) {
+        const label = ring.trophyClaimable
+          ? `Claim This Week's Trophy · ${ring.monumentName}`
+          : `${ring.monumentName} · Day ${ring.monumentStage}/4 · ${ring.stageLabel}`;
+        return { label, point: m.clone().setY(m.y + 1.6), reach: 2.6, act: () => this.useMonument() };
+      }
+      const shown = ring.trophies.slice(-TROPHY_WALK_MAX);
+      for (let i = 0; i < shown.length; i++) {
+        const s = sites.trophySeats[i];
+        if (near(s.x, s.z, 1.15)) {
+          const plaque = shown[i].plaque;
+          return { label: plaque, point: new THREE.Vector3(s.x, s.y + 0.7, s.z), reach: 1.0, act: () => this.tapTrophy(i, plaque) };
+        }
+      }
+    }
+    const owned = this.rewards.shopOwned ?? [];
+    for (const id of SHOP_COMPANION_IDS) {
+      if (!owned.includes(id)) continue;
+      const c = sites.companions[id];
+      if (near(c.pos.x, c.pos.z, 1.6)) {
+        const name = SHOP_COLLECTIBLES.find(item => item.id === id)?.name ?? id;
+        return { label: `Cheer ${name}`, point: c.pos.clone().setY(c.pos.y + 0.5), reach: 1.0, act: () => this.cheerCompanion(id, c.pos) };
+      }
+    }
+    return null;
+  }
+
+  /** A joyful sparkle burst in `colors` rising from `origin` (shared particle pool + emotes). */
+  private ringSparkle(origin: THREE.Vector3, colors: readonly number[], count = 30): void {
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + this.elapsed;
+      const out = 0.9 + (i % 5) * 0.3;
+      this.spawnParticle(origin.x, origin.y, origin.z, Math.cos(a) * out, 2 + (i % 7) * 0.35, Math.sin(a) * out,
+        1.1 + (i % 4) * 0.15, 0.08 + (i % 3) * 0.03, colors[i % colors.length], 4.5, 0.6, -0.3);
+    }
+    this.spawnEmotes(origin, 2, 3, 0.7);
+    this.harvest.ripples.push({ origin: origin.clone(), age: 0, star: true });
+    this.loop.requestFrame();
+  }
+
+  private openBiomeTreasure(island: number, at: THREE.Vector3): void {
+    this.ringSparkle(at.clone().setY(at.y + 0.6), [0xfff3b3, 0xff8fc8, 0x7fd8ff, 0xb98bff, 0x8ef0b8], 40);
+    this.callbacks.onClaimBiomeTreasure?.(island);
+  }
+
+  private useMonument(): void {
+    const island = this.island;
+    if (!island) return;
+    const m = this.getRingSites(island).monument;
+    this.monumentFlash = 1;
+    this.ringSparkle(m.clone().setY(m.y + 2.2), [0xffd45e, 0xf0abfc, 0x7dd3fc, 0xffffff], this.rewards.ring?.trophyClaimable ? 70 : 28);
+    this.callbacks.onTapMonument?.();
+  }
+
+  private tapTrophy(index: number, plaque: string): void {
+    const island = this.island;
+    if (!island) return;
+    const s = this.getRingSites(island).trophySeats[index];
+    this.trophyFlash[index] = 1;
+    this.ringSparkle(new THREE.Vector3(s.x, s.y + 0.9, s.z), [0xffd45e, 0xfff3b3, 0xffffff], 18);
+    this.callbacks.onTapTrophy?.(index, plaque);
+  }
+
+  private cheerCompanion(id: ShopCompanionId, at: THREE.Vector3): void {
+    this.companionCheer.set(id, 1);
+    this.spawnEmotes(at.clone().setY(at.y + 0.8), 3, 1, 0.6);
+    this.loop.requestFrame();
+    this.callbacks.onTapCompanion?.(id);
+  }
+
+  /** v6 read-only QA: where the Weekly Ring props stand right now. */
+  public getWeeklyRingQa(): WeeklyRingQa {
+    const island = this.island;
+    const ring = this.rewards.ring;
+    if (!island) return { monument: null, trophies: [], treasures: [], litLinks: [], shoreGates: [], decor: [], companions: [] };
+    const sites = this.getRingSites(island);
+    const links = ring ? computeRingBridgeState(ring.dailyCompletedArenas).outerLinks : [];
+    const owned = this.rewards.shopOwned ?? [];
+    return {
+      monument: ring ? {
+        id: ring.monumentId, stage: ring.monumentStage, claimable: ring.trophyClaimable,
+        x: sites.monument.x, y: sites.monument.y, z: sites.monument.z,
+      } : null,
+      trophies: (ring?.trophies ?? []).slice(-TROPHY_WALK_MAX).map((tr, i) => ({
+        x: sites.trophySeats[i].x, z: sites.trophySeats[i].z, plaque: tr.plaque,
+      })),
+      treasures: (ring?.treasures ?? []).flatMap((isl) => {
+        const p = sites.treasures[isl - 1];
+        return p ? [{ island: isl, x: p.x, y: p.y, z: p.z }] : [];
+      }),
+      litLinks: links.flatMap((l, k) => l.lit && RING_LINKS[k] ? [RING_LINKS[k].id] : []),
+      shoreGates: links.flatMap((l, k) => l.shoreGates.map((isl) => {
+        const g = isl === l.from ? sites.shore[k].from : sites.shore[k].to;
+        return { link: RING_LINKS[k].id, island: isl, x: g.x, z: g.z };
+      })),
+      decor: SHOP_DECOR_IDS.filter(id => owned.includes(id)),
+      companions: SHOP_COMPANION_IDS.filter(id => owned.includes(id)),
+    };
+  }
 
   // =========================================================================
   // v5.0 PHASE 1 — BRIDGE GATES + BIOME PLAYGROUND TOYS (0 new draw batches)
@@ -6216,6 +6545,12 @@ export class VoxelEngine {
       const room = this.interiorPropInReach(this.walker.position);
       if (room && this.raycaster.ray.distanceSqToPoint(this.tmpVec.set(room.prop.x, room.prop.y, room.prop.z)) < 1.2 * 1.2) {
         this.useInteriorProp(room);
+        return;
+      }
+      // v6: a tap / reticle click on the Weekly Ring prop she is standing beside uses it
+      const ringTarget = this.interiorZone ? null : this.ringTargetNear(this.island, this.walker.position);
+      if (ringTarget && this.raycaster.ray.distanceSqToPoint(ringTarget.point) < ringTarget.reach * ringTarget.reach) {
+        ringTarget.act();
         return;
       }
     }
