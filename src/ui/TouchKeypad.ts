@@ -130,17 +130,17 @@ export function createTouchKeypad(opts: TouchKeypadOptions): TouchKeypadControll
     </div>
     <div class="keypad-feedback" data-role="feedback"></div>
     <div class="keypad-grid">
-      <button type="button" class="kp-btn" data-key="1">1</button>
-      <button type="button" class="kp-btn" data-key="2">2</button>
-      <button type="button" class="kp-btn" data-key="3">3</button>
-      <button type="button" class="kp-btn" data-key="4">4</button>
-      <button type="button" class="kp-btn" data-key="5">5</button>
-      <button type="button" class="kp-btn" data-key="6">6</button>
-      <button type="button" class="kp-btn" data-key="7">7</button>
-      <button type="button" class="kp-btn" data-key="8">8</button>
-      <button type="button" class="kp-btn" data-key="9">9</button>
+      <button type="button" class="kp-btn kp-digit" data-key="1">1</button>
+      <button type="button" class="kp-btn kp-digit" data-key="2">2</button>
+      <button type="button" class="kp-btn kp-digit" data-key="3">3</button>
+      <button type="button" class="kp-btn kp-digit" data-key="4">4</button>
+      <button type="button" class="kp-btn kp-digit" data-key="5">5</button>
+      <button type="button" class="kp-btn kp-digit" data-key="6">6</button>
+      <button type="button" class="kp-btn kp-digit" data-key="7">7</button>
+      <button type="button" class="kp-btn kp-digit" data-key="8">8</button>
+      <button type="button" class="kp-btn kp-digit" data-key="9">9</button>
       <button type="button" class="kp-btn kp-action" data-key="clear" aria-label="Clear">C</button>
-      <button type="button" class="kp-btn" data-key="0">0</button>
+      <button type="button" class="kp-btn kp-digit" data-key="0">0</button>
       <button type="button" class="kp-btn kp-action" data-key="back" aria-label="Backspace">${icon('delete', 18)}</button>
     </div>
     <div class="keypad-submit-row">

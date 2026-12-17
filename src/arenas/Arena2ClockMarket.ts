@@ -23,28 +23,29 @@ import {
 } from './pipHints';
 import {
   BEAT_MS,
-  boldNumbers,
   createKeypadSlot,
   createStudio,
   deckTrack,
+  highlightStoryNumbers,
   liveAnswerSlot,
   replayClass,
   solveBurst,
   splitStoryQuestion,
+  storyLead,
 } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
+import { COIN_DEFS, coinDef, usCoinSvg, type CoinId } from './usCoins';
 
 type StageKey = '1' | '2';
 type ClockPhase = 'read' | 'set' | 'ampm' | 'story' | 'done';
 
-const COIN_DEFS = [
-  { id: 'Q', label: 'Quarter', value: 25, color: '#cbd5e1', border: '#94a3b8', size: 56 },
-  { id: 'D', label: 'Dime', value: 10, color: '#e2e8f0', border: '#64748b', size: 44 },
-  { id: 'N', label: 'Nickel', value: 5, color: '#d6d3d1', border: '#78716c', size: 50 },
-  { id: 'P', label: 'Penny', value: 1, color: '#f59e0b', border: '#b45309', size: 42 },
-] as const;
+/** Calm feedback-bar line while Violet builds the payment (never repeats the hero cue). */
+export const COIN_IDLE_MESSAGE = 'Count your coins, then tap ✓ Pay.';
 
-type CoinId = (typeof COIN_DEFS)[number]['id'];
+/** True when the tray runs biggest coin -> smallest coin (never a smaller coin before a bigger one). */
+export function isBiggestFirst(tray: readonly CoinId[]): boolean {
+  return tray.every((cid, i) => i === 0 || coinDef(cid).value <= coinDef(tray[i - 1]).value);
+}
 
 function formatTime(h: number, m: number): string {
   const hr = ((h - 1 + 12) % 12) + 1;
@@ -160,8 +161,7 @@ export function mountArena2ClockMarket(
     return data.coinChallenges[coinIdx] ? `coin-${coinIdx}` : null;
   };
 
-  const getTraySum = (): number =>
-    trayCoins.reduce((acc, cid) => acc + (COIN_DEFS.find((c) => c.id === cid)?.value ?? 0), 0);
+  const getTraySum = (): number => trayCoins.reduce((acc, cid) => acc + coinDef(cid).value, 0);
 
   const advanceClockPhase = () => {
     phaseIdx++;
@@ -255,10 +255,87 @@ export function mountArena2ClockMarket(
     }
   };
 
+  /** Coin slip: gentle wobble on `selector`, input locked for a short calm beat (no keypad on this card). */
+  const coinSlip = (selector: string) => {
+    kit.beat.run(BEAT_MS.slip);
+    render();
+    replayClass(container.querySelector(selector), 'wobble');
+  };
+
+  /** ✓ Pay: succeeds the moment the placed coins total the exact price (zero typing). */
+  const handlePay = () => {
+    const ch = data.coinChallenges[coinIdx];
+    if (!ch || kit.beat.busy || solved) return;
+    const sum = getTraySum();
+    if (trayCoins.length === 0) {
+      sfx.playSoftBoing();
+      coinTone = 'neutral';
+      coinFeedback = 'Tap a coin first. Start with the biggest one that fits!';
+      render();
+      replayClass(container.querySelector('.coin-tray-buttons'), 'wobble');
+      return;
+    }
+    if (!isBiggestFirst(trayCoins)) {
+      sfx.playRewindShield();
+      coinTone = 'warn';
+      coinOrderWarn = true;
+      coinFeedback = 'Biggest coins first! Clear the tray and start with the biggest coin.';
+      pip.ladder.recordMiss();
+      ctx.updateState((s) => logCoinSlip(s, 'order'));
+      coinSlip('.checkout-mat');
+      return;
+    }
+    if (sum !== ch.targetCents) {
+      sfx.playRewindShield();
+      coinTone = 'warn';
+      coinFeedback =
+        sum < ch.targetCents
+          ? 'Not enough yet. Count your coins again and add more.'
+          : 'That is too much. Tap a coin in your tray to take it back.';
+      pip.ladder.recordMiss();
+      ctx.updateState((s) => logCoinSlip(s, 'total'));
+      coinSlip('.checkout-mat');
+      return;
+    }
+    sfx.playGoldenCrit();
+    ctx.awardGems(18, `Paid ${ch.targetCents}¢`);
+    pip.ladder.hideBubble();
+    coinTone = 'good';
+    coinFeedback = `Yes! You paid ${ch.targetCents}¢.`;
+    solved = true;
+    kit.beat.run(BEAT_MS.advance, () => {
+      solved = false;
+      coinIdx++;
+      trayCoins = [];
+      coinFeedback = '';
+      coinTone = 'neutral';
+      coinOrderWarn = false;
+      if (coinIdx >= data.coinChallenges.length) {
+        const alreadyDone = isStage2Done();
+        ctx.updateState((s) => ({
+          ...s,
+          dailyBoards: {
+            ...s.dailyBoards,
+            arena2: { ...s.dailyBoards.arena2, coinsDone: true },
+          },
+        }));
+        if (!alreadyDone) ctx.awardBlocks(10, 'Snow-Village Coin Market');
+        const starRes = ctx.completeArena(2);
+        if (starRes.newlyAwarded) {
+          ctx.toast('Arena 2 Star & +25 Bonus Blocks earned!', 'gold');
+        }
+      } else {
+        sfx.playGlideIn();
+      }
+      render();
+    });
+    render();
+  };
+
   const handleAddCoin = (cid: CoinId) => {
     const challenge = data.coinChallenges[coinIdx];
-    if (!challenge || kit.beat.busy) return;
-    const coinVal = COIN_DEFS.find((c) => c.id === cid)!.value;
+    if (!challenge || kit.beat.busy || solved) return;
+    const coinVal = coinDef(cid).value;
     const currentSum = getTraySum();
     const remaining = challenge.targetCents - currentSum;
 
@@ -287,8 +364,7 @@ export function mountArena2ClockMarket(
     coinOrderWarn = false;
     trayCoins.push(cid);
     coinTone = 'neutral';
-    coinFeedback = 'Count your coins. Then type the total.';
-    keypad.current()?.setFeedback('', 'neutral');
+    coinFeedback = '';
     render();
   };
 
@@ -407,10 +483,10 @@ export function mountArena2ClockMarket(
           ${clockTrack}
           <div class="ampm-card glide-in ${solvedCls}" data-pk="ampm-${phaseIdx}">
             ${solveBurst()}
-            <div class="arena-hero ampm-hero">
-              <div class="arena-hero-prompt math-hero-equation"><span class="ampm-time-badge tabular-num">${st.displayTime}</span> &mdash; AM or PM?</div>
+            <div class="arena-hero ampm-hero story-hero">
+              ${storyLead(highlightStoryNumbers(pip.ladder.level >= 2 ? markClueWords(st.story, amPmClueWords(st)) : st.story), 'ampm-story')}
+              <div class="arena-hero-prompt math-hero-equation story-question"><span class="ampm-time-badge tabular-num">${st.displayTime}</span> &mdash; AM or PM?</div>
             </div>
-            <p class="ampm-story">${pip.ladder.level >= 2 ? markClueWords(st.story, amPmClueWords(st)) : st.story}</p>
             <div class="lever-row">
               <button type="button" class="lever-btn ${amPmLever === 'AM' ? 'active-am' : ''}" data-lever="AM">
                 <span class="lever-icon">${icon('sun', 22)}</span>
@@ -445,11 +521,11 @@ export function mountArena2ClockMarket(
       <div class="studio-card" data-pk="s1-story">
         <div class="studio-head">
           <h2>Time Story <span class="head-count tabular-num">${phaseIdx + 1}/${data.timeStories.length}</span></h2>
-          ${storyBody ? `<p class="target-callout">${boldNumbers(storyBody)}</p>` : ''}
         </div>
         ${clockTrack}
-        <div class="arena-hero clock-hero">
-          <div class="arena-hero-prompt math-hero-question">${storyQuestion} ${solved ? liveAnswerSlot(endTime, { chars: 4, locked: true }) : liveAnswerSlot('', { placeholder: TIME_ENTRY_PLACEHOLDER, chars: 4 })}</div>
+        <div class="arena-hero clock-hero story-hero">
+          ${storyLead(highlightStoryNumbers(storyBody))}
+          <div class="arena-hero-prompt math-hero-question story-question">${storyQuestion} <span class="math-hero-keep">${solved ? liveAnswerSlot(endTime, { chars: 4, locked: true }) : liveAnswerSlot('', { placeholder: TIME_ENTRY_PLACEHOLDER, chars: 4 })}</span></div>
         </div>
         <div class="clock-split glide-in ${solvedCls}" data-pk="story-${phaseIdx}">
           ${solveBurst()}
@@ -489,62 +565,62 @@ export function mountArena2ClockMarket(
     const traySum = getTraySum();
     const pipCoin = pip.ladder.level >= 2 ? biggestFittingCoin(ch.targetCents, traySum) : null;
     return `
-      <div class="studio-card" data-pk="s2-coins">
+      <div class="studio-card coin-card" data-pk="s2-coins">
         <div class="studio-head">
           <h2>Coin Checkout <span class="head-count tabular-num">${coinIdx + 1}/${data.coinChallenges.length}</span></h2>
-          <p><strong>${ch.itemName}</strong> costs <span class="price-pill tabular-num">${ch.targetCents}&cent;</span>. Pay with coins, biggest first.</p>
         </div>
 
         ${deckTrack('Market', coinIdx + (solved ? 1 : 0), data.coinChallenges.length, { current: !solved })}
 
-        <div class="arena-hero coin-hero">
-          <div class="arena-hero-prompt math-hero-equation">How much money? <span class="math-hero-keep">${liveAnswerSlot(solved ? String(ch.targetCents) : '', { placeholder: '?', chars: 3, locked: solved })}&cent;</span></div>
+        <div class="arena-hero coin-hero story-hero">
+          ${storyLead(`<strong class="coin-item-name">${ch.itemName}</strong> costs <span class="price-pill tabular-num">${ch.targetCents}&cent;</span>`, 'coin-lead')}
+          <div class="arena-hero-prompt math-hero-question story-question coin-cue">Tap coins to pay&nbsp;&mdash; biggest first!</div>
         </div>
 
-        <div class="coin-layout glide-in ${solved ? 'is-solved' : ''}" data-pk="coin-${coinIdx}">
+        <div class="coin-layout coin-checkout glide-in ${solved ? 'is-solved' : ''}" data-pk="coin-${coinIdx}">
           ${solveBurst()}
-          <div class="coin-work-area">
-            <div class="coin-tray-buttons">
-              ${COIN_DEFS.map(
-                (c) => `
-                <button type="button" class="coin-pick-btn ${pipCoin === c.value ? 'is-pip-target' : ''}" data-add-coin="${c.id}">
-                  <span class="coin-disc tabular-num" style="width:${c.size}px;height:${c.size}px;background:${c.color};border-color:${c.border};">${c.value}&cent;</span>
-                  <strong>${c.label}</strong>
-                </button>
-              `,
-              ).join('')}
-            </div>
+          <div class="coin-tray-buttons" role="group" aria-label="Coins to pay with">
+            ${COIN_DEFS.map(
+              (c) => `
+              <button type="button" class="coin-pick-btn coin-pick-${c.key} ${pipCoin === c.value ? 'is-pip-target' : ''}" data-add-coin="${c.id}" aria-label="Add a ${c.label.toLowerCase()}, ${c.value} cents">
+                <span class="coin-well">${usCoinSvg(c.id, c.size, `pick-${c.id}`)}</span>
+                <strong class="coin-pick-label">${c.label}</strong>
+              </button>
+            `,
+            ).join('')}
+          </div>
 
-            <div class="checkout-mat ${coinOrderWarn ? 'wobble' : ''}">
-              <div class="mat-header">
-                <span>Your coins (tap one to take it back)</span>
-                <button type="button" class="pill-btn secondary" data-action="clear-coins">Clear</button>
-              </div>
-              <div class="placed-coins">
-                ${
-                  trayCoins.length === 0
-                    ? `<span class="anvil-placeholder">Start with your biggest coin first</span>`
-                    : trayCoins
-                        .map((cid, idx) => {
-                          const def = COIN_DEFS.find((c) => c.id === cid)!;
-                          return `<button type="button" class="placed-coin tabular-num" data-remove-coin="${idx}" style="background:${def.color};border-color:${def.border};">${def.value}&cent;</button>`;
-                        })
-                        .join('')
-                }
-              </div>
-              <div class="mat-count-hint tabular-num">Coins: <strong>${trayCoins.length}</strong>${traySum === ch.targetCents ? ' &middot; Now type the total!' : ''}</div>
+          <div class="checkout-mat ${coinOrderWarn ? 'wobble' : ''}">
+            <div class="mat-header">
+              <span class="mat-title">Your coins</span>
+              <span class="mat-count-hint tabular-num">Coins: <strong>${trayCoins.length}</strong></span>
+              <button type="button" class="pill-btn secondary" data-action="clear-coins">Clear</button>
             </div>
+            <div class="placed-coins">
+              ${
+                trayCoins.length === 0
+                  ? `<span class="placed-coins-empty">No coins yet</span>`
+                  : trayCoins
+                      .map((cid, idx) => {
+                        const def = coinDef(cid);
+                        return `<button type="button" class="placed-coin placed-${def.key}" data-remove-coin="${idx}" aria-label="Take back a ${def.label.toLowerCase()}">${usCoinSvg(cid, def.mini, `tray-${idx}`)}</button>`;
+                      })
+                      .join('')
+              }
+            </div>
+          </div>
 
+          <div class="coin-pay-row">
             ${renderPipStrip({
-              message: coinFeedback || 'Add coins, biggest first. Then type the total.',
+              message: coinFeedback || COIN_IDLE_MESSAGE,
               tone: coinTone,
               ladder: pip.ladder,
               hints: coinHints(),
             })}
-          </div>
-
-          <div class="coin-keypad-col">
-            <div data-mount="coin-keypad"></div>
+            <button type="button" class="big-btn gold coin-pay-btn" data-action="pay-coins">
+              ${icon('check', 20)}
+              <span>Pay</span>
+            </button>
           </div>
         </div>
       </div>
@@ -608,80 +684,6 @@ export function mountArena2ClockMarket(
               ctx.updateState((s) => logClockSlip(s, expected, 'story'));
               slip('.clock-side-panel');
             }
-          },
-        }),
-      );
-      return;
-    }
-
-    if (activeStage === '2' && data.coinChallenges[coinIdx]) {
-      const ch = data.coinChallenges[coinIdx];
-      keypad.sync('[data-mount="coin-keypad"]', `coin-${coinIdx}`, () =>
-        createTouchKeypad({
-          placeholder: '00',
-          maxDigits: 3,
-          suffix: '¢',
-          submitLabel: 'Pay',
-          externalDisplay: true,
-          onChange: mirror,
-          onSubmit: (val) => {
-            if (kit.beat.busy) return;
-            const entered = parseInt(val, 10);
-            const actual = getTraySum();
-            if (actual !== ch.targetCents) {
-              sfx.playRewindShield();
-              coinTone = 'warn';
-              coinFeedback =
-                actual < ch.targetCents
-                  ? `You have ${actual}¢. Add more coins to make ${ch.targetCents}¢.`
-                  : `You have ${actual}¢. That is too much. Tap a coin to take it back.`;
-              ctx.updateState((s) => logCoinSlip(s, 'total'));
-              pip.ladder.recordMiss();
-              slip('.checkout-mat');
-              return;
-            }
-            if (entered !== ch.targetCents) {
-              sfx.playRewindShield();
-              coinTone = 'warn';
-              coinFeedback = `Your coins are right! Count them again and type the total.`;
-              pip.ladder.recordMiss();
-              ctx.updateState((s) => logCoinSlip(s, 'total'));
-              slip('.checkout-mat');
-              return;
-            }
-            sfx.playGoldenCrit();
-            ctx.awardGems(18, `Paid ${ch.targetCents}¢`);
-            pip.ladder.hideBubble();
-            coinTone = 'good';
-            coinFeedback = `Yes! You paid ${ch.targetCents}¢.`;
-            solved = true;
-            kit.beat.run(BEAT_MS.advance, () => {
-              solved = false;
-              coinIdx++;
-              trayCoins = [];
-              coinFeedback = '';
-              coinTone = 'neutral';
-              coinOrderWarn = false;
-              if (coinIdx >= data.coinChallenges.length) {
-                const alreadyDone = isStage2Done();
-                ctx.updateState((s) => ({
-                  ...s,
-                  dailyBoards: {
-                    ...s.dailyBoards,
-                    arena2: { ...s.dailyBoards.arena2, coinsDone: true },
-                  },
-                }));
-                if (!alreadyDone) ctx.awardBlocks(10, 'Snow-Village Coin Market');
-                const starRes = ctx.completeArena(2);
-                if (starRes.newlyAwarded) {
-                  ctx.toast('Arena 2 Star & +25 Bonus Blocks earned!', 'gold');
-                }
-              } else {
-                sfx.playGlideIn();
-              }
-              render();
-            });
-            render();
           },
         }),
       );
@@ -795,6 +797,7 @@ export function mountArena2ClockMarket(
       const ch = data.coinChallenges[coinIdx];
       const v = ch ? biggestFittingCoin(ch.targetCents, getTraySum()) : null;
       const coin = COIN_DEFS.find((c) => c.value === v);
+      if (coin) coinFeedback = '';
       if (coin) {
         sfx.playCoinClink(coin.value);
         trayCoins.push(coin.id);
@@ -813,27 +816,26 @@ export function mountArena2ClockMarket(
     render();
   });
   kit.on('click', '[data-add-coin]', (btn) => handleAddCoin(btn.dataset.addCoin as CoinId));
+  kit.on('click', '[data-action="pay-coins"]', () => handlePay());
 
   kit.on('click', '[data-remove-coin]', (btn) => {
-    if (kit.beat.busy) return;
+    if (kit.beat.busy || solved) return;
     const idx = Number(btn.dataset.removeCoin);
     sfx.playTap();
     trayCoins.splice(idx, 1);
     coinOrderWarn = false;
     coinTone = 'neutral';
-    coinFeedback = trayCoins.length > 0 ? 'Count your coins. Then type the total.' : '';
-    keypad.current()?.setFeedback('', 'neutral');
+    coinFeedback = '';
     render();
   });
 
   kit.on('click', '[data-action="clear-coins"]', () => {
-    if (kit.beat.busy) return;
+    if (kit.beat.busy || solved) return;
     sfx.playTap();
     trayCoins = [];
     coinOrderWarn = false;
     coinTone = 'neutral';
     coinFeedback = '';
-    keypad.current()?.setFeedback('', 'neutral');
     render();
   });
 

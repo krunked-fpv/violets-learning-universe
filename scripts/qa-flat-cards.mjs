@@ -99,8 +99,9 @@ const SCENARIOS = [
     id: 'arena2-coins',
     key: '2',
     seed: baseSeed(board({ arena2: { clockDone: true } })),
+    // Keypad-free checkout (Playtest V5): the hero is the 1-line "Tap coins to pay" cue under the price premise
     hero: '.arena-hero-prompt',
-    math: true,
+    sentence: true,
   },
   { id: 'arena3-facts', key: '3', seed: baseSeed(board()), hero: '.math-hero-equation', math: true },
   {
@@ -290,7 +291,10 @@ async function run() {
           row.vScrollWithPip = pipM.vScroll;
           row.pipScrollers = pipM.scrollers;
           if (!m.heroFound) failures.push(`${tag}: no hero ${sc.hero}`);
-          if (sc.math && m.heroFontPx < 36) failures.push(`${tag}: math hero ${m.heroFontPx}px < 36px`);
+          // Equations stay >= 36px; multi-word sentence questions are a balanced 28–34px (Playtest V5)
+          if (sc.math && !sc.sentence && m.heroFontPx < 36) failures.push(`${tag}: math hero ${m.heroFontPx}px < 36px`);
+          if (sc.sentence && (m.heroFontPx < 28 || m.heroFontPx > 34))
+            failures.push(`${tag}: sentence question ${m.heroFontPx}px outside 28–34px`);
           if (m.heroFound && m.heroFontPx <= m.biggestOther)
             failures.push(`${tag}: hero ${m.heroFontPx}px not larger than ${m.biggestOtherSel} ${m.biggestOther}px`);
           if (sc.math && !sc.sentence && m.heroWhiteSpace !== 'nowrap') failures.push(`${tag}: math hero white-space ${m.heroWhiteSpace}`);

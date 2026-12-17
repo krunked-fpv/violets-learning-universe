@@ -8,13 +8,14 @@ import type { MathFactCard } from '../weeks/types';
 import { expandedHints, factHints, friendlyTenTarget, numberLineHints, ppwHints } from './pipHints';
 import {
   BEAT_MS,
-  boldNumbers,
   createKeypadSlot,
   createStudio,
+  highlightStoryNumbers,
   liveAnswerSlot,
   replayClass,
   shuffleDeck,
   splitStoryQuestion,
+  storyLead,
 } from './studioKit';
 import type { ArenaHostContext, MountedArena } from './types';
 
@@ -45,7 +46,7 @@ interface FactQueueItem {
   missedThisCard: boolean;
 }
 
-type ExpandedSubStep =
+export type ExpandedSubStep =
   | 'split-a-tens'
   | 'split-a-ones'
   | 'shatter-a'
@@ -90,10 +91,63 @@ export function expandedNotebookLines(a: number, b: number, st: ExpandedNotebook
   return lines;
 }
 
+/**
+ * The ONE active line of the Tens & Ones card: a quiet kicker plus either a single-box equation
+ * (`math` holds exactly one `{box}` = the live answer, and split steps a dim `{later}` blank that is
+ * NEVER a second `?`), a tap cue (break a block apart) or the Trade 10 ones action.
+ * Every finished side of every equation is TRUE (`40 + 30 = {box}`, `80 + 3 = {box}`).
+ */
+export interface ExpandedActiveLine {
+  kicker: string;
+  mode: 'type' | 'tap' | 'trade';
+  math: string;
+}
+
+export function expandedActiveLine(
+  a: number,
+  b: number,
+  step: ExpandedSubStep,
+  bundled: boolean,
+): ExpandedActiveLine {
+  const aT = Math.floor(a / 10) * 10;
+  const bT = Math.floor(b / 10) * 10;
+  const aO = a % 10;
+  const bO = b % 10;
+  const ones = aO + bO;
+  const finalTens = bundled ? aT + bT + 10 : aT + bT;
+  const finalOnes = bundled ? ones - 10 : ones;
+  switch (step) {
+    case 'split-a-tens':
+      return { kicker: `Split ${a} into Tens & Ones`, mode: 'type', math: `${a} = {box} + {later}` };
+    case 'split-a-ones':
+      return { kicker: `Split ${a} into Tens & Ones`, mode: 'type', math: `${a} = ${aT} + {box}` };
+    case 'shatter-a':
+      return { kicker: `Break Apart ${a}`, mode: 'tap', math: `Tap the ${a} block` };
+    case 'split-b-tens':
+      return { kicker: `Split ${b} into Tens & Ones`, mode: 'type', math: `${b} = {box} + {later}` };
+    case 'split-b-ones':
+      return { kicker: `Split ${b} into Tens & Ones`, mode: 'type', math: `${b} = ${bT} + {box}` };
+    case 'shatter-b':
+      return { kicker: `Break Apart ${b}`, mode: 'tap', math: `Tap the ${b} block` };
+    case 'sum-tens':
+      return { kicker: 'Step 1 · Add the Tens', mode: 'type', math: `${aT} + ${bT} = {box}` };
+    case 'sum-ones':
+      return { kicker: 'Step 2 · Add the Ones', mode: 'type', math: `${aO} + ${bO} = {box}` };
+    case 'bundle':
+      return { kicker: `${ones} Ones! Trade 10 Ones for 1 Ten`, mode: 'trade', math: 'Trade 10 ones' };
+    case 'final-sum':
+      return {
+        kicker: 'Step 3 · Put Tens & Ones Together',
+        mode: 'type',
+        math: `${finalTens} + ${finalOnes} = {box}`,
+      };
+  }
+}
+
 /** Calm default strip text that always matches the CURRENT step (never a stale instruction). */
 function expandedIdleMessage(step: ExpandedSubStep): string {
-  if (step === 'shatter-a' || step === 'shatter-b') return 'Tap the glowing block.';
-  if (step === 'bundle') return 'Tap the gold Trade 10 ones button.';
+  if (step === 'shatter-a' || step === 'shatter-b') return 'Each tall bar is 10. Each small gem is 1.';
+  if (step === 'bundle') return '10 ones make 1 ten.';
   if (step === 'final-sum') return 'Type the total on the keypad.';
   return 'Type the answer on the keypad.';
 }
@@ -448,33 +502,28 @@ export function mountArena3NumberQuarry(
     const aO = prob.a % 10;
     const bT = Math.floor(prob.b / 10) * 10;
     const bO = prob.b % 10;
-    const rawTens = aT + bT;
-    const rawOnes = aO + bO;
-    const finalTens = bundled ? rawTens + 10 : rawTens;
-    const finalOnes = bundled ? rawOnes - 10 : rawOnes;
+    const sum = prob.a + prob.b;
 
-    // The active step line: a short plain instruction + (for typing steps) the live answer box
-    const live = () => liveAnswerSlot('', { chars: 2 });
-    const later = `<span class="exp-later">?</span>`;
-    const stepLine: Record<ExpandedSubStep, { label: string; math: string }> = {
-      'split-a-tens': { label: `Split ${prob.a}`, math: `${prob.a} = ${live()} + ${later}` },
-      'split-a-ones': { label: `Split ${prob.a}`, math: `${prob.a} = ${aT} + ${live()}` },
-      'shatter-a': { label: `Tap ${prob.a} to break it into tens and ones`, math: '' },
-      'split-b-tens': { label: `Split ${prob.b}`, math: `${prob.b} = ${live()} + ${later}` },
-      'split-b-ones': { label: `Split ${prob.b}`, math: `${prob.b} = ${bT} + ${live()}` },
-      'shatter-b': { label: `Tap ${prob.b} to break it into tens and ones`, math: '' },
-      'sum-tens': { label: 'Add the tens', math: `${aT} + ${bT} = ${live()}` },
-      'sum-ones': { label: 'Add the ones', math: `${aO} + ${bO} = ${live()}` },
-      bundle: { label: `${rawOnes} ones! Trade 10 ones for 1 ten`, math: '' },
-      'final-sum': { label: `Add ${finalTens} + ${finalOnes}. Type the total up top!`, math: '' },
-    };
-    const step = stepLine[expStep];
+    // Goal (calm pill, never a box) vs the ONE active step (huge, holds the only live answer box)
+    const active = expandedActiveLine(prob.a, prob.b, expStep, bundled);
+    const pipGlow = pip.ladder.level >= 2 && active.mode === 'type' ? 'is-pip-glow' : '';
+    let activeHtml: string;
+    if (active.mode === 'type') {
+      // Fixed-width box (zero sideways shift while typing); room for 3 digits where a sum can reach 100+
+      const chars = expStep === 'sum-tens' || expStep === 'final-sum' ? 3 : 2;
+      const box = solved
+        ? liveAnswerSlot(String(sum), { chars, locked: true })
+        : liveAnswerSlot('', { chars });
+      const math = active.math
+        .replace('{box}', box)
+        .replace('{later}', `<span class="exp-later" aria-hidden="true"></span>`);
+      activeHtml = `<div class="math-hero-equation exp-active-eq tabular-num" data-role="exp-active-eq">${math}</div>`;
+    } else if (active.mode === 'trade') {
+      activeHtml = `<button type="button" class="big-btn gold bundle-btn" data-action="bundle-ten">${icon('sparkle', 20)}<span>${active.math}</span></button>`;
+    } else {
+      activeHtml = `<div class="exp-tap-cue">${icon('pickaxe', 26)}<span>${active.math}</span></div>`;
+    }
     const notebook = expandedNotebookLines(prob.a, prob.b, { tensSumDone, onesSumDone, bundled });
-    const heroSlot = solved
-      ? liveAnswerSlot(String(prob.a + prob.b), { chars: 3, locked: true })
-      : expStep === 'final-sum'
-        ? liveAnswerSlot('', { chars: 3 })
-        : `<span class="math-hero-answer is-empty is-waiting" style="--slot-ch:3">?</span>`;
     const blockHint = (ready: boolean) => (ready ? 'Tap to break apart' : '&nbsp;');
 
     return `
@@ -486,22 +535,19 @@ export function mountArena3NumberQuarry(
           </div>
         </div>
 
-        <div class="arena-hero exp-hero">
-          <div class="expanded-equation-banner math-hero-equation tabular-num">${prob.a} + ${prob.b} = ${heroSlot}</div>
+        <div class="exp-goal-row">
+          <span class="exp-goal-pill tabular-num ${solved ? 'is-done' : ''}" data-role="exp-goal">${
+            solved ? `${prob.a} + ${prob.b} = ${sum} ${icon('check', 18)}` : `Solve: ${prob.a} + ${prob.b}`
+          }</span>
+        </div>
+
+        <div class="arena-hero exp-hero ${pipGlow}" data-role="exp-active">
+          <div class="exp-kicker">${active.kicker}</div>
+          <div class="exp-active-slot">${activeHtml}</div>
         </div>
 
         <div class="shatter-workspace ${solved ? 'is-solved' : ''} ${pip.ladder.level >= 2 ? `pip-focus-${pipFocusForStep()}` : ''}">
           <div class="shatter-left">
-            <div class="exp-step-prompt ${step.math ? 'has-math' : ''}" data-role="step-prompt">
-              <span class="exp-step-label">${step.label}</span>
-              ${step.math ? `<span class="exp-step-math tabular-num">${step.math}</span>` : ''}
-              ${
-                expStep === 'bundle'
-                  ? `<button type="button" class="big-btn gold bundle-btn" data-action="bundle-ten">${icon('sparkle', 16)}<span>Trade 10 ones</span></button>`
-                  : ''
-              }
-            </div>
-
             <div class="block-pair-grid">
               <div class="shatter-slot">
                 ${
@@ -536,16 +582,12 @@ export function mountArena3NumberQuarry(
               </div>
             </div>
 
-            ${
-              notebook.length
-                ? `<div class="expanded-tally-box">${notebook
-                    .map(
-                      (line) =>
-                        `<div class="tally-row tally-${line.key} tabular-num"><span class="tally-label">${line.label}</span><strong class="tally-math">${line.math}</strong></div>`,
-                    )
-                    .join('')}</div>`
-                : ''
-            }
+            <div class="expanded-tally-box" data-role="exp-trail">${notebook
+              .map(
+                (line) =>
+                  `<div class="tally-row tally-${line.key} tabular-num"><span class="tally-label">${line.label}</span><strong class="tally-math">${line.math}</strong></div>`,
+              )
+              .join('')}</div>
 
             ${renderPipStrip({
               message: expFeedback || expandedIdleMessage(expStep),
@@ -601,11 +643,11 @@ export function mountArena3NumberQuarry(
           <div class="story-header-row">
             <h2>Story Problem <span class="head-count tabular-num">${storyIdx + 1}/${data.storyProblems.length}</span></h2>
           </div>
-          ${body ? `<p class="story-problem-text">${boldNumbers(body)}</p>` : ''}
         </div>
 
         <div class="arena-hero story-hero">
-          <div class="arena-hero-prompt math-hero-question">${question}${heroSlot}</div>
+          ${storyLead(highlightStoryNumbers(body), 'story-problem-text')}
+          <div class="arena-hero-prompt math-hero-question story-question">${question}${heroSlot}</div>
         </div>
 
         ${

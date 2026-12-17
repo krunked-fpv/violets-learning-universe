@@ -237,7 +237,9 @@ describe('Pass 4 — Zero-blink DOM patching, guided anti-rush pacing & live com
           remaining -= values[id];
         }
       }
-      keypadSubmit(h.host, String(ch.targetCents));
+      // Keypad-free checkout: tap coins, then ✓ Pay (zero typing)
+      expect(h.host.querySelector('.touch-keypad')).toBeNull();
+      h.host.querySelector<HTMLButtonElement>('[data-action="pay-coins"]')!.click();
       expect(h.host.querySelector('.coin-layout')!.classList.contains('is-solved')).toBe(true);
       settle();
     }

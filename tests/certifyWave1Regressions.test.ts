@@ -213,12 +213,12 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     vi.advanceTimersByTime(400);
     expect(h.host.querySelector<HTMLElement>('[data-exp-step]')!.dataset.expStep).toBe('sum-tens');
     expect(pad().classList.contains('is-standby')).toBe(false);
-    expect(h.host.querySelector('.exp-step-math [data-role="live-answer"]')!.textContent).toBe('?');
+    expect(h.host.querySelector('.exp-active-eq [data-role="live-answer"]')!.textContent).toBe('?');
 
     // Type 70 -> exact 70 (never 77 or 770!)
     h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="7"]')!.click();
     h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="0"]')!.click();
-    expect(h.host.querySelector('.exp-step-math [data-role="live-answer"]')!.textContent).toBe('70');
+    expect(h.host.querySelector('.exp-active-eq [data-role="live-answer"]')!.textContent).toBe('70');
     h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
     vi.advanceTimersByTime(400);
 
@@ -289,12 +289,15 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
     expect(hClock.host.querySelector('.keypad-feedback')!.textContent).toBe('');
     mClock.destroy?.();
 
+    // Coin Checkout is keypad-free (Playtest V5): an empty ✓ Pay gets a gentle nudge that one coin tap clears
     const hCoin = arenaHarness(withBoards({ arena2: { clockDone: true, coinsDone: false } }));
     const mCoin = mountArena2ClockMarket(hCoin.host, hCoin.ctx);
-    hCoin.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
-    expect(hCoin.host.querySelector('.keypad-feedback')!.textContent).toBe('Type the answer');
+    const coinStrip = () => hCoin.host.querySelector('.pip-strip-text')!.textContent!.replace(/\s+/g, ' ').trim();
+    expect(hCoin.host.querySelector('.touch-keypad')).toBeNull();
+    hCoin.host.querySelector<HTMLButtonElement>('[data-action="pay-coins"]')!.click();
+    expect(coinStrip()).toContain('Tap a coin first');
     hCoin.host.querySelector<HTMLButtonElement>('[data-add-coin="Q"]')!.click();
-    expect(hCoin.host.querySelector('.keypad-feedback')!.textContent).toBe('');
+    expect(coinStrip()).toBe('Count your coins, then tap ✓ Pay.');
     mCoin.destroy?.();
   });
 
@@ -393,32 +396,31 @@ describe('Certify Wave 1 Regressions — BUG-1, BUG-2, BUG-3, BUG-5 (Arenas 2 & 
   it('Audit Seal B3: Removing or clearing coins in Arena 2 clears prior numeric subtotal feedback', () => {
     const h = arenaHarness(withBoards({ arena2: { clockDone: true, coinsDone: false } }));
     const mounted = mountArena2ClockMarket(h.host, h.ctx);
-    const strip = () => h.host.querySelector('.pip-strip-text')!.textContent!.trim();
+    const strip = () => h.host.querySelector('.pip-strip-text')!.textContent!.replace(/\s+/g, ' ').trim();
 
-    // Add 3 quarters (75¢ > 68¢), submit 75 -> warning quotes 75¢
+    const pay = () => h.host.querySelector<HTMLButtonElement>('[data-action="pay-coins"]')!.click();
+
+    // Add 3 quarters (75¢ > 68¢), ✓ Pay -> gentle "too much" (never a running cent total)
     for (let i = 0; i < 3; i++) h.host.querySelector<HTMLButtonElement>('[data-add-coin="Q"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="7"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="5"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
-    expect(strip()).toContain('75¢');
+    pay();
+    expect(strip()).toContain('too much');
+    expect(strip()).not.toMatch(/\d+¢/);
     vi.advanceTimersByTime(500);
 
-    // Removing one coin must immediately clear the stale "75¢" message
+    // Removing one coin must immediately clear the stale over-pay message
     h.host.querySelector<HTMLButtonElement>('[data-remove-coin="0"]')!.click();
-    expect(strip()).not.toContain('75¢');
-    expect(strip()).toBe('Count your coins. Then type the total.');
+    expect(strip()).not.toContain('too much');
+    expect(strip()).toBe('Count your coins, then tap ✓ Pay.');
 
-    // Trigger low-total warning (50¢), then Clear -> empty tray must NOT claim 50¢ is present
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="5"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="0"]')!.click();
-    h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
-    expect(strip()).toContain('50¢');
+    // 50¢ is not enough yet, then Clear -> empty tray must NOT keep the stale "not enough" message
+    pay();
+    expect(strip()).toContain('Not enough yet');
     vi.advanceTimersByTime(500);
 
     h.host.querySelector<HTMLButtonElement>('[data-action="clear-coins"]')!.click();
     expect(h.host.querySelectorAll('.placed-coin')).toHaveLength(0);
-    expect(strip()).not.toContain('50¢');
-    expect(strip()).toBe('Add coins, biggest first. Then type the total.');
+    expect(strip()).not.toContain('Not enough');
+    expect(strip()).toBe('Count your coins, then tap ✓ Pay.');
     mounted.destroy?.();
   });
 

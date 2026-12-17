@@ -10128,6 +10128,485 @@ mark.pip-clue-sentence {
   }
 }
 
+/* =========================================================================
+   PLAYTEST V5 · PREMISE → QUESTION HIERARCHY, KEYPAD-FREE COIN CHECKOUT,
+   SINGLE-FOCUS TENS & ONES, CRISP KEYPAD NUMERALS
+   Order on every story card: quiet stage label → progress bar → centered premise → balanced question.
+   ========================================================================= */
+:root {
+  /* Story lead-up: comfortably large, never louder than the question (20–24px) */
+  --story-lead-size: clamp(1.25rem, 1.05rem + 0.45vw, 1.5rem);
+  /* Multi-word sentence questions: a balanced hero, not a billboard (28–34px) */
+  --story-question-size: clamp(1.75rem, 1.3rem + 0.85vw, 2.125rem);
+  --coin-well: 72px;
+}
+
+/* ---- Premise → question (Time Story, AM/PM, Coin Checkout, Story Problems) ---- */
+.overlay-backdrop.is-focus .focus-studio .arena-hero.story-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 0 10px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .story-hero .story-lead {
+  display: block;
+  max-width: min(64ch, 100%);
+  margin: 0 auto;
+  padding: 0;
+  text-align: center;
+  font-size: var(--story-lead-size);
+  font-weight: 600;
+  line-height: 1.38;
+  color: #f4f2ff;
+  white-space: normal;
+  overflow: visible;
+  text-wrap: balance;
+}
+
+.overlay-backdrop.is-focus .focus-studio .story-hero .story-num {
+  display: inline-block;
+  padding: 0 0.36em;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  font-weight: 800;
+  line-height: 1.3;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.overlay-backdrop.is-focus .focus-studio .arena-hero-prompt.story-question {
+  font-size: var(--story-question-size);
+  line-height: 1.18;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.overlay-backdrop.is-focus .focus-studio .story-question .ampm-time-badge {
+  margin: 0;
+  padding: 2px 16px;
+  font-size: 1em;
+  vertical-align: baseline;
+}
+
+/* ---- Arena 2 · Coin Checkout: tap coins, ✓ Pay (no keypad, no typing) ---- */
+.overlay-backdrop.is-focus .focus-studio .coin-lead .price-pill {
+  padding: 1px 14px;
+  font-size: 1.18em;
+  line-height: 1.25;
+  vertical-align: baseline;
+  border-width: 1.5px;
+  box-shadow: 0 0 16px rgba(251, 191, 36, 0.22);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-lead .coin-item-name {
+  color: #fff;
+  font-weight: 800;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-layout.coin-checkout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 700px;
+  margin: 0 auto;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-tray-buttons {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: center;
+  align-items: stretch;
+  gap: 14px;
+  width: 100%;
+  margin: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  flex: 0 1 112px;
+  min-width: 0;
+  min-height: var(--hit);
+  padding: 10px 6px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 1rem;
+  transition: transform 0.14s var(--spring), background 0.14s ease, border-color 0.14s ease;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-btn:active {
+  transform: scale(0.95);
+}
+
+/* Identical fixed-height coin wells: every label sits on ONE baseline */
+.coin-well {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: var(--coin-well);
+  height: var(--coin-well);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-label {
+  display: block;
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #f4f2ff;
+  white-space: nowrap;
+}
+
+.us-coin {
+  display: block;
+  flex: none;
+  overflow: visible;
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.45));
+}
+
+.us-coin text {
+  font-family: var(--font-sans);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .checkout-mat {
+  width: 100%;
+  max-width: 600px;
+  padding: 6px 4px 8px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .mat-header {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  margin: 0 0 4px;
+  font-size: 0.95rem;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .mat-title {
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .mat-count-hint {
+  margin: 0 auto 0 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--amethyst-bright);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .mat-header .pill-btn {
+  min-height: 40px;
+  padding: 0 14px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .placed-coins {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 2px 4px;
+  min-height: 52px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .placed-coins-empty {
+  color: var(--text-muted);
+  font-size: 0.92rem;
+  font-weight: 600;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .placed-coin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 40px;
+  height: var(--hit);
+  padding: 0 1px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .placed-coin:hover .us-coin {
+  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.45)) brightness(1.08);
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-row {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  width: 100%;
+  max-width: 640px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-row .feedback-banner {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+}
+
+.overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-btn {
+  flex: none;
+  min-height: 58px;
+  margin: 0;
+  padding: 0 30px;
+  font-size: 1.25rem;
+  opacity: 1;
+}
+
+/* ---- Arena 3 · Add Tens & Ones: calm goal pill + ONE huge active step ---- */
+.overlay-backdrop.is-focus .focus-studio .exp-goal-row {
+  display: flex;
+  justify-content: center;
+  margin: 0 0 8px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-goal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  color: #f4f2ff;
+  font-size: var(--story-lead-size);
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.3s ease, border-color 0.3s ease, color 0.3s ease;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-goal-pill.is-done {
+  border-color: rgba(52, 211, 153, 0.7);
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+.overlay-backdrop.is-focus .focus-studio .arena-hero.exp-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 0 0 10px;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-kicker {
+  min-height: 1.35em;
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.35;
+  text-transform: uppercase;
+  color: var(--amethyst-bright);
+}
+
+/* Fixed-height active slot: equation, tap cue and Trade button all share it (zero shift between steps) */
+.overlay-backdrop.is-focus .focus-studio .exp-active-slot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 66px;
+  max-width: 100%;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-active-eq {
+  font-size: var(--hero-prompt-size);
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-later {
+  display: inline-block;
+  width: 1.3em;
+  height: 0.98em;
+  vertical-align: -0.12em;
+  border: 2px dashed rgba(255, 255, 255, 0.2);
+  border-radius: 0.24em;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-tap-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--story-question-size);
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-tap-cue svg {
+  color: var(--gold);
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-hero .bundle-btn {
+  min-height: 58px;
+  margin: 0;
+  padding: 0 28px;
+  font-size: 1.3rem;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-hero.is-pip-glow .exp-active-eq .math-hero-answer {
+  box-shadow: 0 0 0 3px rgba(253, 230, 138, 0.5), 0 0 22px rgba(251, 191, 36, 0.45);
+}
+
+/* Compact completed-step trail: its 3 rows are reserved up front, so nothing below the hero jumps */
+.overlay-backdrop.is-focus .focus-studio .exp-card .expanded-tally-box {
+  min-height: calc(3 * 1.45em + 18px);
+  align-content: start;
+}
+
+.overlay-backdrop.is-focus .focus-studio .exp-card .expanded-tally-box:empty {
+  border-top-color: transparent;
+}
+
+@media (min-height: 501px) {
+  /* A block keeps the same slot height before and after it breaks into bars + gems */
+  .overlay-backdrop.is-focus .focus-studio .exp-card .shatter-slot {
+    min-height: 98px;
+  }
+}
+
+/* Time story / read clock on desktop: a wider side panel so every Pip clue fits the fixed strip */
+@media (min-width: 1100px) and (min-height: 641px) {
+  .overlay-backdrop.is-focus .focus-studio .clock-split:has(.touch-keypad) {
+    grid-template-columns: minmax(0, 1fr) minmax(320px, 460px);
+  }
+}
+
+@media (max-height: 640px) {
+  /* Short tablets / landscape phones: no reserved trail rows (vertical room is too precious) */
+  .overlay-backdrop.is-focus .focus-studio .exp-card .expanded-tally-box {
+    min-height: 0;
+  }
+}
+
+/* ---- Touch Keypad: clean geometric sans digits (0 never looks like 8) ---- */
+.touch-keypad .kp-btn.kp-digit {
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+/* The Clear key sits beside the digits: same clean sans so the pad reads as one family */
+.touch-keypad .kp-btn.kp-action {
+  font-family: var(--font-sans);
+  font-weight: 700;
+}
+
+/* ---- Phones ---- */
+@media (max-width: 520px) {
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-tray-buttons {
+    gap: 6px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-btn {
+    flex: 1 1 0;
+    padding: 8px 2px 7px;
+    border-radius: 14px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-label {
+    font-size: 0.86rem;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-btn {
+    padding: 0 18px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-goal-pill {
+    padding: 3px 14px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-tap-cue {
+    font-size: 1.5rem;
+  }
+}
+
+/* ---- Short landscape phones (844x390): same order, compact sizes ---- */
+@media (max-height: 500px) and (min-width: 560px) {
+  :root {
+    --story-lead-size: 1rem;
+    --story-question-size: 1.4rem;
+    --coin-well: 56px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .arena-hero.story-hero {
+    gap: 2px;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .story-hero .story-lead {
+    line-height: 1.25;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-layout.coin-checkout {
+    gap: 4px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pick-btn {
+    flex-basis: 96px;
+    padding: 4px 6px;
+    gap: 2px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .us-coin {
+    transform: scale(0.8);
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-row .feedback-banner,
+  .overlay-backdrop.is-focus .focus-studio .coin-checkout .coin-pay-btn {
+    min-height: 48px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-goal-row {
+    margin-bottom: 2px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-goal-pill {
+    padding: 1px 14px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-kicker {
+    font-size: 0.74rem;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-active-slot {
+    height: 50px;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-active-eq {
+    font-size: 2rem;
+  }
+
+  .overlay-backdrop.is-focus .focus-studio .exp-hero .bundle-btn {
+    min-height: 48px;
+    font-size: 1.05rem;
+  }
+}
+
 /* Home warp and stuck hint. Keep the hint out of the capsule's layout. */
 .home-control { position: relative; flex: none; }
 .overlay-open .home-control, .focus-mode .home-control { display: none; }

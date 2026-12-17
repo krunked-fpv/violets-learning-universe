@@ -405,6 +405,28 @@ export function boldNumbers(text: string): string {
   return text.replace(/\b(\d+(?::\d{2})?)\b/g, '<strong>$1</strong>');
 }
 
+/**
+ * Story lead-up highlight: wraps each key number — with its unit when it has one (`4:15`, `30 minutes`,
+ * `25 lanterns`) — in a gold pill so the premise reads at a glance. Plain story text only (no HTML in,
+ * except the `<mark class="pip-clue-word">` produced by the AM/PM clue marker, which holds no digits).
+ */
+export function highlightStoryNumbers(text: string): string {
+  return text.replace(
+    /\b(\d+(?::\d{2})?(?:\s+(?:minutes?|hours?|cents?)\b)?)/g,
+    '<strong class="story-num">$1</strong>',
+  );
+}
+
+/**
+ * Centered lead-up premise that sits directly above the hero question (Time Story, AM/PM, Coin Checkout,
+ * Story Problems). Empty input renders nothing.
+ */
+export function storyLead(html: string, extraClass = ''): string {
+  if (!html) return '';
+  const cls = extraClass ? `story-lead ${extraClass}` : 'story-lead';
+  return `<p class="${cls}" data-role="story-lead">${html}</p>`;
+}
+
 /** Splits a word problem into its story and the final question sentence (`How many …?`). */
 export function splitStoryQuestion(story: string): { body: string; question: string } {
   const m = /^(.*?[.!])\s+([^.!?]*\?)\s*$/.exec(story.trim());

@@ -112,13 +112,14 @@ describe('Flat card grammar — TRUE expanded-form math (never `50 + 20 = 80` or
       },
     };
 
-    it('shows only true math at every step, the hero 56 + 27 = [ ? ], and a step line that always matches the step', () => {
+    it('shows only true math at every step, a calm 56 + 27 goal pill, and ONE active step line with the only answer box', () => {
       const h = harness(withBoards({ arena3: { flashcardsDone: true, expandedDone: false, numberLineDone: false } }), cart56);
       const mounted: MountedArena = mountArena3NumberQuarry(h.host, h.ctx);
       const card = () => h.host.querySelector<HTMLElement>('[data-exp-step]')!;
       const step = () => card().dataset.expStep;
-      const label = () => h.host.querySelector('.exp-step-label')!.textContent!.trim();
-      const hero = () => h.host.querySelector('.math-hero-equation')!.textContent!.replace(/\s+/g, ' ').trim();
+      const kicker = () => h.host.querySelector('.exp-kicker')!.textContent!.trim();
+      const goal = () => h.host.querySelector('.exp-goal-pill')!.textContent!.replace(/\s+/g, ' ').trim();
+      const active = () => h.host.querySelector('.exp-active-slot')!.textContent!.replace(/\s+/g, ' ').trim();
       const type = (digits: string) => {
         for (const ch of digits) h.host.querySelector<HTMLButtonElement>(`.touch-keypad [data-key="${ch}"]`)!.click();
       };
@@ -128,7 +129,7 @@ describe('Flat card grammar — TRUE expanded-form math (never `50 + 20 = 80` or
         vi.advanceTimersByTime(400);
       };
       const mathTexts = () =>
-        [...h.host.querySelectorAll('.math-hero-equation, .exp-step-math, .split-equation-tag, .tally-math, .feedback-banner')]
+        [...h.host.querySelectorAll('.exp-goal-pill, .math-hero-equation, .split-equation-tag, .tally-math, .feedback-banner')]
           .map((el) => el.textContent!.replace(/\s+/g, ' ').trim())
           .join(' | ');
       const assertTruth = () => {
@@ -136,34 +137,40 @@ describe('Flat card grammar — TRUE expanded-form math (never `50 + 20 = 80` or
         expect(falseEquations(text), text).toEqual([]);
         expect(h.host.textContent).not.toMatch(/50 \+ 20 = 80/);
         expect(h.host.textContent).not.toMatch(/6 \+ 7 = 3(?!\d)/);
+        // Never two answer boxes: at most ONE `[ ? ]` on screen at any step
+        expect(h.host.querySelectorAll('.math-hero-answer').length).toBeLessThanOrEqual(1);
+        expect(h.host.querySelectorAll('[data-role="live-answer"]').length).toBeLessThanOrEqual(1);
+        expect(h.host.querySelector('.exp-goal-pill .math-hero-answer, .exp-goal-pill [data-role="live-answer"]')).toBeNull();
       };
 
-      // No duplicate whisper: one keypad, no tiny label, no 2nd readout (the hero holds the answer)
+      // No duplicate whisper: one keypad, no tiny label, no 2nd readout (the active step holds the answer)
       expect(h.host.querySelectorAll('.touch-keypad.has-external-display')).toHaveLength(1);
       expect(h.host.querySelector('.keypad-label')).toBeNull();
       // The old wordy story line never sits on the card (it contradicted later steps)
       expect(h.host.textContent).not.toContain('Split 56 and 27');
-      expect(hero()).toBe('56 + 27 = ?');
+      expect(goal()).toBe('Solve: 56 + 27');
 
-      const walk: Array<[string, string, string | null]> = [
-        ['split-a-tens', 'Split 56', '50'],
-        ['split-a-ones', 'Split 56', '6'],
-        ['shatter-a', 'Tap 56', null],
-        ['split-b-tens', 'Split 27', '20'],
-        ['split-b-ones', 'Split 27', '7'],
-        ['shatter-b', 'Tap 27', null],
-        ['sum-tens', 'Add the tens', '70'],
-        ['sum-ones', 'Add the ones', '13'],
-        ['bundle', 'Trade 10 ones', null],
+      const walk: Array<[string, string, string, string | null]> = [
+        ['split-a-tens', 'Split 56 into Tens & Ones', '56 = ? +', '50'],
+        ['split-a-ones', 'Split 56 into Tens & Ones', '56 = 50 + ?', '6'],
+        ['shatter-a', 'Break Apart 56', 'Tap the 56 block', null],
+        ['split-b-tens', 'Split 27 into Tens & Ones', '27 = ? +', '20'],
+        ['split-b-ones', 'Split 27 into Tens & Ones', '27 = 20 + ?', '7'],
+        ['shatter-b', 'Break Apart 27', 'Tap the 27 block', null],
+        ['sum-tens', 'Step 1 · Add the Tens', '50 + 20 = ?', '70'],
+        ['sum-ones', 'Step 2 · Add the Ones', '6 + 7 = ?', '13'],
+        ['bundle', '13 Ones! Trade 10 Ones for 1 Ten', 'Trade 10 ones', null],
       ];
-      for (const [expected, labelStart, answer] of walk) {
+      for (const [expected, kick, activeText, answer] of walk) {
         expect(step()).toBe(expected);
-        expect(label()).toContain(labelStart);
+        expect(kicker()).toBe(kick);
+        expect(active()).toBe(activeText);
+        expect(goal()).toBe('Solve: 56 + 27');
         assertTruth();
         if (answer) {
-          // The live answer box sits in the ACTIVE step line and mirrors every key
+          // The ONLY live answer box sits in the active step line and mirrors every key
           type(answer[0]);
-          expect(h.host.querySelector('.exp-step-math [data-role="live-answer"]')!.textContent).toBe(answer[0]);
+          expect(h.host.querySelector('.exp-active-eq [data-role="live-answer"]')!.textContent).toBe(answer[0]);
           h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="clear"]')!.click();
           submit(answer);
         } else if (expected === 'bundle') {
@@ -176,22 +183,24 @@ describe('Flat card grammar — TRUE expanded-form math (never `50 + 20 = 80` or
         assertTruth();
       }
 
-      // Entering the total: the instruction says so (never "Split …"), sums stay exactly as solved
+      // Putting tens & ones together: 80 + 3 = [ ? ] (never "Split …"), sums stay exactly as solved
       expect(step()).toBe('final-sum');
-      expect(label()).toBe('Add 80 + 3. Type the total up top!');
-      expect(label()).not.toContain('Split');
+      expect(kicker()).toBe('Step 3 · Put Tens & Ones Together');
+      expect(active()).toBe('80 + 3 = ?');
       expect([...h.host.querySelectorAll('.tally-math')].map((e) => e.textContent)).toEqual([
         '50 + 20 = 70',
         '6 + 7 = 13',
         '70 + 13 = 80 + 3',
       ]);
-      // The answer box now lives in the hero equation and mirrors the keypad live
       type('83');
       expect(h.host.querySelector('.math-hero-equation [data-role="live-answer"]')!.textContent).toBe('83');
-      expect(hero()).toBe('56 + 27 = 83');
+      expect(active()).toBe('80 + 3 = 83');
       h.host.querySelector<HTMLButtonElement>('.touch-keypad [data-key="submit"]')!.click();
       expect(h.host.querySelector('.shatter-workspace')!.classList.contains('is-solved')).toBe(true);
       expect(h.host.querySelector('.math-hero-equation [data-role="live-answer"]')!.getAttribute('data-locked')).toBe('true');
+      // The goal pill flips to the finished, true equation
+      expect(goal()).toBe('56 + 27 = 83');
+      expect(h.host.querySelector('.exp-goal-pill')!.classList.contains('is-done')).toBe(true);
       assertTruth();
       vi.advanceTimersByTime(900);
       expect(h.getState().dailyBoards.arena3.expandedDone).toBe(true);
@@ -218,7 +227,7 @@ describe('Flat card grammar — huge foreground question in every Arena', () => 
     ['Arena 1 sort', mountArena1AnvilForge, withBoards({ arena1: tapped }), /^[a-z]+$/],
     ['Arena 1 spell', mountArena1AnvilForge, withBoards({ arena1: { ...tapped, sorterDone: true } }), /Spell the word you hear/],
     ['Arena 2 clock', mountArena2ClockMarket, createDefaultState(), /^What time is it\? H:MM$/],
-    ['Arena 2 coins', mountArena2ClockMarket, withBoards({ arena2: { clockDone: true, coinsDone: false } }), /^How much money\? \?¢$/],
+    ['Arena 2 coins', mountArena2ClockMarket, withBoards({ arena2: { clockDone: true, coinsDone: false } }), /^Tap coins to pay — biggest first!$/],
     ['Arena 3 facts', mountArena3NumberQuarry, createDefaultState(), /^\d \+ \d = \?$/],
     [
       'Arena 3 story',
